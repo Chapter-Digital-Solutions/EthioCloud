@@ -1,0 +1,60 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id             String         @id @default(uuid())
+  firstName      String         @map("first_name") @db.VarChar(100)
+  lastName       String         @map("last_name") @db.VarChar(100)
+  email          String         @unique @db.VarChar(255)
+  passwordHash   String         @map("password_hash") @db.Text
+  avatarUrl      String?        @map("avatar_url") @db.Text
+  role           String         @db.VarChar(50) // e.g., USER, ADMIN
+  status         String         @db.VarChar(50) // e.g., ACTIVE, INACTIVE
+  emailVerified  Boolean        @default(false) @map("email_verified")
+  createdAt      DateTime       @default(now()) @map("created_at")
+  updatedAt      DateTime       @updatedAt @map("updated_at")
+
+  organizations  Organization[]
+  projects       Project[]
+
+  @@map("users")
+}
+
+model Organization {
+  id          String    @id @default(uuid())
+  ownerId     String    @map("owner_id")
+  name        String    @db.VarChar(150)
+  slug        String    @unique @db.VarChar(150)
+  description String?   @db.Text
+  logoUrl     String?   @map("logo_url") @db.Text
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  owner       User      @relation(fields: [ownerId], references: [id])
+  projects    Project[]
+
+  @@map("organizations")
+}
+
+model Project {
+  id             String       @id @default(uuid())
+  ownerId        String       @map("owner_id")
+  organizationId String?      @map("organization_id")
+  name           String       @db.VarChar(150)
+  framework      String       @db.VarChar(50)
+  runtime        String       @db.VarChar(50)
+  status         String       @db.VarChar(50)
+  createdAt      DateTime     @default(now()) @map("created_at")
+  updatedAt      DateTime     @updatedAt @map("updated_at")
+
+  owner          User         @relation(fields: [ownerId], references: [id])
+  organization   Organization? @relation(fields: [organizationId], references: [id])
+
+  @@map("projects")
+}
