@@ -12,7 +12,7 @@ model User {
   firstName      String         @map("first_name") @db.VarChar(100)
   lastName       String         @map("last_name") @db.VarChar(100)
   email          String         @unique @db.VarChar(255)
-  passwordHash   String         @map("password_hash") @db.Text
+  passwordHash   String?        @map("password_hash") @db.Text
   avatarUrl      String?        @map("avatar_url") @db.Text
   role           String         @db.VarChar(50) // e.g., USER, ADMIN
   status         String         @db.VarChar(50) // e.g., ACTIVE, INACTIVE
@@ -22,8 +22,44 @@ model User {
 
   organizations  Organization[]
   projects       Project[]
+  accounts       OAuthAccount[]
 
   @@map("users")
+}
+
+model OAuthAccount {
+  id                String   @id @default(uuid())
+  userId            String   @map("user_id")
+  provider          String   @db.VarChar(50) // 'GOOGLE', 'GITHUB'
+  providerAccountId String   @map("provider_account_id") @db.VarChar(255)
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@map("oauth_accounts")
+}
+
+model VerificationToken {
+  id        String   @id @default(uuid())
+  email     String   @db.VarChar(255)
+  token     String   @unique @db.VarChar(255)
+  expiresAt DateTime @map("expires_at")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@unique([email, token])
+  @@map("verification_tokens")
+}
+
+model PasswordResetToken {
+  id        String   @id @default(uuid())
+  email     String   @db.VarChar(255)
+  token     String   @unique @db.VarChar(255)
+  expiresAt DateTime @map("expires_at")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@map("password_reset_tokens")
 }
 
 model Organization {
