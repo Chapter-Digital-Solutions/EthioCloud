@@ -1,6 +1,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import axios from "axios";
+import Link from "next/link";
+
+const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001/api/v1";
 
 interface User {
   id: string;
@@ -72,7 +76,7 @@ export default function Dashboard() {
                 Verify your email address to unlock full cloud capabilities (Deploying, Databases, Billing).
               </p>
             </div>
-            <LinkToVerify />
+            <LinkToVerify email={user.email} />
           </div>
         </div>
       )}
@@ -186,13 +190,36 @@ export default function Dashboard() {
   );
 }
 
-function LinkToVerify() {
+function LinkToVerify({ email }: { email: string }) {
+  const [loading, setLoading] = useState(false);
+  const [status, setStatus] = useState<"idle" | "success" | "error">("idle");
+
+  const handleResend = async () => {
+    if (loading || status === "success") return;
+    setLoading(true);
+    setStatus("idle");
+    try {
+      await axios.post(`${API_URL}/auth/resend-verification`, { email });
+      setStatus("success");
+    } catch (error) {
+      console.error(error);
+      setStatus("error");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  if (status === "success") {
+    return <span className="text-sm font-bold text-emerald-700 whitespace-nowrap">✅ Email resent! Check your inbox.</span>;
+  }
+
   return (
     <button 
-      onClick={() => alert("Verification link has been resent! Check your inbox.")}
-      className="text-sm font-bold text-amber-800 hover:text-amber-900 underline whitespace-nowrap"
+      onClick={handleResend}
+      disabled={loading}
+      className="text-sm font-bold text-amber-800 hover:text-amber-900 underline whitespace-nowrap disabled:opacity-50 disabled:no-underline"
     >
-      Resend Verification Link
+      {loading ? "Sending..." : "Resend Verification Link"}
     </button>
   );
 }
