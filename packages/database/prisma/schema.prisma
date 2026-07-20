@@ -79,18 +79,66 @@ model Organization {
 }
 
 model Project {
-  id             String       @id @default(uuid())
-  ownerId        String       @map("owner_id")
-  organizationId String?      @map("organization_id")
-  name           String       @db.VarChar(150)
-  framework      String       @db.VarChar(50)
-  runtime        String       @db.VarChar(50)
-  status         String       @db.VarChar(50)
-  createdAt      DateTime     @default(now()) @map("created_at")
-  updatedAt      DateTime     @updatedAt @map("updated_at")
+  id               String       @id @default(uuid())
+  ownerId          String       @map("owner_id")
+  organizationId   String?      @map("organization_id")
+  name             String       @unique @db.VarChar(150)
+  framework        String       @db.VarChar(50)
+  
+  // GitHub Integration
+  repositoryUrl    String?      @map("repository_url") @db.VarChar(255)
+  repositoryId     String?      @map("repository_id") @db.VarChar(100)
+  
+  // Build Configuration
+  buildCommand     String?      @map("build_command") @db.VarChar(255)
+  installCommand   String?      @map("install_command") @db.VarChar(255)
+  outputDirectory  String?      @map("output_directory") @db.VarChar(255)
+  rootDirectory    String?      @map("root_directory") @db.VarChar(255)
 
-  owner          User         @relation(fields: [ownerId], references: [id])
-  organization   Organization? @relation(fields: [organizationId], references: [id])
+  status           String       @db.VarChar(50)
+  createdAt        DateTime     @default(now()) @map("created_at")
+  updatedAt        DateTime     @updatedAt @map("updated_at")
+
+  owner            User         @relation(fields: [ownerId], references: [id])
+  organization     Organization? @relation(fields: [organizationId], references: [id])
+  
+  deployments      Deployment[]
+  envVars          EnvironmentVariable[]
 
   @@map("projects")
+}
+
+model Deployment {
+  id             String    @id @default(uuid())
+  projectId      String    @map("project_id")
+  status         String    @db.VarChar(50) // e.g. QUEUED, BUILDING, READY, ERROR
+  commitHash     String?   @map("commit_hash") @db.VarChar(100)
+  commitMessage  String?   @map("commit_message") @db.Text
+  branch         String?   @db.VarChar(100)
+  buildLogs      String?   @map("build_logs") @db.Text
+  duration       Int?      // in seconds
+  url            String?   @db.VarChar(255)
+  
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  project        Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@map("deployments")
+}
+
+model EnvironmentVariable {
+  id         String   @id @default(uuid())
+  projectId  String   @map("project_id")
+  key        String   @db.VarChar(255)
+  value      String   @db.Text
+  isSecret   Boolean  @default(false) @map("is_secret")
+  
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  project    Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, key])
+  @@map("environment_variables")
 }
