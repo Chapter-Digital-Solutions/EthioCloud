@@ -88,8 +88,11 @@ export class ProjectsService {
   }
 
   async findAll(userId: string) {
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    const whereClause = user?.role === 'ADMIN' ? {} : { ownerId: userId };
+
     return this.prisma.project.findMany({
-      where: { ownerId: userId },
+      where: whereClause,
       include: {
         deployments: {
           orderBy: { createdAt: 'desc' },
@@ -101,8 +104,11 @@ export class ProjectsService {
   }
 
   async findOne(userId: string, id: string) {
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    const whereClause = user?.role === 'ADMIN' ? { id } : { id, ownerId: userId };
+
     const project = await this.prisma.project.findFirst({
-      where: { id, ownerId: userId },
+      where: whereClause,
       include: {
         deployments: {
           orderBy: { createdAt: 'desc' },
