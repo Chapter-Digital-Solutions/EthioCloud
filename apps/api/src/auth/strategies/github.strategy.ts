@@ -9,7 +9,7 @@ export class GithubStrategy extends PassportStrategy(Strategy, 'github') {
       clientID: process.env.GITHUB_CLIENT_ID || 'placeholder-github-client-id',
       clientSecret: process.env.GITHUB_CLIENT_SECRET || 'placeholder-github-client-secret',
       callbackURL: `${process.env.API_URL || 'http://localhost:3001'}/api/v1/auth/github/callback`,
-      scope: ['user:email'],
+      scope: ['user:email', 'repo'],
     });
   }
 
@@ -24,6 +24,7 @@ export class GithubStrategy extends PassportStrategy(Strategy, 'github') {
       lastName: nameParts.slice(1).join(' ') || '',
       avatarUrl: photos?.[0]?.value || null,
       providerId: id.toString(),
+      accessToken,
     };
     done(null, user);
   }

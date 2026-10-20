@@ -130,7 +130,7 @@ export class AuthService {
   }
 
   async validateOAuthUser(oauthUser: any, provider: string) {
-    const { email, firstName, lastName, avatarUrl, providerId } = oauthUser;
+    const { email, firstName, lastName, avatarUrl, providerId, accessToken } = oauthUser;
 
     let user = await this.usersService.user({ email });
 
@@ -169,7 +169,13 @@ export class AuthService {
           userId: user.id,
           provider,
           providerAccountId: providerId,
+          accessToken: accessToken || null,
         },
+      });
+    } else if (accessToken) {
+      await this.prisma.oAuthAccount.update({
+        where: { id: oauthAccount.id },
+        data: { accessToken },
       });
     }
 
