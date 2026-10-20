@@ -23,6 +23,8 @@ model User {
   organizations  Organization[]
   projects       Project[]
   accounts       OAuthAccount[]
+  databases      DatabaseInstance[]
+  buckets        StorageBucket[]
 
   @@map("users")
 }
@@ -32,6 +34,7 @@ model OAuthAccount {
   userId            String   @map("user_id")
   provider          String   @db.VarChar(50) // 'GOOGLE', 'GITHUB'
   providerAccountId String   @map("provider_account_id") @db.VarChar(255)
+  accessToken       String?  @map("access_token") @db.Text
   createdAt         DateTime @default(now()) @map("created_at")
   updatedAt         DateTime @updatedAt @map("updated_at")
 
@@ -141,4 +144,45 @@ model EnvironmentVariable {
 
   @@unique([projectId, key])
   @@map("environment_variables")
+}
+
+model DatabaseInstance {
+  id               String    @id @default(uuid())
+  ownerId          String    @map("owner_id")
+  name             String    @db.VarChar(150)
+  type             String    @db.VarChar(50) // 'POSTGRES', 'REDIS', 'MYSQL', 'MONGODB'
+  status           String    @db.VarChar(50) // 'PROVISIONING', 'ACTIVE', 'SUSPENDED'
+  host             String    @db.VarChar(255)
+  port             Int
+  dbName           String    @map("db_name") @db.VarChar(150)
+  username         String    @db.VarChar(150)
+  password         String    @db.VarChar(255)
+  connectionString String    @map("connection_string") @db.Text
+
+  createdAt        DateTime  @default(now()) @map("created_at")
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+
+  owner            User      @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+
+  @@map("database_instances")
+}
+
+model StorageBucket {
+  id               String    @id @default(uuid())
+  ownerId          String    @map("owner_id")
+  name             String    @db.VarChar(150)
+  tier             String    @db.VarChar(50) // 'STARTER_1GB', 'PRO_20GB', 'SCALE_100GB'
+  sizeMb           Int       @map("size_mb") // e.g. 1024, 20480, 102400
+  usedMb           Float     @default(0.0) @map("used_mb")
+  accessKey        String    @map("access_key") @db.VarChar(150)
+  secretKey        String    @map("secret_key") @db.VarChar(255)
+  endpointUrl      String    @map("endpoint_url") @db.VarChar(255)
+  isPublic         Boolean   @default(true) @map("is_public")
+
+  createdAt        DateTime  @default(now()) @map("created_at")
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+
+  owner            User      @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+
+  @@map("storage_buckets")
 }
