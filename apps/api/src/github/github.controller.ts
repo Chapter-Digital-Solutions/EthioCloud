@@ -1,0 +1,22 @@
+import { Controller, Get, Post, Body, Headers, UseGuards, Request } from '@nestjs/common';
+import { GithubService } from './github.service';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+
+@Controller('github')
+export class GithubController {
+  constructor(private readonly githubService: GithubService) {}
+
+  @UseGuards(JwtAuthGuard)
+  @Get('repositories')
+  getRepositories(@Request() req: any) {
+    return this.githubService.getRepositories(req.user.id);
+  }
+
+  @Post('webhook')
+  handleWebhook(
+    @Headers('x-github-event') event: string = 'push',
+    @Body() payload: any,
+  ) {
+    return this.githubService.handleWebhook(event, payload);
+  }
+}
