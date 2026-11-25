@@ -20,7 +20,14 @@ export class DeploymentsService {
   async triggerDeployment(projectId: string, dto?: TriggerDeployDto) {
     const project = await this.prisma.project.findUnique({
       where: { id: projectId },
-      include: { envVars: true },
+      include: {
+        envVars: true,
+        owner: {
+          include: {
+            accounts: true,
+          },
+        },
+      },
     });
 
     if (!project) {
@@ -42,7 +49,16 @@ export class DeploymentsService {
       },
     });
 
-    this.runBuildPipeline(project, deployment.id);
+    // Extract gitToken if available from user's linked GitHub account
+    const githubAccount = (project.owner as any)?.accounts?.find(
+      (a: any) => a.provider?.toUpperCase() === 'GITHUB',
+    );
+    const gitToken = githubAccount?.accessToken || null;
+
+    this.runBuildPipeline(project, deployment.id, branch, gitToken).catch((err) => {
+      this.logger.error(`Unhandled build error for deployment ${deployment.id}: ${err.message}`, err.stack);
+    });
+
     return deployment;
   }
 
@@ -109,66 +125,89 @@ export class DeploymentsService {
     };
   }
 
-  private runBuildPipeline(project: any, deploymentId: string) {
-    const installCmd = project.installCommand || 'npm install';
-    const buildCmd = project.buildCommand || 'npm run build';
-    const framework = project.framework || 'Next.js';
+  private async runBuildPipeline(
+    project: any,
+    deploymentId: string,
+    branch: string,
+    gitToken?: string | null,
+  ) {
+    const startTime = Date.now();
+    let accumulatedLogs =
+      `[INFO] Build worker allocated for project '${project.name}'.\n` +
+      `[INFO] Target branch: ${branch}\n` +
+      `[INFO] Detected framework: ${project.framework || 'Custom'}\n` +
+      `[INFO] Environment variables loaded: ${project.envVars?.length || 0}\n`;
 
-    // Step 1: Transition to BUILDING after 2 seconds
-    setTimeout(async () => {
+    const appendLog = (msg: string) => {
+      const timestamp = new Date().toISOString().substring(11, 19);
+      accumulatedLogs += `[${timestamp}] ${msg}\n`;
+    };
+
+    try {
+      await this.prisma.deployment.update({
+        where: { id: deploymentId },
+        data: {
+          status: 'BUILDING',
+          buildLogs: accumulatedLogs,
+        },
+      });
+    } catch (err) {
+      this.logger.error(`Failed to mark deployment ${deploymentId} as BUILDING`, err);
+    }
+
+    // Periodic flush to keep live logs in sync with DB every 1.5s
+    const flushInterval = setInterval(async () => {
       try {
         await this.prisma.deployment.update({
           where: { id: deploymentId },
-          data: {
-            status: 'BUILDING',
-            buildLogs:
-              `[INFO] Build worker allocated.\n` +
-              `[INFO] Pulling source code from Git...\n` +
-              `[INFO] Detected framework: ${framework}\n` +
-              `[INFO] Environment variables loaded: ${project.envVars?.length || 0} variables\n` +
-              `[RUN] Executing install command: ${installCmd}\n` +
-              `[OUTPUT] Fetching dependencies from registry...\n` +
-              `[OUTPUT] Dependencies installed successfully.\n` +
-              `[RUN] Executing build command: ${buildCmd}...\n` +
-              `[OUTPUT] Compiling static pages and client bundles...\n`,
-          },
+          data: { buildLogs: accumulatedLogs },
         });
+      } catch {}
+    }, 1500);
 
-        // Step 2: Transition to READY after 6 seconds
-        setTimeout(async () => {
-          try {
-            const liveUrl = await this.appRunner.deployApp(project);
+    try {
+      const liveUrl = await this.appRunner.deployApp(
+        project,
+        branch,
+        gitToken,
+        (msg) => appendLog(msg),
+      );
 
-            await this.prisma.deployment.update({
-              where: { id: deploymentId },
-              data: {
-                status: 'READY',
-                duration: 8,
-                url: liveUrl,
-                buildLogs:
-                  `[INFO] Build worker allocated.\n` +
-                  `[INFO] Pulling source code from Git...\n` +
-                  `[INFO] Detected framework: ${framework}\n` +
-                  `[INFO] Environment variables loaded: ${project.envVars?.length || 0} variables\n` +
-                  `[RUN] Executing install command: ${installCmd}\n` +
-                  `[OUTPUT] Fetching dependencies from registry...\n` +
-                  `[OUTPUT] Dependencies installed successfully.\n` +
-                  `[RUN] Executing build command: ${buildCmd}...\n` +
-                  `[OUTPUT] Compiling static pages and client bundles...\n` +
-                  `[OUTPUT] Build artifacts successfully packaged.\n` +
-                  `[DEPLOY] Initializing public edge gateway...\n` +
-                  `[HEALTH] Health check passed (HTTP 200 OK).\n` +
-                  `[SUCCESS] Application is live at: ${liveUrl} 🚀\n`,
-              },
-            });
-            this.logger.log(`Deployment ${deploymentId} completed successfully for project ${project.name} at ${liveUrl}`);
-          } catch (e) {
-            this.logger.error(`Failed to mark deployment ${deploymentId} as READY`, e);
-          }
-        }, 6000);
-      } catch (e) {
-        this.logger.error(`Failed to mark deployment ${deploymentId} as BUILDING`, e);
-      }
-    }, 2000);
+      const duration = Math.max(1, Math.round((Date.now() - startTime) / 1000));
+      appendLog(`[SUCCESS] Application is live and serving traffic at: ${liveUrl} 🚀`);
+
+      await this.prisma.deployment.update({
+        where: { id: deploymentId },
+        data: {
+          status: 'READY',
+          duration,
+          url: liveUrl,
+          buildLogs: accumulatedLogs,
+        },
+      });
+
+      this.logger.log(
+        `Deployment ${deploymentId} completed successfully for project '${project.name}' at ${liveUrl}`,
+      );
+    } catch (err: any) {
+      const duration = Math.max(1, Math.round((Date.now() - startTime) / 1000));
+      appendLog(`[ERROR] Deployment failed: ${err.message || err}`);
+
+      await this.prisma.deployment.update({
+        where: { id: deploymentId },
+        data: {
+          status: 'ERROR',
+          duration,
+          buildLogs: accumulatedLogs,
+        },
+      });
+
+      this.logger.error(
+        `Deployment ${deploymentId} failed for project '${project.name}': ${err.message}`,
+        err.stack,
+      );
+    } finally {
+      clearInterval(flushInterval);
+    }
   }
 }

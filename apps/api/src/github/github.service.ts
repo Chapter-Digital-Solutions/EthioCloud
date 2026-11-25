@@ -1,11 +1,15 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../common/prisma/prisma.service';
+import { DeploymentsService } from '../deployments/deployments.service';
 
 @Injectable()
 export class GithubService {
   private readonly logger = new Logger(GithubService.name);
 
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private deploymentsService: DeploymentsService,
+  ) {}
 
   async getRepositories(userId: string) {
     const oauthAccount = await this.prisma.oAuthAccount.findFirst({
@@ -133,67 +137,12 @@ export class GithubService {
       };
     }
 
-    // Trigger deployment
-    const deployment = await this.prisma.deployment.create({
-      data: {
-        projectId: project.id,
-        status: 'QUEUED',
-        branch,
-        commitHash,
-        commitMessage: `${commitMessage} (by ${author})`,
-        buildLogs: `[WEBHOOK] Push event detected from GitHub repository '${repoFullName}'\n[INFO] Branch: ${branch} | Commit: ${commitHash}\n[INFO] Author: ${author}\n[INFO] Enqueued for automated deployment...\n`,
-      },
+    // Trigger real automated deployment via pipeline
+    const deployment = await this.deploymentsService.triggerDeployment(project.id, {
+      branch,
+      commitHash,
+      commitMessage: `${commitMessage} (by ${author})`,
     });
-
-    // Run build steps
-    setTimeout(async () => {
-      try {
-        await this.prisma.deployment.update({
-          where: { id: deployment.id },
-          data: {
-            status: 'BUILDING',
-            buildLogs:
-              `[WEBHOOK] Push event detected from GitHub repository '${repoFullName}'\n` +
-              `[INFO] Branch: ${branch} | Commit: ${commitHash}\n` +
-              `[INFO] Author: ${author}\n` +
-              `[INFO] Pulling latest code changes...\n` +
-              `[INFO] Framework: ${project.framework}\n` +
-              `[RUN] ${project.installCommand || 'npm install'}\n` +
-              `[RUN] ${project.buildCommand || 'npm run build'}\n` +
-              `[BUILD] Compiling updated sources...\n`,
-          },
-        });
-
-        setTimeout(async () => {
-          try {
-            await this.prisma.deployment.update({
-              where: { id: deployment.id },
-              data: {
-                status: 'READY',
-                duration: 9,
-                url: `https://${project.name}.ethiocloud.app`,
-                buildLogs:
-                  `[WEBHOOK] Push event detected from GitHub repository '${repoFullName}'\n` +
-                  `[INFO] Branch: ${branch} | Commit: ${commitHash}\n` +
-                  `[INFO] Author: ${author}\n` +
-                  `[INFO] Pulling latest code changes...\n` +
-                  `[INFO] Framework: ${project.framework}\n` +
-                  `[RUN] ${project.installCommand || 'npm install'}\n` +
-                  `[RUN] ${project.buildCommand || 'npm run build'}\n` +
-                  `[BUILD] Compiling updated sources...\n` +
-                  `[BUILD] Build succeeded in 9s.\n` +
-                  `[DEPLOY] Hot-reloaded container at edge node.\n` +
-                  `[SUCCESS] Deployed live to https://${project.name}.ethiocloud.app 🚀\n`,
-              },
-            });
-          } catch (err) {
-            this.logger.error(`Failed to complete webhook deployment for ${project.name}`, err);
-          }
-        }, 6000);
-      } catch (err) {
-        this.logger.error(`Failed to start webhook build for ${project.name}`, err);
-      }
-    }, 2000);
 
     return {
       success: true,
