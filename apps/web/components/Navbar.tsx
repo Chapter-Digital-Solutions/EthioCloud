@@ -1,10 +1,18 @@
 "use client";
 
 import Link from 'next/link';
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 
 export function Navbar() {
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [isLoggedIn, setIsLoggedIn] = useState(false);
+
+  useEffect(() => {
+    const token = typeof window !== 'undefined'
+      ? (localStorage.getItem('token') || localStorage.getItem('access_token'))
+      : null;
+    setIsLoggedIn(Boolean(token));
+  }, []);
 
   return (
     <nav className="fixed top-0 inset-x-0 h-16 z-50 glass">
@@ -36,18 +44,29 @@ export function Navbar() {
 
           {/* Desktop Auth */}
           <div className="hidden md:flex items-center gap-4">
-            <Link
-              href="/login"
-              className="text-sm font-semibold text-slate-700 hover:text-slate-900 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-purple-500 rounded px-2 py-1"
-            >
-              Log in
-            </Link>
-            <Link
-              href="/register"
-              className="text-sm font-bold text-white px-5 py-2 rounded-lg bg-gradient-brand hover:opacity-90 transition-opacity shadow-lg shadow-purple-500/20 outline-none focus-visible:ring-2 focus-visible:ring-purple-500 focus-visible:ring-offset-2"
-            >
-              Get Started
-            </Link>
+            {isLoggedIn ? (
+              <Link
+                href="/dashboard"
+                className="text-sm font-bold text-white px-5 py-2 rounded-lg bg-gradient-brand hover:opacity-90 transition-opacity shadow-lg shadow-purple-500/20 outline-none focus-visible:ring-2 focus-visible:ring-purple-500"
+              >
+                Go to Dashboard →
+              </Link>
+            ) : (
+              <>
+                <Link
+                  href="/login"
+                  className="text-sm font-semibold text-slate-700 hover:text-slate-900 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-purple-500 rounded px-2 py-1"
+                >
+                  Log in
+                </Link>
+                <Link
+                  href="/register"
+                  className="text-sm font-bold text-white px-5 py-2 rounded-lg bg-gradient-brand hover:opacity-90 transition-opacity shadow-lg shadow-purple-500/20 outline-none focus-visible:ring-2 focus-visible:ring-purple-500 focus-visible:ring-offset-2"
+                >
+                  Get Started
+                </Link>
+              </>
+            )}
           </div>
 
           {/* Mobile Toggle */}
@@ -75,12 +94,20 @@ export function Navbar() {
             <Link href="/contact" className="text-base font-medium text-slate-700 hover:text-purple-600" onClick={() => setMobileOpen(false)}>Contact</Link>
             <hr className="border-slate-100" />
             <div className="flex flex-col gap-3">
-              <Link href="/login" className="flex items-center justify-center w-full h-11 rounded-lg border border-slate-300 text-slate-700 font-semibold" onClick={() => setMobileOpen(false)}>
-                Log in
-              </Link>
-              <Link href="/register" className="flex items-center justify-center w-full h-11 rounded-lg bg-gradient-brand text-white font-bold shadow-md shadow-purple-500/20" onClick={() => setMobileOpen(false)}>
-                Get Started
-              </Link>
+              {isLoggedIn ? (
+                <Link href="/dashboard" className="flex items-center justify-center w-full h-11 rounded-lg bg-gradient-brand text-white font-bold shadow-md shadow-purple-500/20" onClick={() => setMobileOpen(false)}>
+                  Go to Dashboard →
+                </Link>
+              ) : (
+                <>
+                  <Link href="/login" className="flex items-center justify-center w-full h-11 rounded-lg border border-slate-300 text-slate-700 font-semibold" onClick={() => setMobileOpen(false)}>
+                    Log in
+                  </Link>
+                  <Link href="/register" className="flex items-center justify-center w-full h-11 rounded-lg bg-gradient-brand text-white font-bold shadow-md shadow-purple-500/20" onClick={() => setMobileOpen(false)}>
+                    Get Started
+                  </Link>
+                </>
+              )}
             </div>
           </div>
         )}

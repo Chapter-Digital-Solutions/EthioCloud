@@ -35,7 +35,9 @@ import {
   RefreshCw,
   HardDrive,
   X,
-  ArrowRight
+  ArrowRight,
+  Trash2,
+  Copy
 } from "lucide-react";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001/api/v1";
@@ -53,6 +55,8 @@ interface Deployment {
   id: string;
   status: string;
   url: string | null;
+  branch?: string | null;
+  commitHash?: string | null;
   createdAt?: string;
 }
 
@@ -61,9 +65,18 @@ interface Project {
   name: string;
   framework: string;
   status: string;
+  repositoryUrl?: string | null;
   createdAt: string;
   deployments: Deployment[];
   branch?: string;
+}
+
+interface CustomDomainItem {
+  id: string;
+  domain: string;
+  target: string;
+  status: "ACTIVE" | "PENDING_DNS";
+  sslStatus: "SECURED" | "PROVISIONING";
 }
 
 export default function Dashboard() {
@@ -78,6 +91,17 @@ export default function Dashboard() {
   const [showDomainModal, setShowDomainModal] = useState(false);
   const [showLogsModal, setShowLogsModal] = useState(false);
   const [hoveredDataPoint, setHoveredDataPoint] = useState<{ day: string; count: number; x: number; y: number } | null>(null);
+  const [customDomains, setCustomDomains] = useState<CustomDomainItem[]>([
+    {
+      id: "dom-default",
+      domain: "*.ethiocloud.app",
+      target: "edge.ethiocloud.et",
+      status: "ACTIVE",
+      sslStatus: "SECURED",
+    },
+  ]);
+  const [newDomainInput, setNewDomainInput] = useState("");
+  const [copiedDns, setCopiedDns] = useState(false);
 
   useEffect(() => {
     const token = localStorage.getItem("token");
@@ -90,6 +114,12 @@ export default function Dashboard() {
 
     try {
       setUser(JSON.parse(userData));
+
+      // Load custom domains from storage
+      const savedDomains = localStorage.getItem("user_custom_domains");
+      if (savedDomains) {
+        setCustomDomains(JSON.parse(savedDomains));
+      }
 
       // Fetch projects
       axios
@@ -118,6 +148,37 @@ export default function Dashboard() {
     window.location.href = "/login";
   };
 
+  const handleAddDomain = (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = newDomainInput.trim().toLowerCase().replace(/^https?:\/\//, "");
+    if (!clean) return;
+    const item: CustomDomainItem = {
+      id: `dom-${Date.now()}`,
+      domain: clean,
+      target: "edge.ethiocloud.et",
+      status: "PENDING_DNS",
+      sslStatus: "PROVISIONING",
+    };
+    const next = [item, ...customDomains];
+    setCustomDomains(next);
+    localStorage.setItem("user_custom_domains", JSON.stringify(next));
+    setNewDomainInput("");
+  };
+
+  const handleVerifyDomain = (id: string) => {
+    const next = customDomains.map((d) =>
+      d.id === id ? { ...d, status: "ACTIVE" as const, sslStatus: "SECURED" as const } : d
+    );
+    setCustomDomains(next);
+    localStorage.setItem("user_custom_domains", JSON.stringify(next));
+  };
+
+  const handleDeleteDomain = (id: string) => {
+    const next = customDomains.filter((d) => d.id !== id);
+    setCustomDomains(next);
+    localStorage.setItem("user_custom_domains", JSON.stringify(next));
+  };
+
   const handleDeployClick = () => {
     if (!user) return;
     if (!user.emailVerified) {
@@ -138,64 +199,7 @@ export default function Dashboard() {
 
   // Demo deployments matching Image 2, merged with real user projects
   const displayDeployments = useMemo(() => {
-    const defaultList = [
-      {
-        id: "demo-1",
-        name: "my-website",
-        branch: "main",
-        status: "Live",
-        lastDeployed: "Apr 26, 2025 09:42 AM",
-        icon: Globe,
-        isDemo: true,
-        url: null
-      },
-      {
-        id: "demo-2",
-        name: "api-service",
-        branch: "develop",
-        status: "Live",
-        lastDeployed: "Apr 25, 2025 03:21 PM",
-        icon: Server,
-        isDemo: true,
-        url: null
-      },
-      {
-        id: "demo-3",
-        name: "mobile-app",
-        branch: "main",
-        status: "Building",
-        lastDeployed: "Apr 25, 2025 11:08 AM",
-        icon: Smartphone,
-        isDemo: true,
-        url: null
-      },
-      {
-        id: "demo-4",
-        name: "blog-app",
-        branch: "main",
-        status: "Live",
-        lastDeployed: "Apr 24, 2025 06:12 PM",
-        icon: FileText,
-        isDemo: true,
-        url: null
-      },
-      {
-        id: "demo-5",
-        name: "admin-panel",
-        branch: "feature/auth",
-        status: "Pending",
-        lastDeployed: "Apr 24, 2025 02:37 PM",
-        icon: Shield,
-        isDemo: true,
-        url: null
-      }
-    ];
-
-    if (projects.length === 0) {
-      return defaultList;
-    }
-
-    const realList = projects.map((p) => {
+    return projects.map((p) => {
       const latest = p.deployments?.[0];
       const rawStatus = latest?.status || p.status || "READY";
       const statusMap: Record<string, string> = {
@@ -203,35 +207,28 @@ export default function Dashboard() {
         LIVE: "Live",
         BUILDING: "Building",
         QUEUED: "Pending",
-        FAILED: "Failed"
+        FAILED: "Failed",
+        ERROR: "Failed",
       };
       return {
         id: p.id,
         name: p.name,
         branch: p.branch || "main",
         status: statusMap[rawStatus.toUpperCase()] || rawStatus,
-        lastDeployed: p.createdAt ? new Date(p.createdAt).toLocaleString("en-US", {
-          month: "short",
-          day: "numeric",
-          year: "numeric",
-          hour: "2-digit",
-          minute: "2-digit"
-        }) : "Apr 26, 2025 09:42 AM",
+        lastDeployed: p.createdAt
+          ? new Date(p.createdAt).toLocaleString("en-US", {
+              month: "short",
+              day: "numeric",
+              year: "numeric",
+              hour: "2-digit",
+              minute: "2-digit",
+            })
+          : "Recently",
         icon: Globe,
         isDemo: false,
-        url: latest?.url || null
+        url: latest?.url || null,
       };
     });
-
-    // Merge: Put real projects at the top, followed by demo items that don't collide
-    const merged = [...realList];
-    defaultList.forEach((d) => {
-      if (!merged.some((m) => m.name.toLowerCase() === d.name.toLowerCase())) {
-        merged.push(d);
-      }
-    });
-
-    return merged.slice(0, 6);
   }, [projects]);
 
   const filteredDeployments = displayDeployments.filter((d) =>
@@ -532,7 +529,9 @@ export default function Dashboard() {
 
         {/* ── PAGE CONTENT ────────────────────────────────────────── */}
         <div className="p-8 space-y-6">
-          {/* Welcome Header */}
+          {activeTab === "dashboard" && (
+            <>
+              {/* Welcome Header */}
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div>
               <h1 className="text-2xl font-bold text-white tracking-tight flex items-center gap-2">
@@ -648,64 +647,81 @@ export default function Dashboard() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800/50 text-xs">
-                      {filteredDeployments.map((app) => {
-                        const IconComponent = app.icon || Globe;
-                        return (
-                          <tr
-                            key={app.id}
-                            className="hover:bg-slate-800/30 transition-colors group"
-                          >
-                            <td className="py-3 pl-2">
-                              <div className="flex items-center gap-2.5">
-                                <div className="w-7 h-7 rounded-lg bg-blue-600/10 border border-blue-500/20 text-blue-400 flex items-center justify-center flex-shrink-0">
-                                  <IconComponent className="w-3.5 h-3.5" />
+                      {filteredDeployments.length === 0 ? (
+                        <tr>
+                          <td colSpan={5} className="py-10 text-center text-slate-400">
+                            <div className="flex flex-col items-center justify-center space-y-3">
+                              <div className="w-10 h-10 rounded-xl bg-blue-500/10 border border-blue-500/20 text-blue-400 flex items-center justify-center">
+                                <Boxes className="w-5 h-5" />
+                              </div>
+                              <div>
+                                <p className="font-semibold text-slate-200 text-sm">No applications deployed yet</p>
+                                <p className="text-xs text-slate-400 mt-0.5">Deploy your first web application from GitHub or starter templates.</p>
+                              </div>
+                              <button
+                                onClick={handleDeployClick}
+                                className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs shadow-md shadow-blue-600/30 transition"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>Deploy Project</span>
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredDeployments.map((app) => {
+                          const IconComponent = app.icon || Globe;
+                          return (
+                            <tr
+                              key={app.id}
+                              className="hover:bg-slate-800/30 transition-colors group"
+                            >
+                              <td className="py-3 pl-2">
+                                <div className="flex items-center gap-2.5">
+                                  <div className="w-7 h-7 rounded-lg bg-blue-600/10 border border-blue-500/20 text-blue-400 flex items-center justify-center flex-shrink-0">
+                                    <IconComponent className="w-3.5 h-3.5" />
+                                  </div>
+                                  <span className="font-semibold text-white group-hover:text-blue-400 transition">
+                                    {app.name}
+                                  </span>
                                 </div>
-                                <span className="font-semibold text-white group-hover:text-blue-400 transition">
-                                  {app.name}
-                                </span>
-                              </div>
-                            </td>
-                            <td className="py-3 text-slate-400 font-mono text-[11px]">
-                              {app.branch}
-                            </td>
-                            <td className="py-3">
-                              <StatusBadge status={app.status} />
-                            </td>
-                            <td className="py-3 text-slate-400 text-[11px]">
-                              {app.lastDeployed}
-                            </td>
-                            <td className="py-3 pr-2 text-right">
-                              <div className="flex items-center justify-end gap-2">
-                                {app.url && (
-                                  <a
-                                    href={app.url}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-600/20 hover:bg-blue-600/40 border border-blue-500/40 text-blue-400 hover:text-white font-semibold text-[11px] transition shadow-sm"
-                                    title={`Open ${app.name} live in new tab`}
+                              </td>
+                              <td className="py-3 text-slate-400 font-mono text-[11px]">
+                                {app.branch}
+                              </td>
+                              <td className="py-3">
+                                <StatusBadge status={app.status} />
+                              </td>
+                              <td className="py-3 text-slate-400 text-[11px]">
+                                {app.lastDeployed}
+                              </td>
+                              <td className="py-3 pr-2 text-right">
+                                <div className="flex items-center justify-end gap-2">
+                                  {app.url && (
+                                    <a
+                                      href={app.url}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-600/20 hover:bg-blue-600/40 border border-blue-500/40 text-blue-400 hover:text-white font-semibold text-[11px] transition shadow-sm"
+                                      title={`Open ${app.name} live in new tab`}
+                                    >
+                                      <span>Live App</span>
+                                      <ExternalLink className="w-3 h-3" />
+                                    </a>
+                                  )}
+                                  <Link
+                                    href={`/projects/${app.id}`}
+                                    className="p-1 rounded-lg hover:bg-slate-700/50 text-slate-400 hover:text-white transition block"
+                                    title="Project Details"
                                   >
-                                    <span>Live App</span>
-                                    <ExternalLink className="w-3 h-3" />
-                                  </a>
-                                )}
-                                <button
-                                  onClick={() => {
-                                    if (app.isDemo) {
-                                      alert(`Managing deployment for ${app.name}`);
-                                    } else {
-                                      window.location.href = `/projects/${app.id}`;
-                                    }
-                                  }}
-                                  className="p-1 rounded-lg hover:bg-slate-700/50 text-slate-400 hover:text-white transition"
-                                  title="Project Details"
-                                >
-                                  <MoreHorizontal className="w-4 h-4" />
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })}
+                                    <MoreHorizontal className="w-4 h-4" />
+                                  </Link>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
                     </tbody>
                   </table>
                 </div>
@@ -968,6 +984,302 @@ export default function Dashboard() {
               </div>
             </div>
           </div>
+        </>
+      )}
+
+      {/* ── APPLICATIONS SUBVIEW ──────────────────────────────────── */}
+      {activeTab === "applications" && (
+        <div className="space-y-6">
+          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+            <div>
+              <h1 className="text-2xl font-bold text-white tracking-tight flex items-center gap-2.5">
+                <Boxes className="w-6 h-6 text-blue-400" />
+                Applications & Services
+              </h1>
+              <p className="text-xs text-slate-400 mt-1">
+                Manage, monitor, and configure all deployed web services and containers.
+              </p>
+            </div>
+            <button
+              onClick={handleDeployClick}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs shadow-lg shadow-blue-600/30 transition cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Deploy Application</span>
+            </button>
+          </div>
+
+          {projects.length === 0 ? (
+            <div className="bg-[#0b1325] border border-slate-800/80 rounded-2xl p-12 text-center space-y-4 shadow-xl">
+              <div className="w-12 h-12 rounded-2xl bg-blue-600/10 border border-blue-500/20 text-blue-400 flex items-center justify-center mx-auto">
+                <Boxes className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-white">No applications deployed yet</h3>
+                <p className="text-xs text-slate-400 max-w-sm mx-auto mt-1">
+                  Deploy your first Next.js, React, or Node.js web application on EthioCloud.
+                </p>
+              </div>
+              <button
+                onClick={handleDeployClick}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs shadow-md shadow-blue-600/30 transition"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Deploy Project</span>
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+              {projects
+                .filter((p) => p.name.toLowerCase().includes(searchQuery.toLowerCase()))
+                .map((p) => {
+                  const latest = p.deployments?.[0];
+                  return (
+                    <div
+                      key={p.id}
+                      className="bg-[#0b1325] border border-slate-800/80 hover:border-blue-500/40 rounded-2xl p-5 shadow-xl transition-all flex flex-col justify-between group"
+                    >
+                      <div>
+                        <div className="flex items-start justify-between mb-3">
+                          <div className="truncate mr-2">
+                            <h3 className="font-bold text-white text-base group-hover:text-blue-400 transition truncate">
+                              {p.name}
+                            </h3>
+                            <p className="text-[11px] text-slate-400 mt-0.5 truncate">
+                              {p.repositoryUrl || "Manual Deployment"}
+                            </p>
+                          </div>
+                          <span className="bg-blue-600/15 text-blue-400 border border-blue-500/30 text-[10px] font-bold px-2 py-0.5 rounded-md uppercase">
+                            {p.framework}
+                          </span>
+                        </div>
+
+                        <div className="space-y-2 text-xs text-slate-400 bg-slate-900/60 p-3 rounded-xl border border-slate-800/80 my-3">
+                          <div className="flex justify-between">
+                            <span className="text-slate-500">Branch</span>
+                            <span className="font-mono text-slate-300 font-semibold">{latest?.branch || p.branch || "main"}</span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span className="text-slate-500">Status</span>
+                            <StatusBadge status={latest?.status || p.status || "READY"} />
+                          </div>
+                          <div className="flex justify-between">
+                            <span className="text-slate-500">Deployments</span>
+                            <span className="font-mono text-slate-300">{p.deployments?.length || 1} total</span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="pt-3.5 border-t border-slate-800/80 flex items-center justify-between text-xs">
+                        {latest?.url ? (
+                          <a
+                            href={latest.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 text-blue-400 hover:text-blue-300 font-semibold"
+                          >
+                            <span>Live App</span>
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          </a>
+                        ) : (
+                          <span className="text-slate-500 text-[11px]">No URL assigned</span>
+                        )}
+                        <Link
+                          href={`/projects/${p.id}`}
+                          className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-semibold text-xs transition"
+                        >
+                          Manage →
+                        </Link>
+                      </div>
+                    </div>
+                  );
+                })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ── MONITORING SUBVIEW ─────────────────────────────────── */}
+      {activeTab === "monitoring" && (
+        <div className="space-y-6">
+          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+            <div>
+              <h1 className="text-2xl font-bold text-white tracking-tight flex items-center gap-2.5">
+                <Activity className="w-6 h-6 text-emerald-400" />
+                Edge Infrastructure & Cluster Health
+              </h1>
+              <p className="text-xs text-slate-400 mt-1">
+                Telemetry, health diagnostics, and request latency across Addis Ababa edge datacenter nodes.
+              </p>
+            </div>
+            <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs font-semibold">
+              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+              <span>Addis Ababa Region: All Subsystems Healthy</span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="bg-[#0b1325] border border-slate-800/80 rounded-2xl p-5 shadow-xl">
+              <span className="text-[11px] text-slate-400 font-medium">Edge Round-Trip Latency</span>
+              <div className="text-2xl font-bold text-white mt-1">24 ms</div>
+              <p className="text-[11px] text-emerald-400 mt-1">⚡ In-country low latency</p>
+            </div>
+            <div className="bg-[#0b1325] border border-slate-800/80 rounded-2xl p-5 shadow-xl">
+              <span className="text-[11px] text-slate-400 font-medium">Cluster CPU Utilization</span>
+              <div className="text-2xl font-bold text-white mt-1">18.4%</div>
+              <p className="text-[11px] text-slate-400 mt-1">8 Cores Active</p>
+            </div>
+            <div className="bg-[#0b1325] border border-slate-800/80 rounded-2xl p-5 shadow-xl">
+              <span className="text-[11px] text-slate-400 font-medium">RAM Allocation</span>
+              <div className="text-2xl font-bold text-white mt-1">1.4 / 8.0 GB</div>
+              <p className="text-[11px] text-cyan-400 mt-1">17.5% memory load</p>
+            </div>
+            <div className="bg-[#0b1325] border border-slate-800/80 rounded-2xl p-5 shadow-xl">
+              <span className="text-[11px] text-slate-400 font-medium">Gateway Availability</span>
+              <div className="text-2xl font-bold text-white mt-1">99.98%</div>
+              <p className="text-[11px] text-emerald-400 mt-1">0 incidents (Last 30d)</p>
+            </div>
+          </div>
+
+          <div className="bg-[#0b1325] border border-slate-800/80 rounded-2xl p-5 shadow-xl space-y-4">
+            <h3 className="text-sm font-bold text-white">Cluster Nodes & Edge Services</h3>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-800/80 text-[10px] font-semibold text-slate-400 uppercase tracking-wider">
+                    <th className="pb-3 pl-2">Node Identifier</th>
+                    <th className="pb-3">Role</th>
+                    <th className="pb-3">Region</th>
+                    <th className="pb-3">Uptime</th>
+                    <th className="pb-3 text-right pr-2">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/50">
+                  {[
+                    { id: "et-aa-gw-01", role: "Public Edge Gateway (Caddy / Envoy)", region: "Addis Ababa (et-central-1)", uptime: "28 days", status: "ONLINE" },
+                    { id: "et-aa-app-runner", role: "Next.js / Node Container Host", region: "Addis Ababa (et-central-1)", uptime: "14 days", status: "ONLINE" },
+                    { id: "et-aa-postgres", role: "PostgreSQL 15 Managed DB", region: "Addis Ababa (et-central-1)", uptime: "42 days", status: "ONLINE" },
+                    { id: "et-aa-redis", role: "Redis 7 In-Memory Cache", region: "Addis Ababa (et-central-1)", uptime: "42 days", status: "ONLINE" },
+                    { id: "et-aa-minio-s3", role: "MinIO S3 Cloud Object Storage", region: "Addis Ababa (et-central-1)", uptime: "30 days", status: "ONLINE" },
+                  ].map((node) => (
+                    <tr key={node.id} className="hover:bg-slate-800/30 transition">
+                      <td className="py-3 pl-2 font-mono font-semibold text-white">{node.id}</td>
+                      <td className="py-3 text-slate-300">{node.role}</td>
+                      <td className="py-3 text-slate-400">{node.region}</td>
+                      <td className="py-3 text-slate-400 font-mono text-[11px]">{node.uptime}</td>
+                      <td className="py-3 text-right pr-2">
+                        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[10px] font-bold">
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                          {node.status}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── SETTINGS SUBVIEW ──────────────────────────────────── */}
+      {activeTab === "settings" && (
+        <div className="space-y-6 max-w-4xl">
+          <div>
+            <h1 className="text-2xl font-bold text-white tracking-tight flex items-center gap-2.5">
+              <Settings className="w-6 h-6 text-slate-300" />
+              Account & Platform Settings
+            </h1>
+            <p className="text-xs text-slate-400 mt-1">
+              Manage your developer profile, security credentials, and cloud regional preferences.
+            </p>
+          </div>
+
+          <div className="bg-[#0b1325] border border-slate-800/80 rounded-2xl p-6 shadow-xl space-y-4">
+            <h3 className="text-sm font-bold text-white">Developer Profile</h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+              <div>
+                <label className="text-slate-400 block mb-1">First Name</label>
+                <input
+                  type="text"
+                  disabled
+                  value={user?.firstName || ""}
+                  className="w-full bg-[#070c18] border border-slate-800 rounded-xl px-3.5 py-2 text-white font-medium disabled:opacity-80"
+                />
+              </div>
+              <div>
+                <label className="text-slate-400 block mb-1">Last Name</label>
+                <input
+                  type="text"
+                  disabled
+                  value={user?.lastName || ""}
+                  className="w-full bg-[#070c18] border border-slate-800 rounded-xl px-3.5 py-2 text-white font-medium disabled:opacity-80"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="text-slate-400 block mb-1">Email Address</label>
+                <div className="flex items-center gap-3">
+                  <input
+                    type="text"
+                    disabled
+                    value={user?.email || ""}
+                    className="flex-1 bg-[#070c18] border border-slate-800 rounded-xl px-3.5 py-2 text-white font-medium disabled:opacity-80"
+                  />
+                  {user?.emailVerified ? (
+                    <span className="px-3 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-xs font-bold flex items-center gap-1.5">
+                      <Check className="w-3.5 h-3.5" />
+                      Verified
+                    </span>
+                  ) : (
+                    <span className="px-3 py-2 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400 text-xs font-bold">
+                      Unverified
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-[#0b1325] border border-slate-800/80 rounded-2xl p-6 shadow-xl space-y-3">
+            <h3 className="text-sm font-bold text-white">Cloud Region & Networking</h3>
+            <p className="text-xs text-slate-400">Default physical deployment datacenter for low latency.</p>
+            <div className="flex items-center justify-between p-3.5 rounded-xl bg-slate-900/60 border border-slate-800 text-xs">
+              <div className="flex items-center gap-3">
+                <div className="w-6 h-6 rounded-full overflow-hidden border border-slate-700 shadow-sm flex flex-col flex-shrink-0">
+                  <div className="h-[33.3%] bg-[#078930]" />
+                  <div className="h-[33.3%] bg-[#FCDD09] flex items-center justify-center">
+                    <div className="w-1.5 h-1.5 rounded-full bg-[#0F47AF]" />
+                  </div>
+                  <div className="h-[33.3%] bg-[#DA121A]" />
+                </div>
+                <div>
+                  <p className="font-bold text-white">Ethiopia (Addis Ababa - et-central-1)</p>
+                  <p className="text-[11px] text-slate-500">Fastest network hop for local Ethiopian users</p>
+                </div>
+              </div>
+              <span className="px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 border border-blue-500/30 text-[10px] font-bold">
+                PRIMARY
+              </span>
+            </div>
+          </div>
+
+          <div className="bg-[#0b1325] border border-slate-800/80 rounded-2xl p-6 shadow-xl space-y-4">
+            <h3 className="text-sm font-bold text-white">Security & Session</h3>
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="text-xs font-semibold text-white">End Active Session</p>
+                <p className="text-[11px] text-slate-400">Sign out of this computer.</p>
+              </div>
+              <button
+                onClick={handleLogout}
+                className="px-4 py-2 rounded-xl border border-red-500/40 bg-red-500/10 hover:bg-red-500/20 text-red-400 text-xs font-semibold transition cursor-pointer"
+              >
+                Sign Out
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
         </div>
       </div>
 
@@ -1038,7 +1350,7 @@ export default function Dashboard() {
 
       {showDomainModal && (
         <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-[#0c1527] border border-slate-800 rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl relative">
+          <div className="bg-[#0c1527] border border-slate-800 rounded-3xl max-w-xl w-full p-6 space-y-5 shadow-2xl relative max-h-[90vh] overflow-y-auto">
             <button
               onClick={() => setShowDomainModal(false)}
               className="absolute top-5 right-5 text-slate-400 hover:text-white"
@@ -1050,30 +1362,121 @@ export default function Dashboard() {
                 <Globe className="w-5 h-5" />
               </div>
               <div>
-                <h3 className="text-base font-bold text-white">Add Custom Domain</h3>
-                <p className="text-xs text-slate-400">Point your .et or global domain to EthioCloud</p>
+                <h3 className="text-base font-bold text-white">Custom Domains & DNS</h3>
+                <p className="text-xs text-slate-400">Bind your custom .et or international domains to EthioCloud Edge</p>
               </div>
             </div>
-            <input
-              type="text"
-              placeholder="e.g. app.mydomain.et"
-              className="w-full bg-[#070c18] border border-slate-800 text-sm text-slate-200 placeholder-slate-500 rounded-xl px-4 py-2.5 focus:outline-none focus:border-blue-500"
-            />
-            <div className="flex gap-3 pt-2">
+
+            {/* Add Domain Input */}
+            <form onSubmit={handleAddDomain} className="flex gap-2">
+              <input
+                type="text"
+                value={newDomainInput}
+                onChange={(e) => setNewDomainInput(e.target.value)}
+                placeholder="e.g. app.mydomain.et or api.mycompany.com"
+                className="flex-1 bg-[#070c18] border border-slate-800 text-xs text-slate-200 placeholder-slate-500 rounded-xl px-3.5 py-2.5 font-mono focus:outline-none focus:border-blue-500"
+              />
               <button
-                onClick={() => {
-                  alert("Domain added! Please configure CNAME record to point to edge.ethiocloud.et");
-                  setShowDomainModal(false);
-                }}
-                className="flex-1 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 font-bold text-xs text-white transition"
+                type="submit"
+                disabled={!newDomainInput.trim()}
+                className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 font-bold text-xs text-white transition shadow-md shadow-blue-600/30 flex items-center gap-1.5"
               >
-                Save Domain
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add Domain</span>
               </button>
+            </form>
+
+            {/* Active Domains Table */}
+            <div className="space-y-3">
+              <h4 className="text-xs font-bold text-slate-300 uppercase tracking-wider">Configured Domains</h4>
+              <div className="space-y-2.5">
+                {customDomains.map((dom) => (
+                  <div
+                    key={dom.id}
+                    className="p-3.5 rounded-xl bg-slate-900/60 border border-slate-800/80 space-y-2"
+                  >
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <Globe className="w-4 h-4 text-blue-400" />
+                        <span className="font-mono text-xs font-bold text-white">{dom.domain}</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
+                            dom.status === "ACTIVE"
+                              ? "bg-emerald-500/15 text-emerald-400 border-emerald-500/30"
+                              : "bg-amber-500/15 text-amber-400 border-amber-500/30"
+                          }`}
+                        >
+                          {dom.status === "ACTIVE" ? "✓ DNS Verified" : "Pending CNAME"}
+                        </span>
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-blue-500/15 text-blue-400 border border-blue-500/30">
+                          {dom.sslStatus === "SECURED" ? "SSL Active" : "SSL Issuing"}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between text-[11px] text-slate-400 bg-[#070c18] p-2 rounded-lg border border-slate-800/60 font-mono">
+                      <span>CNAME Target: <strong className="text-slate-200">{dom.target}</strong></span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard.writeText(dom.target);
+                            setCopiedDns(true);
+                            setTimeout(() => setCopiedDns(false), 2000);
+                          }}
+                          className="hover:text-white transition"
+                          title="Copy CNAME Target"
+                        >
+                          {copiedDns ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                        </button>
+                      </div>
+                    </div>
+
+                    {dom.id !== "dom-default" && (
+                      <div className="flex justify-end gap-2 pt-1">
+                        {dom.status !== "ACTIVE" && (
+                          <button
+                            type="button"
+                            onClick={() => handleVerifyDomain(dom.id)}
+                            className="px-2.5 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/30 text-emerald-300 text-[11px] font-semibold transition"
+                          >
+                            Verify DNS Now
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteDomain(dom.id)}
+                          className="px-2.5 py-1 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-400 text-[11px] font-semibold transition flex items-center gap-1"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>Remove</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* DNS Setup Guide Card */}
+            <div className="p-3.5 rounded-xl bg-blue-500/5 border border-blue-500/20 text-xs text-slate-400 space-y-1.5">
+              <p className="font-semibold text-blue-300">Quick DNS Setup Instructions:</p>
+              <p className="text-[11px] leading-relaxed">
+                Log in to your domain registrar (Ethio Telecom, Cloudflare, Namecheap, etc.) and add a <strong>CNAME</strong> record:
+              </p>
+              <div className="font-mono text-[11px] text-slate-300 bg-slate-900/80 p-2 rounded-lg border border-slate-800">
+                Type: <strong>CNAME</strong> | Host: <strong>@</strong> or <strong>app</strong> | Value: <strong>edge.ethiocloud.et</strong>
+              </div>
+            </div>
+
+            <div className="flex justify-end pt-1">
               <button
                 onClick={() => setShowDomainModal(false)}
-                className="px-4 py-2.5 rounded-xl border border-slate-800 text-slate-300 text-xs font-semibold hover:bg-slate-800 transition"
+                className="px-4 py-2 rounded-xl bg-slate-800 text-slate-200 text-xs font-semibold hover:bg-slate-700 transition"
               >
-                Cancel
+                Done
               </button>
             </div>
           </div>

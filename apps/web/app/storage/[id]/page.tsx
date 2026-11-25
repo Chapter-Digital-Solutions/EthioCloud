@@ -18,7 +18,8 @@ import {
   EyeOff,
   Globe,
   Lock,
-  RefreshCw
+  RefreshCw,
+  Download
 } from "lucide-react";
 
 interface StorageFile {
@@ -116,6 +117,40 @@ export default function BucketExplorer({ params }: { params: Promise<{ id: strin
     navigator.clipboard.writeText(text);
     setCopiedKey(id);
     setTimeout(() => setCopiedKey(null), 2000);
+  };
+
+  const handleOpenFile = async (fileKey: string, fallbackUrl: string) => {
+    if (bucket?.isPublic) {
+      window.open(fallbackUrl, "_blank");
+      return;
+    }
+    const token = localStorage.getItem("token") || localStorage.getItem("access_token");
+    try {
+      const res = await axios.get(
+        `${API_URL}/storage/buckets/${bucket?.id}/files/${encodeURIComponent(fileKey)}/url`,
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      window.open(res.data?.url || fallbackUrl, "_blank");
+    } catch {
+      window.open(fallbackUrl, "_blank");
+    }
+  };
+
+  const handleCopyFileUrl = async (fileKey: string, fallbackUrl: string) => {
+    if (bucket?.isPublic) {
+      copyText(fallbackUrl, fileKey);
+      return;
+    }
+    const token = localStorage.getItem("token") || localStorage.getItem("access_token");
+    try {
+      const res = await axios.get(
+        `${API_URL}/storage/buckets/${bucket?.id}/files/${encodeURIComponent(fileKey)}/url`,
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      copyText(res.data?.url || fallbackUrl, fileKey);
+    } catch {
+      copyText(fallbackUrl, fileKey);
+    }
   };
 
   const formatBytes = (bytes: number) => {
@@ -280,9 +315,9 @@ export default function BucketExplorer({ params }: { params: Promise<{ id: strin
                             <td className="py-3 pr-2 text-right">
                               <div className="flex items-center justify-end gap-2">
                                 <button
-                                  onClick={() => copyText(file.url, file.key)}
+                                  onClick={() => handleCopyFileUrl(file.key, file.url)}
                                   className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition"
-                                  title="Copy URL"
+                                  title={bucket.isPublic ? "Copy Public URL" : "Copy 1-Hour Presigned URL"}
                                 >
                                   {copiedKey === file.key ? (
                                     <Check className="w-3.5 h-3.5 text-emerald-400" />
@@ -290,15 +325,13 @@ export default function BucketExplorer({ params }: { params: Promise<{ id: strin
                                     <Copy className="w-3.5 h-3.5" />
                                   )}
                                 </button>
-                                <a
-                                  href={file.url}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
+                                <button
+                                  onClick={() => handleOpenFile(file.key, file.url)}
                                   className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-blue-400 transition"
-                                  title="Open in Browser"
+                                  title="Open / Download"
                                 >
                                   <ExternalLink className="w-3.5 h-3.5" />
-                                </a>
+                                </button>
                                 <button
                                   onClick={() => handleDeleteFile(file.key)}
                                   className="p-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-400 transition"

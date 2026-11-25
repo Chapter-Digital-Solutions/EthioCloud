@@ -18,7 +18,12 @@ import {
   Copy,
   Check,
   Terminal,
-  Webhook
+  Webhook,
+  Trash2,
+  Plus,
+  Key,
+  Eye,
+  EyeOff
 } from "lucide-react";
 
 interface Deployment {
@@ -36,6 +41,8 @@ interface Deployment {
 interface EnvVar {
   id: string;
   key: string;
+  value?: string;
+  isSecret?: boolean;
 }
 
 interface Project {
@@ -59,6 +66,11 @@ export default function ProjectDashboard({ params }: { params: Promise<{ id: str
   const [redeploying, setRedeploying] = useState(false);
   const [rollingBackId, setRollingBackId] = useState<string | null>(null);
   const [copiedWebhook, setCopiedWebhook] = useState(false);
+  const [newEnvKey, setNewEnvKey] = useState("");
+  const [newEnvVal, setNewEnvVal] = useState("");
+  const [savingEnv, setSavingEnv] = useState(false);
+  const [showEnvValues, setShowEnvValues] = useState<Record<string, boolean>>({});
+  const [deletingProject, setDeletingProject] = useState(false);
 
   const webhookUrl = `${API_URL}/github/webhook`;
 
@@ -129,6 +141,62 @@ export default function ProjectDashboard({ params }: { params: Promise<{ id: str
     navigator.clipboard.writeText(webhookUrl);
     setCopiedWebhook(true);
     setTimeout(() => setCopiedWebhook(false), 2000);
+  };
+
+  const handleAddEnvVar = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newEnvKey.trim() || !newEnvVal.trim() || !project) return;
+    setSavingEnv(true);
+    const token = localStorage.getItem("token") || localStorage.getItem("access_token");
+    try {
+      await axios.post(
+        `${API_URL}/projects/${project.id}/env`,
+        { key: newEnvKey.trim(), value: newEnvVal.trim(), isSecret: true },
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      setNewEnvKey("");
+      setNewEnvVal("");
+      await fetchProject();
+    } catch (err: any) {
+      alert(err.response?.data?.message || "Failed to save environment variable");
+    } finally {
+      setSavingEnv(false);
+    }
+  };
+
+  const handleDeleteEnvVar = async (key: string) => {
+    if (!project || !confirm(`Remove environment variable '${key}'?`)) return;
+    const token = localStorage.getItem("token") || localStorage.getItem("access_token");
+    try {
+      await axios.delete(`${API_URL}/projects/${project.id}/env/${encodeURIComponent(key)}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      await fetchProject();
+    } catch (err: any) {
+      alert(err.response?.data?.message || "Failed to remove environment variable");
+    }
+  };
+
+  const handleDeleteProject = async () => {
+    if (!project) return;
+    const confirmName = prompt(
+      `⚠️ Are you sure you want to permanently delete project '${project.name}'?\nType "${project.name}" to confirm:`
+    );
+    if (confirmName !== project.name) {
+      if (confirmName !== null) alert("Project name did not match. Deletion cancelled.");
+      return;
+    }
+    setDeletingProject(true);
+    const token = localStorage.getItem("token") || localStorage.getItem("access_token");
+    try {
+      await axios.delete(`${API_URL}/projects/${project.id}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      window.location.href = "/dashboard";
+    } catch (err: any) {
+      alert(err.response?.data?.message || "Failed to delete project");
+      setDeletingProject(false);
+    }
   };
 
   if (loading) {
@@ -224,6 +292,15 @@ export default function ProjectDashboard({ params }: { params: Promise<{ id: str
             >
               Console
             </Link>
+            <button
+              onClick={handleDeleteProject}
+              disabled={deletingProject}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl border border-red-500/30 bg-red-500/10 hover:bg-red-500/20 text-red-400 text-xs font-semibold transition cursor-pointer"
+              title="Delete Project"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>{deletingProject ? "Deleting..." : "Delete"}</span>
+            </button>
           </div>
         </div>
 
@@ -426,27 +503,89 @@ export default function ProjectDashboard({ params }: { params: Promise<{ id: str
             </div>
 
             {/* Environment Variables Card */}
-            <div className="bg-[#0b1325] border border-slate-800/80 rounded-2xl p-5 shadow-xl space-y-3">
+            <div className="bg-[#0b1325] border border-slate-800/80 rounded-2xl p-5 shadow-xl space-y-4">
               <div className="flex items-center justify-between">
-                <h3 className="font-bold text-white text-sm">Environment Variables</h3>
-                <span className="text-xs text-slate-400 font-mono">{project.envVars?.length || 0}</span>
+                <div className="flex items-center gap-2">
+                  <Key className="w-4 h-4 text-purple-400" />
+                  <h3 className="font-bold text-white text-sm">Environment Variables</h3>
+                </div>
+                <span className="text-xs text-slate-400 font-mono bg-slate-900/80 px-2 py-0.5 rounded-md border border-slate-800">
+                  {project.envVars?.length || 0}
+                </span>
               </div>
 
-              <div className="space-y-2">
+              {/* Add Env Var Form */}
+              <form onSubmit={handleAddEnvVar} className="space-y-2 pt-1 border-t border-slate-800/60">
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={newEnvKey}
+                    onChange={(e) => setNewEnvKey(e.target.value)}
+                    placeholder="KEY (e.g. API_SECRET)"
+                    className="flex-1 bg-[#050811] border border-slate-800 text-xs text-white placeholder-slate-500 rounded-lg px-2.5 py-1.5 font-mono focus:outline-none focus:border-blue-500"
+                  />
+                  <input
+                    type="text"
+                    value={newEnvVal}
+                    onChange={(e) => setNewEnvVal(e.target.value)}
+                    placeholder="VALUE"
+                    className="flex-1 bg-[#050811] border border-slate-800 text-xs text-white placeholder-slate-500 rounded-lg px-2.5 py-1.5 font-mono focus:outline-none focus:border-blue-500"
+                  />
+                  <button
+                    type="submit"
+                    disabled={savingEnv || !newEnvKey.trim() || !newEnvVal.trim()}
+                    className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-semibold text-xs transition flex items-center gap-1 shadow-sm"
+                    title="Add Variable"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{savingEnv ? "..." : "Add"}</span>
+                  </button>
+                </div>
+              </form>
+
+              {/* Existing Env Vars List */}
+              <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
                 {project.envVars && project.envVars.length > 0 ? (
-                  project.envVars.map((v) => (
-                    <div
-                      key={v.id}
-                      className="flex justify-between items-center p-2.5 rounded-xl bg-slate-900/60 border border-slate-800/80"
-                    >
-                      <span className="font-mono text-xs text-blue-400 font-semibold truncate mr-2">
-                        {v.key}
-                      </span>
-                      <span className="font-mono text-[10px] text-slate-500">••••••••</span>
-                    </div>
-                  ))
+                  project.envVars.map((v) => {
+                    const isShown = showEnvValues[v.key];
+                    return (
+                      <div
+                        key={v.id || v.key}
+                        className="flex justify-between items-center p-2.5 rounded-xl bg-slate-900/60 border border-slate-800/80 group"
+                      >
+                        <div className="truncate mr-2 flex-1">
+                          <p className="font-mono text-xs text-blue-400 font-semibold truncate">{v.key}</p>
+                          <p className="font-mono text-[11px] text-slate-400 truncate">
+                            {isShown ? v.value || "••••••••" : "••••••••"}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          {v.value && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setShowEnvValues((prev) => ({ ...prev, [v.key]: !prev[v.key] }))
+                              }
+                              className="p-1 rounded-md hover:bg-slate-800 text-slate-400 hover:text-white transition"
+                              title={isShown ? "Hide Value" : "Show Value"}
+                            >
+                              {isShown ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteEnvVar(v.key)}
+                            className="p-1 rounded-md hover:bg-red-500/20 text-slate-500 hover:text-red-400 transition"
+                            title="Delete Variable"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
                 ) : (
-                  <p className="text-xs text-slate-500">No environment variables set.</p>
+                  <p className="text-xs text-slate-500 py-1">No environment variables configured.</p>
                 )}
               </div>
             </div>

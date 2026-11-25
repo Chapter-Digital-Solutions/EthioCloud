@@ -27,4 +27,22 @@ export class ProjectsController {
   remove(@Request() req: any, @Param('id') id: string) {
     return this.projectsService.remove(req.user.id, id);
   }
+
+  @Post(':id/env')
+  addEnvVar(
+    @Request() req: any,
+    @Param('id') id: string,
+    @Body() body: { key: string; value: string; isSecret?: boolean },
+  ) {
+    return this.projectsService.addOrUpdateEnvVar(req.user.id, id, body.key, body.value, body.isSecret);
+  }
+
+  @Delete(':id/env/:key')
+  removeEnvVar(
+    @Request() req: any,
+    @Param('id') id: string,
+    @Param('key') key: string,
+  ) {
+    return this.projectsService.removeEnvVar(req.user.id, id, key);
+  }
 }
