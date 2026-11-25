@@ -1,10 +1,14 @@
 import { Injectable, NotFoundException, ConflictException, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../common/prisma/prisma.service';
+import { DeploymentsService } from '../deployments/deployments.service';
 import { CreateProjectDto } from './dto/create-project.dto';
 
 @Injectable()
 export class ProjectsService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private deploymentsService: DeploymentsService,
+  ) {}
 
   async create(userId: string, dto: CreateProjectDto) {
     // Check if name is taken
@@ -41,48 +45,11 @@ export class ProjectsService {
       },
     });
 
-    // Trigger a mock deployment pipeline
-    const deployment = await this.prisma.deployment.create({
-      data: {
-        projectId: project.id,
-        status: 'QUEUED',
-        branch: 'main',
-        commitHash: Math.random().toString(16).substring(2, 10),
-        commitMessage: 'Initial Deploy via EthioCloud',
-      },
+    // Trigger initial deployment via real AppRunner pipeline
+    await this.deploymentsService.triggerDeployment(project.id, {
+      branch: 'main',
+      commitMessage: 'Initial Deploy via EthioCloud',
     });
-
-    // Simulate build engine: Move deployment to BUILDING, then READY after brief delays
-    setTimeout(async () => {
-      try {
-        await this.prisma.deployment.update({
-          where: { id: deployment.id },
-          data: {
-            status: 'BUILDING',
-            buildLogs: 'Installing dependencies...\nInstalling with npm install...\nBuild started...\nRunning npm run build...\nCompiling sources...\n',
-          },
-        });
-
-        setTimeout(async () => {
-          try {
-            await this.prisma.deployment.update({
-              where: { id: deployment.id },
-              data: {
-                status: 'READY',
-                duration: 12,
-                url: `https://${project.name}.ethiocloud.app`,
-                buildLogs: 'Installing dependencies...\nInstalling with npm install...\nBuild started...\nRunning npm run build...\nCompiling sources...\nCompiled successfully!\nDeploying to edge locations...\nDeploy completed. Application is live! 🚀',
-              },
-            });
-          } catch (e) {
-            console.error('Failed to update deployment to READY', e);
-          }
-        }, 8000);
-
-      } catch (e) {
-        console.error('Failed to update deployment to BUILDING', e);
-      }
-    }, 3000);
 
     return project;
   }
