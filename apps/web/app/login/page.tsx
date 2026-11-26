@@ -1,21 +1,30 @@
 "use client";
 
-import { useState, FormEvent } from "react";
+import { useState, FormEvent, Suspense } from "react";
+import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import axios from "axios";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001/api/v1";
 
-export default function Login() {
+function LoginContent() {
+  const searchParams = useSearchParams();
+  const isVerified = searchParams.get("verified") === "true";
+
   const [email,    setEmail]    = useState("");
   const [password, setPassword] = useState("");
   const [showPass, setShowPass] = useState(false);
   const [loading,  setLoading]  = useState(false);
+  const [resending, setResending] = useState(false);
+  const [resendMsg, setResendMsg] = useState("");
   const [error,    setError]    = useState("");
+  const [needsVerification, setNeedsVerification] = useState(false);
 
   const handleLogin = async (e: FormEvent) => {
     e.preventDefault();
     setError("");
+    setResendMsg("");
+    setNeedsVerification(false);
     setLoading(true);
     try {
       const response = await axios.post(`${API_URL}/auth/login`, {
@@ -24,8 +33,9 @@ export default function Login() {
       });
 
       // Save token and user details to localStorage
-      const { access_token, user } = response.data.data;
+      const { access_token, refresh_token, user } = response.data.data;
       localStorage.setItem("token", access_token);
+      if (refresh_token) localStorage.setItem("refresh_token", refresh_token);
       localStorage.setItem("user", JSON.stringify(user));
 
       // Redirect to dashboard
@@ -33,9 +43,27 @@ export default function Login() {
       
     } catch (err: any) {
       const message = err.response?.data?.message || "Invalid email or password. Please try again.";
-      setError(Array.isArray(message) ? message.join(", ") : message);
+      const text = Array.isArray(message) ? message.join(", ") : message;
+      setError(text);
+      if (err.response?.status === 403 && text.toLowerCase().includes("verify")) {
+        setNeedsVerification(true);
+      }
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    if (!email) return;
+    setResending(true);
+    setResendMsg("");
+    try {
+      await axios.post(`${API_URL}/auth/resend-verification`, { email });
+      setResendMsg("Verification link sent! Please check your inbox.");
+    } catch {
+      setResendMsg("Could not resend verification email. Please try again.");
+    } finally {
+      setResending(false);
     }
   };
 
@@ -136,10 +164,30 @@ export default function Login() {
           </div>
 
           {/* Error */}
+          {isVerified && !error && (
+            <div className="mb-6 bg-emerald-50 border border-emerald-200 text-emerald-700 px-4 py-3 rounded-xl text-sm font-medium">
+              Email verified! Please sign in with your credentials to continue.
+            </div>
+          )}
           {error && (
-            <div className="mb-6 bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-xl text-sm font-medium flex items-center gap-2">
-              <svg className="w-5 h-5 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
-              {error}
+            <div className="mb-6 bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-xl text-sm font-medium space-y-2">
+              <div className="flex items-center gap-2">
+                <svg className="w-5 h-5 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
+                <span>{error}</span>
+              </div>
+              {needsVerification && (
+                <div className="pl-7">
+                  <button
+                    type="button"
+                    onClick={handleResendVerification}
+                    disabled={resending}
+                    className="text-purple-700 font-bold underline hover:text-purple-900 disabled:opacity-60"
+                  >
+                    {resending ? "Sending..." : "Resend verification email"}
+                  </button>
+                  {resendMsg && <p className="text-emerald-700 text-xs mt-1">{resendMsg}</p>}
+                </div>
+              )}
             </div>
           )}
 
@@ -226,5 +274,13 @@ export default function Login() {
         </div>
       </div>
     </div>
+  );
+}
+
+export default function Login() {
+  return (
+    <Suspense fallback={null}>
+      <LoginContent />
+    </Suspense>
   );
 }

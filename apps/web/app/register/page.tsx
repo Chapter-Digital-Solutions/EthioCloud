@@ -11,15 +11,31 @@ export default function Register() {
   const [lastName,  setLastName]  = useState("");
   const [email,     setEmail]     = useState("");
   const [password,  setPassword]  = useState("");
+  const [otp,       setOtp]       = useState("");
   const [showPass,  setShowPass]  = useState(false);
   const [loading,   setLoading]   = useState(false);
+  const [verifying, setVerifying] = useState(false);
   const [resending, setResending] = useState(false);
+  const [resendMsg, setResendMsg] = useState("");
   const [error,     setError]     = useState("");
-  const [step,      setStep]      = useState(0); // 0 = form, 1 = email sent
+  const [step,      setStep]      = useState(0); // 0 = form, 1 = OTP verification
+
+  const passwordChecks = {
+    length: password.length >= 8,
+    upper: /[A-Z]/.test(password),
+    lower: /[a-z]/.test(password),
+    digit: /\d/.test(password),
+    special: /[^A-Za-z0-9]/.test(password),
+  };
+  const isPasswordStrong = Object.values(passwordChecks).every(Boolean);
 
   const handleRegister = async (e: FormEvent) => {
     e.preventDefault();
     setError("");
+    if (!isPasswordStrong) {
+      setError("Password must be at least 8 characters and include uppercase, lowercase, number, and special character.");
+      return;
+    }
     setLoading(true);
     try {
       await axios.post(`${API_URL}/auth/register`, {
@@ -37,21 +53,34 @@ export default function Register() {
     }
   };
 
+  const handleVerifyOtp = async (e: FormEvent) => {
+    e.preventDefault();
+    setError("");
+    setResendMsg("");
+    setVerifying(true);
+    try {
+      await axios.post(`${API_URL}/auth/verify-otp`, {
+        email,
+        otp: otp.trim(),
+      });
+      window.location.href = "/login?verified=true";
+    } catch (err: any) {
+      const message = err.response?.data?.message || "Invalid or expired verification code.";
+      setError(Array.isArray(message) ? message.join(", ") : message);
+    } finally {
+      setVerifying(false);
+    }
+  };
+
   const handleResendEmail = async () => {
     setError("");
+    setResendMsg("");
     setResending(true);
     try {
-      // Just simulate or call actual resend API if we implement it.
-      // For now, re-submit register endpoint as it recreates verification token and sends email
-      await axios.post(`${API_URL}/auth/register`, {
-        email,
-        password,
-        firstName,
-        lastName,
-      });
-      alert("Verification email resent!");
+      await axios.post(`${API_URL}/auth/resend-verification`, { email });
+      setResendMsg("A new 6-digit verification code has been sent to your email.");
     } catch (err: any) {
-      setError("Failed to resend email. Please try again later.");
+      setError(err.response?.data?.message || "Failed to resend code. Please try again later.");
     } finally {
       setResending(false);
     }
@@ -222,7 +251,7 @@ export default function Register() {
                   <div className="relative">
                     <input
                       type={showPass ? "text" : "password"}
-                      placeholder="Min. 8 characters"
+                      placeholder="e.g. Cloud@2026"
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       required
@@ -241,7 +270,13 @@ export default function Register() {
                       )}
                     </button>
                   </div>
-                  <p className="text-xs text-slate-500 mt-1.5">Use a strong, unique password</p>
+                  <div className="grid grid-cols-2 gap-1.5 mt-2 text-xs">
+                    <span className={passwordChecks.length ? "text-emerald-600 font-semibold" : "text-slate-400"}>✓ 8+ characters</span>
+                    <span className={passwordChecks.upper ? "text-emerald-600 font-semibold" : "text-slate-400"}>✓ Uppercase (A-Z)</span>
+                    <span className={passwordChecks.lower ? "text-emerald-600 font-semibold" : "text-slate-400"}>✓ Lowercase (a-z)</span>
+                    <span className={passwordChecks.digit ? "text-emerald-600 font-semibold" : "text-slate-400"}>✓ Number (0-9)</span>
+                    <span className={passwordChecks.special ? "text-emerald-600 font-semibold" : "text-slate-400"}>✓ Special (@$!%*?&#)</span>
+                  </div>
                 </div>
 
                 {/* Submit */}
@@ -268,26 +303,71 @@ export default function Register() {
               </p>
             </>
           ) : (
-            /* ── Success State ── */
-            <div className="text-center py-12 px-6 bg-white rounded-3xl border border-slate-200 shadow-sm">
-              <div className="w-20 h-20 bg-emerald-100 rounded-full flex items-center justify-center mx-auto mb-6 text-4xl">✉️</div>
-              <h2 className="text-2xl font-extrabold text-slate-900 mb-3">Almost there!</h2>
-              <p className="text-slate-600 text-base mb-8 max-w-sm mx-auto leading-relaxed">
-                We&apos;ve sent a verification link to <br/>
-                <span className="font-bold text-slate-900">{email}</span>
-              </p>
-              
-              <div className="space-y-4">
+            /* ── OTP Verification Step ── */
+            <div className="py-10 px-6 sm:px-8 bg-white rounded-3xl border border-slate-200 shadow-sm">
+              <div className="flex items-center gap-3 mb-8">
+                <div className="w-8 h-8 rounded-full bg-emerald-500 flex items-center justify-center text-white text-sm font-bold">✓</div>
+                <span className="text-sm font-bold text-emerald-700">Account Info</span>
+                <div className="w-12 h-px bg-purple-300"></div>
+                <div className="w-8 h-8 rounded-full bg-purple-600 flex items-center justify-center text-white text-sm font-bold shadow-md shadow-purple-500/20">2</div>
+                <span className="text-sm font-bold text-purple-700">Verify OTP</span>
+              </div>
+
+              <div className="text-center mb-6">
+                <div className="w-16 h-16 bg-purple-100 rounded-full flex items-center justify-center mx-auto mb-4 text-3xl">✉️</div>
+                <h2 className="text-2xl font-extrabold text-slate-900 mb-2">Enter verification code</h2>
+                <p className="text-slate-600 text-sm max-w-sm mx-auto leading-relaxed">
+                  We&apos;ve sent a 6-digit OTP to <span className="font-bold text-slate-900">{email}</span>
+                </p>
+              </div>
+
+              {error && (
+                <div className="mb-4 bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-xl text-sm font-medium">
+                  {error}
+                </div>
+              )}
+              {resendMsg && (
+                <div className="mb-4 bg-emerald-50 border border-emerald-200 text-emerald-700 px-4 py-3 rounded-xl text-sm font-medium">
+                  {resendMsg}
+                </div>
+              )}
+
+              <form onSubmit={handleVerifyOtp} className="space-y-4">
+                <div>
+                  <label className="block text-sm font-semibold text-slate-700 mb-1.5">6-Digit OTP</label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    placeholder="482910"
+                    value={otp}
+                    onChange={(e) => setOtp(e.target.value.replace(/\D/g, ""))}
+                    required
+                    className="block w-full h-12 px-4 text-center text-2xl font-mono tracking-[0.4em] rounded-xl border border-slate-300 bg-white text-slate-900 placeholder:text-slate-300 focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-purple-500"
+                  />
+                </div>
                 <button
+                  type="submit"
+                  disabled={verifying || otp.length < 6}
+                  className="w-full h-11 px-8 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 text-white text-sm font-bold hover:from-purple-700 hover:to-indigo-700 transition-colors shadow-md disabled:opacity-60"
+                >
+                  {verifying ? "Verifying..." : "Verify & Continue"}
+                </button>
+              </form>
+
+              <div className="space-y-3 mt-4">
+                <button
+                  type="button"
                   onClick={handleResendEmail}
                   disabled={resending}
-                  className="w-full h-11 px-8 rounded-xl bg-purple-600 text-white text-sm font-bold hover:bg-purple-700 transition-colors shadow-md shadow-purple-500/10 flex items-center justify-center gap-2"
+                  className="w-full h-10 px-6 rounded-xl border border-purple-200 bg-purple-50 text-purple-700 text-sm font-bold hover:bg-purple-100 transition-colors"
                 >
-                  {resending ? "Resending..." : "Resend Email"}
+                  {resending ? "Resending..." : "Resend OTP"}
                 </button>
                 <button
-                  onClick={() => setStep(0)}
-                  className="w-full h-11 px-8 rounded-xl border border-slate-300 bg-white text-slate-700 text-sm font-bold hover:bg-slate-50 transition-colors shadow-sm"
+                  type="button"
+                  onClick={() => { setStep(0); setOtp(""); setError(""); }}
+                  className="w-full h-10 px-6 rounded-xl border border-slate-300 bg-white text-slate-700 text-sm font-bold hover:bg-slate-50 transition-colors"
                 >
                   Use a different email
                 </button>

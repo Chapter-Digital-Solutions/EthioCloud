@@ -14,7 +14,7 @@ import { GithubStrategy } from './strategies/github.strategy';
     PassportModule,
     JwtModule.register({
       secret: process.env.JWT_SECRET || 'ethiocloud-super-secret-key-2026',
-      signOptions: { expiresIn: (process.env.JWT_EXPIRES_IN || '7d') as any },
+      signOptions: { expiresIn: (process.env.JWT_ACCESS_EXPIRES_IN || '15m') as any },
     }),
   ],
   providers: [AuthService, JwtStrategy, GoogleStrategy, GithubStrategy],

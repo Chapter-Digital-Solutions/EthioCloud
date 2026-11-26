@@ -1,4 +1,6 @@
-import { Controller, Post, Body, HttpCode, HttpStatus, Get, Request, UseGuards, Query, Res } from '@nestjs/common';
+import { Controller, Post, Body, HttpCode, HttpStatus, Get, Request, UseGuards, Query, Res, BadRequestException } from '@nestjs/common';
+import { IsEmail, IsNotEmpty, IsOptional, IsString } from 'class-validator';
+import * as crypto from 'crypto';
 import { AuthService } from './auth.service';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
@@ -8,11 +10,53 @@ import { ResendVerificationDto } from './dto/resend-verification.dto';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import { GoogleOauthGuard } from './guards/google-oauth.guard';
 import { GithubOauthGuard } from './guards/github-oauth.guard';
+import { AuthRateLimitGuard } from './guards/rate-limit.guard';
+
+class OAuthExchangeDto {
+  @IsString()
+  @IsNotEmpty()
+  code: string;
+}
+
+class VerifyOtpDto {
+  @IsEmail()
+  @IsNotEmpty()
+  email: string;
+
+  @IsString()
+  @IsNotEmpty()
+  otp: string;
+}
+
+class RefreshTokenDto {
+  @IsString()
+  @IsNotEmpty()
+  refreshToken: string;
+}
+
+class LogoutDto {
+  @IsString()
+  @IsOptional()
+  refreshToken?: string;
+}
 
 @Controller('auth')
 export class AuthController {
+  private readonly oauthCodes = new Map<string, { data: any; expiresAt: number }>();
+
   constructor(private authService: AuthService) {}
 
+  private createOAuthCode(data: any): string {
+    const now = Date.now();
+    for (const [k, v] of this.oauthCodes.entries()) {
+      if (v.expiresAt < now) this.oauthCodes.delete(k);
+    }
+    const code = crypto.randomBytes(24).toString('hex');
+    this.oauthCodes.set(code, { data, expiresAt: now + 60_000 });
+    return code;
+  }
+
+  @UseGuards(AuthRateLimitGuard)
   @Post('register')
   async register(@Body() registerDto: RegisterDto) {
     const user = await this.authService.register(registerDto);
@@ -35,6 +79,20 @@ export class AuthController {
     };
   }
 
+  @UseGuards(AuthRateLimitGuard)
+  @HttpCode(HttpStatus.OK)
+  @Post('verify-otp')
+  async verifyOtp(@Body() dto: VerifyOtpDto) {
+    const data = await this.authService.verifyOtp(dto.email, dto.otp);
+    return {
+      success: true,
+      message: 'Email verified successfully',
+      data,
+      timestamp: new Date().toISOString(),
+    };
+  }
+
+  @UseGuards(AuthRateLimitGuard)
   @HttpCode(HttpStatus.OK)
   @Post('resend-verification')
   async resendVerification(@Body() dto: ResendVerificationDto) {
@@ -46,6 +104,7 @@ export class AuthController {
     };
   }
 
+  @UseGuards(AuthRateLimitGuard)
   @HttpCode(HttpStatus.OK)
   @Post('login')
   async login(@Body() loginDto: LoginDto) {
@@ -54,6 +113,29 @@ export class AuthController {
       success: true,
       message: 'Login successful',
       data,
+      timestamp: new Date().toISOString(),
+    };
+  }
+
+  @HttpCode(HttpStatus.OK)
+  @Post('refresh')
+  async refresh(@Body() dto: RefreshTokenDto) {
+    const data = await this.authService.refreshAccessToken(dto.refreshToken);
+    return {
+      success: true,
+      message: 'Token refreshed',
+      data,
+      timestamp: new Date().toISOString(),
+    };
+  }
+
+  @HttpCode(HttpStatus.OK)
+  @Post('logout')
+  async logout(@Body() dto: LogoutDto) {
+    const result = await this.authService.logout(dto.refreshToken);
+    return {
+      success: true,
+      message: result.message,
       timestamp: new Date().toISOString(),
     };
   }
@@ -68,6 +150,7 @@ export class AuthController {
     };
   }
 
+  @UseGuards(AuthRateLimitGuard)
   @HttpCode(HttpStatus.OK)
   @Post('forgot-password')
   async forgotPassword(@Body() dto: ForgotPasswordDto) {
@@ -80,10 +163,12 @@ export class AuthController {
     };
   }
 
+  @UseGuards(AuthRateLimitGuard)
   @HttpCode(HttpStatus.OK)
   @Post('reset-password')
   async resetPassword(@Body() dto: ResetPasswordDto) {
-    const result = await this.authService.resetPassword(dto.token, dto.newPassword);
+    const code = dto.otp || dto.token || '';
+    const result = await this.authService.resetPassword(code, dto.newPassword, dto.email);
     return {
       success: true,
       message: result.message,
@@ -100,7 +185,8 @@ export class AuthController {
   async googleAuthCallback(@Request() req: any, @Res() res: any) {
     const data = await this.authService.validateOAuthUser(req.user, 'GOOGLE');
     const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
-    res.redirect(`${frontendUrl}/verify-email?token=${data.access_token}&oauth=true`);
+    const code = this.createOAuthCode(data);
+    res.redirect(`${frontendUrl}/verify-email?code=${code}&oauth=true`);
   }
 
   @Get('github')
@@ -112,6 +198,23 @@ export class AuthController {
   async githubAuthCallback(@Request() req: any, @Res() res: any) {
     const data = await this.authService.validateOAuthUser(req.user, 'GITHUB');
     const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
-    res.redirect(`${frontendUrl}/verify-email?token=${data.access_token}&oauth=true`);
+    const code = this.createOAuthCode(data);
+    res.redirect(`${frontendUrl}/verify-email?code=${code}&oauth=true`);
+  }
+
+  @HttpCode(HttpStatus.OK)
+  @Post('oauth/exchange')
+  async exchangeOAuthCode(@Body() dto: OAuthExchangeDto) {
+    const entry = this.oauthCodes.get(dto.code);
+    this.oauthCodes.delete(dto.code);
+    if (!entry || entry.expiresAt < Date.now()) {
+      throw new BadRequestException('OAuth login code is invalid or expired.');
+    }
+    return {
+      success: true,
+      message: 'OAuth login successful',
+      data: entry.data,
+      timestamp: new Date().toISOString(),
+    };
   }
 }

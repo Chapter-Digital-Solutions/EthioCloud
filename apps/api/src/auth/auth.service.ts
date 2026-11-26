@@ -1,4 +1,4 @@
-import { Injectable, UnauthorizedException, ConflictException, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, UnauthorizedException, ConflictException, NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
 import { UsersService } from '../users/users.service';
 import { JwtService } from '@nestjs/jwt';
 import * as argon2 from 'argon2';
@@ -16,6 +16,89 @@ export class AuthService {
     private prisma: PrismaService,
     private emailService: EmailService
   ) {}
+
+  private hashRefreshToken(token: string): string {
+    return crypto.createHash('sha256').update(token).digest('hex');
+  }
+
+  private async issueSession(user: {
+    id: string;
+    email: string;
+    firstName: string;
+    lastName: string;
+    role: string;
+    emailVerified: boolean;
+  }) {
+    const payload = { email: user.email, sub: user.id, role: user.role };
+    const access_token = this.jwtService.sign(payload);
+
+    const refresh_token = crypto.randomBytes(48).toString('hex');
+    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7 days
+
+    await this.prisma.refreshToken.create({
+      data: {
+        userId: user.id,
+        tokenHash: this.hashRefreshToken(refresh_token),
+        expiresAt,
+      },
+    });
+
+    return {
+      access_token,
+      refresh_token,
+      user: {
+        id: user.id,
+        email: user.email,
+        firstName: user.firstName,
+        lastName: user.lastName,
+        role: user.role,
+        emailVerified: user.emailVerified,
+      },
+    };
+  }
+
+  async refreshAccessToken(refreshToken: string) {
+    if (!refreshToken) {
+      throw new UnauthorizedException('Refresh token is required.');
+    }
+
+    const tokenHash = this.hashRefreshToken(refreshToken);
+    const existing = await this.prisma.refreshToken.findUnique({
+      where: { tokenHash },
+      include: { user: true },
+    });
+
+    if (!existing || existing.revokedAt || new Date() > existing.expiresAt) {
+      throw new UnauthorizedException('Refresh token is invalid or expired.');
+    }
+
+    if (existing.user.status !== 'ACTIVE') {
+      throw new ForbiddenException('Your account is suspended or inactive.');
+    }
+
+    // Rotate refresh token
+    await this.prisma.refreshToken.update({
+      where: { id: existing.id },
+      data: { revokedAt: new Date() },
+    });
+
+    return this.issueSession(existing.user);
+  }
+
+  async logout(refreshToken?: string, userId?: string) {
+    if (refreshToken) {
+      await this.prisma.refreshToken.updateMany({
+        where: { tokenHash: this.hashRefreshToken(refreshToken), revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+    } else if (userId) {
+      await this.prisma.refreshToken.updateMany({
+        where: { userId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+    }
+    return { message: 'Logged out successfully.' };
+  }
 
   async register(registerDto: RegisterDto) {
     const existingUser = await this.usersService.user({ email: registerDto.email });
@@ -35,25 +118,57 @@ export class AuthService {
       emailVerified: false,
     });
 
-    // Generate Verification Token
-    const token = crypto.randomBytes(32).toString('hex');
-    const expiresAt = new Date();
-    expiresAt.setHours(expiresAt.getHours() + 24); // Expires in 24 hours
+    // Delete any previous tokens for this email
+    await this.prisma.verificationToken.deleteMany({
+      where: { email: user.email },
+    });
+
+    // Generate 6-digit OTP
+    const otp = crypto.randomInt(100000, 999999).toString();
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000); // Expires in 15 minutes
 
     await this.prisma.verificationToken.create({
       data: {
         email: user.email,
-        token,
+        token: otp,
         expiresAt,
       },
     });
 
-    // Send Verification Email
-    await this.emailService.sendVerificationEmail(user.email, token);
+    // Send Verification OTP Email
+    await this.emailService.sendVerificationEmail(user.email, otp);
 
     // exclude password
     const { passwordHash, ...result } = user;
     return result;
+  }
+
+  async verifyOtp(email: string, otp: string) {
+    const verificationToken = await this.prisma.verificationToken.findFirst({
+      where: { email, token: otp.trim() },
+    });
+
+    if (!verificationToken) {
+      throw new NotFoundException('Invalid verification code.');
+    }
+
+    if (new Date() > verificationToken.expiresAt) {
+      await this.prisma.verificationToken.delete({
+        where: { id: verificationToken.id },
+      });
+      throw new BadRequestException('Verification code has expired. Please request a new one.');
+    }
+
+    const user = await this.prisma.user.update({
+      where: { email: verificationToken.email },
+      data: { emailVerified: true },
+    });
+
+    await this.prisma.verificationToken.deleteMany({
+      where: { email: verificationToken.email },
+    });
+
+    return this.issueSession(user);
   }
 
   async verifyEmail(token: string) {
@@ -84,19 +199,7 @@ export class AuthService {
       where: { token },
     });
 
-    // Auto-login: issue JWT
-    const payload = { email: user.email, sub: user.id, role: user.role };
-    return {
-      access_token: this.jwtService.sign(payload),
-      user: {
-        id: user.id,
-        email: user.email,
-        firstName: user.firstName,
-        lastName: user.lastName,
-        role: user.role,
-        emailVerified: user.emailVerified,
-      }
-    };
+    return this.issueSession(user);
   }
 
   async login(loginDto: LoginDto) {
@@ -115,18 +218,15 @@ export class AuthService {
       throw new UnauthorizedException('Invalid credentials');
     }
 
-    const payload = { email: user.email, sub: user.id, role: user.role };
-    return {
-      access_token: this.jwtService.sign(payload),
-      user: {
-        id: user.id,
-        email: user.email,
-        firstName: user.firstName,
-        lastName: user.lastName,
-        role: user.role,
-        emailVerified: user.emailVerified,
-      }
-    };
+    if (user.status !== 'ACTIVE') {
+      throw new ForbiddenException('Your account is suspended or inactive.');
+    }
+
+    if (!user.emailVerified) {
+      throw new ForbiddenException('Please verify your email address before logging in.');
+    }
+
+    return this.issueSession(user);
   }
 
   async validateOAuthUser(oauthUser: any, provider: string) {
@@ -179,18 +279,7 @@ export class AuthService {
       });
     }
 
-    const payload = { email: user.email, sub: user.id, role: user.role };
-    return {
-      access_token: this.jwtService.sign(payload),
-      user: {
-        id: user.id,
-        email: user.email,
-        firstName: user.firstName,
-        lastName: user.lastName,
-        role: user.role,
-        emailVerified: user.emailVerified,
-      },
-    };
+    return this.issueSession(user);
   }
 
   async resendVerificationEmail(email: string) {
@@ -206,16 +295,15 @@ export class AuthService {
       where: { email },
     });
 
-    // Generate new token
-    const token = crypto.randomBytes(32).toString('hex');
-    const expiresAt = new Date();
-    expiresAt.setHours(expiresAt.getHours() + 24);
+    // Generate new 6-digit OTP
+    const otp = crypto.randomInt(100000, 999999).toString();
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
 
     await this.prisma.verificationToken.create({
-      data: { email, token, expiresAt },
+      data: { email, token: otp, expiresAt },
     });
 
-    await this.emailService.sendVerificationEmail(email, token);
+    await this.emailService.sendVerificationEmail(email, otp);
   }
 
   async forgotPassword(email: string) {
@@ -226,30 +314,34 @@ export class AuthService {
     // Delete any existing reset tokens for this email
     await this.prisma.passwordResetToken.deleteMany({ where: { email } });
 
-    // Generate a new reset token
-    const token = crypto.randomBytes(32).toString('hex');
-    const expiresAt = new Date();
-    expiresAt.setHours(expiresAt.getHours() + 1); // 1 hour expiry
+    // Generate a 6-digit OTP
+    const otp = crypto.randomInt(100000, 999999).toString();
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000); // 15 min expiry
 
     await this.prisma.passwordResetToken.create({
-      data: { email, token, expiresAt },
+      data: { email, token: otp, expiresAt },
     });
 
-    await this.emailService.sendPasswordResetEmail(email, token);
+    await this.emailService.sendPasswordResetEmail(email, otp);
   }
 
-  async resetPassword(token: string, newPassword: string) {
-    const resetToken = await this.prisma.passwordResetToken.findUnique({
-      where: { token },
-    });
+  async resetPassword(codeOrToken: string, newPassword: string, email?: string) {
+    const cleanCode = (codeOrToken || '').trim();
+    const resetToken = email
+      ? await this.prisma.passwordResetToken.findFirst({
+          where: { email, token: cleanCode },
+        })
+      : await this.prisma.passwordResetToken.findUnique({
+          where: { token: cleanCode },
+        });
 
     if (!resetToken) {
-      throw new NotFoundException('Reset token is invalid or has already been used.');
+      throw new NotFoundException('Reset code is invalid or has already been used.');
     }
 
     if (new Date() > resetToken.expiresAt) {
-      await this.prisma.passwordResetToken.delete({ where: { token } });
-      throw new BadRequestException('Reset token has expired. Please request a new one.');
+      await this.prisma.passwordResetToken.delete({ where: { id: resetToken.id } });
+      throw new BadRequestException('Reset code has expired. Please request a new one.');
     }
 
     const hashedPassword = await argon2.hash(newPassword);
@@ -260,7 +352,7 @@ export class AuthService {
     });
 
     // Delete token so it can't be reused
-    await this.prisma.passwordResetToken.delete({ where: { token } });
+    await this.prisma.passwordResetToken.deleteMany({ where: { email: resetToken.email } });
 
     return { message: 'Password reset successful. You can now log in.' };
   }

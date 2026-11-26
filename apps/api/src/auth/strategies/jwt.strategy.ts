@@ -15,9 +15,10 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
 
   async validate(payload: any) {
     const user = await this.usersService.user({ id: payload.sub });
-    if (!user) {
+    if (!user || user.status !== 'ACTIVE') {
       throw new UnauthorizedException();
     }
-    return user;
+    const { passwordHash, ...safeUser } = user;
+    return safeUser;
   }
 }
