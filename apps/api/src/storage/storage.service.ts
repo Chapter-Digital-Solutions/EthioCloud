@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException, ConflictException, ForbiddenException, Logger } from '@nestjs/common';
 import { PrismaService } from '../common/prisma/prisma.service';
+import { EncryptionService } from '../common/crypto/encryption.service';
 import { CreateBucketDto } from './dto/create-bucket.dto';
 import {
   S3Client,
@@ -22,7 +23,10 @@ export class StorageService {
   private readonly accessKey: string;
   private readonly secretKey: string;
 
-  constructor(private prisma: PrismaService) {
+  constructor(
+    private prisma: PrismaService,
+    private encryption: EncryptionService,
+  ) {
     const rawEndpoint = process.env.MINIO_ENDPOINT || 'localhost';
     const port = process.env.MINIO_PORT || '9000';
     const useSsl = process.env.MINIO_USE_SSL === 'true';
@@ -109,7 +113,7 @@ export class StorageService {
         sizeMb,
         usedMb: 0.0,
         accessKey: generatedAccessKey,
-        secretKey: generatedSecretKey,
+        secretKey: this.encryption.encrypt(generatedSecretKey),
         endpointUrl: `${this.endpoint}/${dto.name}`,
         isPublic,
       },

@@ -1,8 +1,10 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
+import { BullModule } from '@nestjs/bullmq';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { PrismaModule } from './common/prisma/prisma.module';
+import { EncryptionModule } from './common/crypto/encryption.module';
 import { UsersModule } from './users/users.module';
 import { AuthModule } from './auth/auth.module';
 import { EmailModule } from './common/email/email.module';
@@ -11,11 +13,19 @@ import { GithubModule } from './github/github.module';
 import { DatabasesModule } from './databases/databases.module';
 import { DeploymentsModule } from './deployments/deployments.module';
 import { StorageModule } from './storage/storage.module';
+import { DomainsModule } from './domains/domains.module';
 
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
-    PrismaModule, 
+    BullModule.forRoot({
+      connection: {
+        host: process.env.REDIS_HOST || 'localhost',
+        port: Number(process.env.REDIS_PORT || 6381),
+      },
+    }),
+    PrismaModule,
+    EncryptionModule, 
     UsersModule, 
     AuthModule, 
     EmailModule,
@@ -24,6 +34,7 @@ import { StorageModule } from './storage/storage.module';
     DatabasesModule,
     DeploymentsModule,
     StorageModule,
+    DomainsModule,
   ],
   controllers: [AppController],
   providers: [AppService],

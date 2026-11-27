@@ -26,11 +26,11 @@ export default function About() {
             Our Story
           </span>
           <h1 className="text-5xl font-extrabold text-slate-900 leading-tight">
-            We're building the cloud<br />
+            We&apos;re building the cloud<br />
             <span className="gradient-text">Africa deserves</span>
           </h1>
           <p className="text-xl text-slate-500 leading-relaxed">
-            EthioCloud was founded in Addis Ababa with a simple mission: make world-class cloud infrastructure
+            Semay was founded in Addis Ababa with a simple mission: make world-class cloud infrastructure
             accessible to every African developer and business.
           </p>
         </div>

@@ -1,133 +1,142 @@
+"use client";
+
+import { useEffect, useState } from "react";
 import Link from "next/link";
+import Lenis from "lenis";
+import gsap from "gsap";
+import { ScrollTrigger } from "gsap/ScrollTrigger";
+import { ArrowRight, Check, Terminal } from "lucide-react";
+import { Semay3DStage } from "../components/landing/Semay3DStage";
+import { DeploySimulatorSection } from "../components/landing/DeploySimulatorSection";
+import { HorizontalTourSection } from "../components/landing/HorizontalTourSection";
+import { InteractiveCanvasSection } from "../components/landing/InteractiveCanvasSection";
+import { SecurityMatrixSection } from "../components/landing/SecurityMatrixSection";
+import { GlobeEdgeSection } from "../components/landing/GlobeEdgeSection";
+import { EdgeAndPricingSection } from "../components/landing/EdgeAndPricingSection";
+import { KineticHeadline, Magnetic, ScrambleLabel } from "../components/landing/KineticPrimitives";
 
-const features = [
-  { icon: "⚡", title: "Blazing Fast Deployments", desc: "Deploy globally in seconds with our optimized edge network." },
-  { icon: "🛡️", title: "Enterprise Security", desc: "Isolated environments, encryption, and RBAC out of the box." },
-  { icon: "📈", title: "Auto-Scaling", desc: "Scale from zero to millions of users. Pay only for what you use." },
-  { icon: "🗄️", title: "Managed Databases", desc: "PostgreSQL, Redis & object storage with daily backups." },
-  { icon: "🔍", title: "Real-Time Monitoring", desc: "Logs, metrics, alerts and distributed tracing built in." },
-  { icon: "🌍", title: "Africa-First Network", desc: "Data centres optimised for low latency across Africa." },
-];
-
-const stats = [
-  { value: "99.9%", label: "Uptime SLA" },
-  { value: "50ms",  label: "Avg Latency" },
-  { value: "10K+",  label: "Deployments" },
-  { value: "500+",  label: "Customers" },
-];
+gsap.registerPlugin(ScrollTrigger);
 
 export default function Home() {
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    const lenis = new Lenis({
+      lerp: 0.08,
+      smoothWheel: true,
+    });
+
+    lenis.on("scroll", () => {
+      ScrollTrigger.update();
+    });
+
+    const tick = (time: number) => {
+      lenis.raf(time * 1000);
+    };
+    gsap.ticker.add(tick);
+    gsap.ticker.lagSmoothing(0);
+
+    return () => {
+      gsap.ticker.remove(tick);
+      lenis.destroy();
+    };
+  }, []);
+
+  const handleCopy = () => {
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
+      navigator.clipboard.writeText("git push semay main").catch(() => {});
+    }
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
   return (
-    <div className="min-h-screen bg-slate-50">
+    <div id="semay-scroll-root" className="relative min-h-screen overflow-x-clip">
+      {/* Persistent Three.js 3D 3-Layer Stack & Globe Background */}
+      <Semay3DStage />
 
-      {/* ── HERO ─────────────────────────────────────────── */}
-      <section className="w-full py-16 md:py-24 px-4 sm:px-6 lg:px-8">
-        <div className="max-w-4xl mx-auto text-center flex flex-col items-center">
+      <div className="relative z-10">
+        {/* ── SECTION 1: HERO ──────────────────────────────────── */}
+        <section
+          id="ch-horizon"
+          className="relative min-h-screen flex items-center px-4 sm:px-6 lg:px-8 py-20"
+        >
+          <div className="max-w-7xl mx-auto w-full space-y-8">
+            <ScrambleLabel
+              text="ADDIS ABABA CLOUD · DOCKER + CADDY + MINIO S3"
+              className="text-xs uppercase tracking-[0.22em] text-[#10B981] block"
+            />
 
-          {/* Badge */}
-          <div className="inline-flex items-center gap-2 bg-purple-100 border border-purple-200 text-purple-800 rounded-full px-4 py-1.5 text-sm font-semibold mb-8">
-            <span className="w-2 h-2 rounded-full bg-emerald-500 inline-block animate-pulse"></span>
-            Now in Public Beta — Free tier available
-          </div>
-
-          {/* Heading */}
-          <h1 className="text-4xl sm:text-5xl lg:text-6xl font-extrabold text-slate-900 leading-tight tracking-tight mb-6">
-            The Cloud Platform <br className="hidden sm:block" />
-            <span className="text-transparent bg-clip-text bg-gradient-to-r from-purple-600 to-indigo-600">Built for Africa</span>
-          </h1>
-
-          {/* Subheading */}
-          <p className="text-lg sm:text-xl text-slate-600 leading-relaxed mb-10 max-w-2xl mx-auto">
-            EthioCloud gives developers a single platform to deploy, scale, and monitor
-            cloud applications — with Africa-first infrastructure.
-          </p>
-
-          {/* CTAs */}
-          <div className="flex flex-col sm:flex-row items-center justify-center gap-4 w-full sm:w-auto">
-            <Link
-              href="/register"
-              className="w-full sm:w-auto inline-flex items-center justify-center h-12 px-8 rounded-lg bg-gradient-to-r from-purple-600 to-indigo-600 text-white font-semibold text-base hover:from-purple-700 hover:to-indigo-700 transition-all shadow-lg shadow-purple-500/30"
+            <h1
+              className="text-[var(--text-primary)] leading-[0.95] max-w-5xl"
+              style={{
+                fontSize: "clamp(2.8rem, 6.6vw, 6rem)",
+                letterSpacing: "-0.04em",
+              }}
             >
-              Get Started Free &rarr;
-            </Link>
-            <Link
-              href="/about"
-              className="w-full sm:w-auto inline-flex items-center justify-center h-12 px-8 rounded-lg border border-slate-300 bg-white text-slate-700 font-semibold text-base hover:bg-slate-50 transition-colors shadow-sm"
-            >
-              Learn More
-            </Link>
-          </div>
-        </div>
-      </section>
+              <KineticHeadline
+                words={["One", "sky", "for", "your", "entire", "stack."]}
+                italicWord="entire"
+                immediate
+              />
+            </h1>
 
-      {/* ── STATS ────────────────────────────────────────── */}
-      <section className="w-full px-4 sm:px-6 lg:px-8 pb-20">
-        <div className="max-w-4xl mx-auto grid grid-cols-2 md:grid-cols-4 gap-4 sm:gap-6">
-          {stats.map((s) => (
-            <div
-              key={s.label}
-              className="bg-white border border-slate-200 rounded-2xl p-6 text-center shadow-sm"
-            >
-              <p className="text-3xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-purple-600 to-indigo-600">{s.value}</p>
-              <p className="text-sm font-medium text-slate-500 mt-2">{s.label}</p>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      {/* ── FEATURES ─────────────────────────────────────── */}
-      <section className="w-full py-20 px-4 sm:px-6 lg:px-8 bg-white border-y border-slate-200">
-        <div className="max-w-6xl mx-auto">
-          <div className="text-center mb-16">
-            <h2 className="text-3xl sm:text-4xl font-bold text-slate-900 mb-4">
-              Everything you need to ship faster
-            </h2>
-            <p className="text-slate-600 text-lg max-w-2xl mx-auto">
-              A complete cloud platform built for modern development teams.
+            <p className="text-base sm:text-xl text-[var(--text-muted)] max-w-2xl leading-relaxed">
+              Push Git. Semay builds your frontend, runs Docker containers, provisions PostgreSQL, and settles in ETB.
             </p>
-          </div>
 
-          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-6 sm:gap-8">
-            {features.map((f) => (
-              <div
-                key={f.title}
-                className="bg-slate-50 border border-slate-200 rounded-2xl p-6 sm:p-8 hover:border-purple-300 hover:bg-white hover:shadow-md transition-all duration-200"
-              >
-                <span className="text-3xl mb-4 block">{f.icon}</span>
-                <h3 className="font-bold text-slate-900 text-lg mb-2">{f.title}</h3>
-                <p className="text-slate-600 text-base leading-relaxed">{f.desc}</p>
-              </div>
-            ))}
-          </div>
-        </div>
-      </section>
+            <div className="flex flex-wrap items-center gap-3.5 pt-2">
+              <Magnetic strength={0.28}>
+                <Link
+                  href="/register"
+                  className="h-12 px-7 rounded-md semay-btn-primary inline-flex items-center gap-2.5 text-sm font-semibold"
+                >
+                  <span>Deploy</span>
+                  <ArrowRight className="w-4 h-4" />
+                </Link>
+              </Magnetic>
 
-      {/* ── CTA BANNER ───────────────────────────────────── */}
-      <section className="w-full py-24 px-4 sm:px-6 lg:px-8 bg-slate-50">
-        <div className="max-w-4xl mx-auto bg-white border border-slate-200 rounded-3xl p-8 sm:p-16 text-center shadow-xl shadow-slate-200/50">
-          <h2 className="text-3xl sm:text-4xl font-extrabold text-slate-900 mb-4">
-            Ready to build on EthioCloud?
-          </h2>
-          <p className="text-slate-600 text-lg mb-8 max-w-xl mx-auto">
-            Join thousands of developers shipping faster with our infrastructure.
-          </p>
-          <div className="flex flex-col sm:flex-row gap-4 justify-center">
-            <Link
-              href="/register"
-              className="inline-flex items-center justify-center h-12 px-8 rounded-lg bg-gradient-to-r from-purple-600 to-indigo-600 text-white font-semibold text-base hover:from-purple-700 hover:to-indigo-700 transition-all shadow-lg shadow-purple-500/30"
-            >
-              Start Building — It&apos;s Free
-            </Link>
-            <Link
-              href="/contact"
-              className="inline-flex items-center justify-center h-12 px-8 rounded-lg border border-slate-300 bg-white text-slate-700 font-semibold text-base hover:bg-slate-50 transition-colors shadow-sm"
-            >
-              Talk to Sales
-            </Link>
+              <Magnetic strength={0.18}>
+                <button
+                  type="button"
+                  onClick={handleCopy}
+                  className="h-12 px-4 rounded-md semay-btn-secondary inline-flex items-center gap-3 font-mono text-xs sm:text-[13px] cursor-pointer"
+                >
+                  {copied ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-[#10B981]" />
+                      <span className="text-[#10B981]">Copied: git push semay main</span>
+                    </>
+                  ) : (
+                    <>
+                      <Terminal className="w-3.5 h-3.5 text-[#10B981]" />
+                      <span className="text-[var(--text-primary)]">$ git push semay main</span>
+                    </>
+                  )}
+                </button>
+              </Magnetic>
+            </div>
           </div>
-        </div>
-      </section>
+        </section>
 
+        {/* ── SECTION 2: INTERACTIVE LIVE DEPLOY SIMULATOR ─────── */}
+        <DeploySimulatorSection />
+
+        {/* ── SECTION 3: 320VH PREZI Z-ZOOM ARCHITECTURE CHAPTER ─ */}
+        <HorizontalTourSection />
+
+        {/* ── SECTION 4: DATABASE, STORAGE & AUTO-LINKING ──────── */}
+        <InteractiveCanvasSection />
+
+        {/* ── SECTION 5: SECURITY, DOMAINS & ROLLBACKS INDEX ───── */}
+        <SecurityMatrixSection />
+
+        {/* ── SECTION 6: LOCAL ETB BILLING & ADDIS EDGE ────────── */}
+        <GlobeEdgeSection />
+
+        {/* ── SECTION 7 & 8: PRICING LEDGER & 5-COLUMN FOOTER ──── */}
+        <EdgeAndPricingSection />
+      </div>
     </div>
   );
 }

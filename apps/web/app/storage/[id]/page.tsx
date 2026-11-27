@@ -1,26 +1,19 @@
 "use client";
 
-import { useEffect, useState, use } from "react";
-import axios from "axios";
+import { useEffect, useState, use, useCallback } from "react";
 import Link from "next/link";
 import {
-  ArrowLeft,
-  HardDrive,
   Upload,
   Copy,
   Check,
   Trash2,
-  ExternalLink,
-  FileText,
-  Image as ImageIcon,
-  Key,
   Eye,
   EyeOff,
-  Globe,
-  Lock,
-  RefreshCw,
-  Download
+  FileText,
+  AlertCircle,
 } from "lucide-react";
+import { api } from "../../../lib/api";
+import { ConsoleShell } from "../../../components/console/ConsoleShell";
 
 interface StorageFile {
   key: string;
@@ -43,75 +36,47 @@ interface StorageBucket {
   files: StorageFile[];
 }
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001/api/v1";
-
-export default function BucketExplorer({ params }: { params: Promise<{ id: string }> }) {
+export default function BucketExplorer({
+  params,
+}: {
+  params: Promise<{ id: string }>;
+}) {
   const resolvedParams = use(params);
   const [bucket, setBucket] = useState<StorageBucket | null>(null);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [dragActive, setDragActive] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [showSecret, setShowSecret] = useState(false);
+  const [error, setError] = useState("");
 
-  const fetchBucket = async () => {
-    const token = localStorage.getItem("token");
+  const fetchBucket = useCallback(async () => {
+    const token =
+      localStorage.getItem("token") || localStorage.getItem("access_token");
     if (!token) {
       window.location.href = "/login";
       return;
     }
     try {
-      const res = await axios.get(`${API_URL}/storage/buckets/${resolvedParams.id}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const res = await api.get(`/storage/buckets/${resolvedParams.id}`);
       setBucket(res.data);
-    } catch (err: any) {
-      console.error("Failed to load bucket", err);
+    } catch (err: unknown) {
+      const status = (err as { response?: { status?: number } })?.response?.status;
+      if (status === 401) {
+        localStorage.clear();
+        window.location.href = "/login";
+        return;
+      }
+      setError("Failed to load bucket.");
     } finally {
       setLoading(false);
     }
-  };
+  }, [resolvedParams.id]);
 
   useEffect(() => {
     fetchBucket();
-  }, [resolvedParams.id]);
-
-  const handleUpload = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedFile || !bucket) return;
-    setUploading(true);
-    const token = localStorage.getItem("token");
-    const formData = new FormData();
-    formData.append("file", selectedFile);
-
-    try {
-      await axios.post(`${API_URL}/storage/buckets/${bucket.id}/upload`, formData, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "multipart/form-data",
-        },
-      });
-      setSelectedFile(null);
-      await fetchBucket();
-    } catch (err: any) {
-      alert(err.response?.data?.message || "Failed to upload file");
-    } finally {
-      setUploading(false);
-    }
-  };
-
-  const handleDeleteFile = async (fileKey: string) => {
-    if (!bucket || !confirm(`Delete '${fileKey}' from bucket?`)) return;
-    const token = localStorage.getItem("token");
-    try {
-      await axios.delete(`${API_URL}/storage/buckets/${bucket.id}/files/${encodeURIComponent(fileKey)}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      await fetchBucket();
-    } catch (err: any) {
-      alert(err.response?.data?.message || "Failed to delete file");
-    }
-  };
+  }, [fetchBucket]);
 
   const copyText = (text: string, id: string) => {
     navigator.clipboard.writeText(text);
@@ -119,316 +84,280 @@ export default function BucketExplorer({ params }: { params: Promise<{ id: strin
     setTimeout(() => setCopiedKey(null), 2000);
   };
 
-  const handleOpenFile = async (fileKey: string, fallbackUrl: string) => {
-    if (bucket?.isPublic) {
-      window.open(fallbackUrl, "_blank");
-      return;
-    }
-    const token = localStorage.getItem("token") || localStorage.getItem("access_token");
+  const uploadFile = async (file: File) => {
+    if (!bucket) return;
+    setUploading(true);
+    setError("");
+    const formData = new FormData();
+    formData.append("file", file);
     try {
-      const res = await axios.get(
-        `${API_URL}/storage/buckets/${bucket?.id}/files/${encodeURIComponent(fileKey)}/url`,
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
-      window.open(res.data?.url || fallbackUrl, "_blank");
-    } catch {
-      window.open(fallbackUrl, "_blank");
+      await api.post(`/storage/buckets/${bucket.id}/upload`, formData, {
+        headers: { "Content-Type": "multipart/form-data" },
+      });
+      setSelectedFile(null);
+      await fetchBucket();
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      setError(msg || "Failed to upload file.");
+    } finally {
+      setUploading(false);
     }
   };
 
-  const handleCopyFileUrl = async (fileKey: string, fallbackUrl: string) => {
-    if (bucket?.isPublic) {
-      copyText(fallbackUrl, fileKey);
-      return;
-    }
-    const token = localStorage.getItem("token") || localStorage.getItem("access_token");
+  const handleUploadSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedFile) return;
+    await uploadFile(selectedFile);
+  };
+
+  const handleCopyPresignedUrl = async (fileKey: string, fallbackUrl: string) => {
+    if (!bucket) return;
     try {
-      const res = await axios.get(
-        `${API_URL}/storage/buckets/${bucket?.id}/files/${encodeURIComponent(fileKey)}/url`,
-        { headers: { Authorization: `Bearer ${token}` } }
+      const res = await api.get(
+        `/storage/buckets/${bucket.id}/files/${encodeURIComponent(fileKey)}/url`,
       );
-      copyText(res.data?.url || fallbackUrl, fileKey);
+      copyText(res.data?.url || fallbackUrl, `url-${fileKey}`);
     } catch {
-      copyText(fallbackUrl, fileKey);
+      copyText(fallbackUrl, `url-${fileKey}`);
     }
   };
 
-  const formatBytes = (bytes: number) => {
-    if (bytes === 0) return "0 B";
-    const k = 1024;
-    const sizes = ["B", "KB", "MB", "GB"];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return `${(bytes / Math.pow(k, i)).toFixed(1)} ${sizes[i]}`;
+  const handleDeleteFile = async (fileKey: string) => {
+    if (!bucket || !confirm(`Delete '${fileKey}' from bucket?`)) return;
+    try {
+      await api.delete(
+        `/storage/buckets/${bucket.id}/files/${encodeURIComponent(fileKey)}`,
+      );
+      await fetchBucket();
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      setError(msg || "Failed to delete file.");
+    }
   };
-
-  if (loading) {
-    return (
-      <div className="min-h-screen flex flex-col justify-center items-center bg-[#070c18] text-white">
-        <div className="w-10 h-10 rounded-full border-2 border-blue-500/20 border-t-blue-500 animate-spin" />
-        <p className="mt-4 text-xs font-semibold text-slate-400 tracking-wider">
-          Loading bucket explorer...
-        </p>
-      </div>
-    );
-  }
-
-  if (!bucket) {
-    return (
-      <div className="min-h-screen flex flex-col justify-center items-center bg-[#070c18] text-slate-300">
-        <p className="text-base font-bold mb-4">Bucket not found</p>
-        <Link href="/storage" className="bg-blue-600 text-white px-4 py-2 rounded-xl text-xs font-semibold">
-          Back to Storage
-        </Link>
-      </div>
-    );
-  }
-
-  const usedPercent = Math.min(100, Math.round(((bucket.usedMb || 0) / bucket.sizeMb) * 100));
 
   return (
-    <div className="min-h-screen bg-[#070c18] text-slate-100 font-sans py-8 px-4 sm:px-6 lg:px-8 antialiased">
-      <div className="max-w-7xl mx-auto space-y-6">
-        {/* Navigation & Header */}
-        <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-4 pb-6 border-b border-slate-800/80">
-          <div className="flex items-center gap-4">
+    <ConsoleShell breadcrumb={bucket ? `storage / ${bucket.name}` : "storage"}>
+      {loading ? (
+        <div className="space-y-4">
+          <div className="h-9 w-56 rounded-sm bg-[var(--bg-elevated)] animate-pulse" />
+          <div className="h-48 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] animate-pulse" />
+        </div>
+      ) : !bucket ? (
+        <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-8 space-y-4">
+          <p className="font-mono text-xs text-rose-400">
+            {error || "Bucket not found."}
+          </p>
+          <Link
+            href="/storage"
+            className="inline-flex h-9 px-4 rounded-md semay-btn-secondary items-center text-xs font-mono"
+          >
+            &larr; Object Storage
+          </Link>
+        </div>
+      ) : (
+        <div className="space-y-8">
+          <section className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-6 border-b border-[var(--border-hairline)]">
+            <div className="space-y-2">
+              <div className="flex items-center gap-2.5">
+                <span className="font-mono text-[11px] px-2 py-0.5 rounded-md border border-[var(--border-hairline)] text-[var(--text-muted)]">
+                  {bucket.tier}
+                </span>
+                <span className="font-mono text-[11px] px-2 py-0.5 rounded-md border border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]">
+                  {bucket.isPublic ? "PUBLIC" : "PRIVATE"}
+                </span>
+              </div>
+              <h1
+                className="font-display font-bold tracking-tight text-[var(--text-primary)]"
+                style={{
+                  fontSize: "clamp(1.75rem, 3vw, 2.35rem)",
+                  letterSpacing: "-0.03em",
+                }}
+              >
+                {bucket.name}
+              </h1>
+            </div>
+
             <Link
               href="/storage"
-              className="p-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-400 hover:text-white transition"
-              title="Back to Buckets"
+              className="h-9 px-3.5 rounded-md semay-btn-secondary inline-flex items-center text-xs font-mono text-[var(--text-muted)] shrink-0"
             >
-              <ArrowLeft className="w-4 h-4" />
+              &larr; All Buckets
             </Link>
-            <div>
-              <div className="flex items-center gap-3">
-                <h1 className="text-2xl font-bold text-white tracking-tight">{bucket.name}</h1>
-                <span className="bg-blue-600/10 border border-blue-500/20 text-blue-400 text-[10px] font-bold px-2.5 py-0.5 rounded-full uppercase">
-                  {bucket.tier.replace("_", " ")}
-                </span>
-                <span
-                  className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                    bucket.isPublic
-                      ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
-                      : "bg-amber-500/15 text-amber-400 border border-amber-500/30"
-                  }`}
+          </section>
+
+          {error && (
+            <div className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-400 flex items-center gap-2.5">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{error}</span>
+            </div>
+          )}
+
+          {/* S3 Credentials */}
+          <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
+                MinIO S3 Credentials
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowSecret(!showSecret)}
+                className="inline-flex items-center gap-1.5 font-mono text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                {showSecret ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                <span>{showSecret ? "Hide Secret" : "Show Secret"}</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 font-mono text-xs">
+              {[
+                { id: "endpoint", label: "ENDPOINT URL", value: bucket.endpointUrl, masked: false },
+                { id: "access", label: "ACCESS KEY", value: bucket.accessKey, masked: false },
+                {
+                  id: "secret",
+                  label: "SECRET KEY",
+                  value: bucket.secretKey,
+                  masked: !showSecret,
+                },
+              ].map((item) => (
+                <div
+                  key={item.id}
+                  className="p-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] flex items-center justify-between gap-2"
                 >
-                  {bucket.isPublic ? <Globe className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
-                  {bucket.isPublic ? "Public Access" : "Private S3"}
-                </span>
-              </div>
-              <p className="text-xs text-slate-400 mt-1 font-mono">
-                Endpoint: {bucket.endpointUrl}
+                  <div className="min-w-0">
+                    <span className="text-[10px] text-[var(--text-muted)] block">
+                      {item.label}
+                    </span>
+                    <span className="text-[var(--text-primary)] truncate block">
+                      {item.masked ? "••••••••••••••••••••" : item.value}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => copyText(item.value, item.id)}
+                    className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer shrink-0"
+                  >
+                    {copiedKey === item.id ? (
+                      <Check className="w-3.5 h-3.5 text-[#10B981]" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          {/* Drag & Drop Uploader */}
+          <form
+            onSubmit={handleUploadSubmit}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragActive(true);
+            }}
+            onDragLeave={() => setDragActive(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragActive(false);
+              const f = e.dataTransfer.files?.[0];
+              if (f) uploadFile(f);
+            }}
+            className={`rounded-md border border-dashed p-6 flex flex-col sm:flex-row items-center justify-between gap-4 transition-colors ${
+              dragActive
+                ? "border-[#10B981] bg-[#10B981]/10"
+                : "border-[var(--border-strong)] bg-[var(--bg-surface)]"
+            }`}
+          >
+            <div className="space-y-1">
+              <p className="font-display text-sm font-semibold text-[var(--text-primary)]">
+                Upload Object to {bucket.name}
+              </p>
+              <p className="font-mono text-xs text-[var(--text-muted)]">
+                {selectedFile
+                  ? `Selected: ${selectedFile.name} (${(selectedFile.size / 1024).toFixed(1)} KB)`
+                  : "Drag and drop a file here, or choose from disk."}
               </p>
             </div>
-          </div>
 
-          <button
-            onClick={fetchBucket}
-            className="flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-300 hover:text-white text-xs font-semibold transition"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            <span>Refresh</span>
-          </button>
-        </div>
-
-        {/* 2 Column Layout */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          {/* Left Column: File Explorer (8 cols) */}
-          <div className="lg:col-span-8 space-y-6">
-            {/* Upload Box */}
-            <div className="bg-[#0b1325] border border-slate-800/80 rounded-2xl p-5 shadow-xl space-y-4">
-              <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                <Upload className="w-4 h-4 text-blue-400" />
-                Upload New Object
-              </h3>
-
-              <form onSubmit={handleUpload} className="flex flex-col sm:flex-row items-center gap-3">
+            <div className="flex items-center gap-2.5 shrink-0">
+              <label className="h-9 px-3.5 rounded-md semay-btn-secondary inline-flex items-center gap-1.5 text-xs font-mono cursor-pointer">
+                <Upload className="w-3.5 h-3.5" />
+                <span>Choose File</span>
                 <input
                   type="file"
-                  onChange={(e) => setSelectedFile(e.target.files?.[0] || null)}
-                  className="w-full text-xs text-slate-400 file:mr-4 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-blue-600/20 file:text-blue-400 hover:file:bg-blue-600/30 cursor-pointer"
+                  className="hidden"
+                  onChange={(e) => setSelectedFile(e.target.files?.[0] ?? null)}
                 />
-                <button
-                  type="submit"
-                  disabled={uploading || !selectedFile}
-                  className="w-full sm:w-auto flex-shrink-0 flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-semibold text-xs transition shadow-lg shadow-blue-600/30 cursor-pointer"
-                >
-                  <Upload className="w-3.5 h-3.5" />
-                  <span>{uploading ? "Uploading..." : "Upload File"}</span>
-                </button>
-              </form>
+              </label>
+              <button
+                type="submit"
+                disabled={!selectedFile || uploading}
+                className="h-9 px-4 rounded-md semay-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-50"
+              >
+                {uploading ? "Uploading..." : "Upload"}
+              </button>
             </div>
+          </form>
 
-            {/* Objects Table */}
-            <div className="bg-[#0b1325] border border-slate-800/80 rounded-2xl p-5 shadow-xl space-y-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h3 className="text-sm font-bold text-white">Objects in Bucket</h3>
-                  <p className="text-[11px] text-slate-400">
-                    {bucket.files?.length || 0} files stored
-                  </p>
-                </div>
-                <span className="text-xs font-mono text-emerald-400 font-bold">
-                  {(bucket.usedMb || 0).toFixed(2)} MB total
-                </span>
+          {/* Objects List */}
+          <section className="space-y-3">
+            <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
+              Objects ({bucket.files?.length || 0})
+            </h2>
+
+            {!bucket.files || bucket.files.length === 0 ? (
+              <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 font-mono text-xs text-[var(--text-muted)]">
+                This bucket is empty.
               </div>
-
-              {!bucket.files || bucket.files.length === 0 ? (
-                <div className="text-center py-12 text-slate-400 text-xs">
-                  <FileText className="w-10 h-10 text-slate-600 mx-auto mb-2" />
-                  <p className="font-semibold text-slate-300">No objects uploaded yet.</p>
-                  <p className="text-[11px] text-slate-500 mt-1">Upload files above to store them in MinIO S3.</p>
-                </div>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs border-collapse">
-                    <thead>
-                      <tr className="border-b border-slate-800 text-[10px] font-semibold text-slate-400 uppercase tracking-wider">
-                        <th className="pb-3 pl-2">Object Name</th>
-                        <th className="pb-3">Size</th>
-                        <th className="pb-3">Modified</th>
-                        <th className="pb-3 pr-2 text-right">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-800/60">
-                      {bucket.files.map((file) => {
-                        const isImg = file.key.match(/\.(jpg|jpeg|png|gif|svg|webp)$/i);
-                        return (
-                          <tr key={file.key} className="hover:bg-slate-800/30 transition group">
-                            <td className="py-3 pl-2">
-                              <div className="flex items-center gap-2.5">
-                                <div className="w-7 h-7 rounded-lg bg-blue-600/10 border border-blue-500/20 text-blue-400 flex items-center justify-center flex-shrink-0">
-                                  {isImg ? (
-                                    <ImageIcon className="w-3.5 h-3.5 text-emerald-400" />
-                                  ) : (
-                                    <FileText className="w-3.5 h-3.5" />
-                                  )}
-                                </div>
-                                <span className="font-semibold text-white group-hover:text-blue-400 transition truncate max-w-[220px]">
-                                  {file.key}
-                                </span>
-                              </div>
-                            </td>
-                            <td className="py-3 font-mono text-slate-400">{formatBytes(file.size)}</td>
-                            <td className="py-3 text-slate-400 text-[11px]">
-                              {file.lastModified ? new Date(file.lastModified).toLocaleString() : "Recently"}
-                            </td>
-                            <td className="py-3 pr-2 text-right">
-                              <div className="flex items-center justify-end gap-2">
-                                <button
-                                  onClick={() => handleCopyFileUrl(file.key, file.url)}
-                                  className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition"
-                                  title={bucket.isPublic ? "Copy Public URL" : "Copy 1-Hour Presigned URL"}
-                                >
-                                  {copiedKey === file.key ? (
-                                    <Check className="w-3.5 h-3.5 text-emerald-400" />
-                                  ) : (
-                                    <Copy className="w-3.5 h-3.5" />
-                                  )}
-                                </button>
-                                <button
-                                  onClick={() => handleOpenFile(file.key, file.url)}
-                                  className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-blue-400 transition"
-                                  title="Open / Download"
-                                >
-                                  <ExternalLink className="w-3.5 h-3.5" />
-                                </button>
-                                <button
-                                  onClick={() => handleDeleteFile(file.key)}
-                                  className="p-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-400 transition"
-                                  title="Delete File"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Right Column: S3 Credentials & Storage Quota (4 cols) */}
-          <div className="lg:col-span-4 space-y-6">
-            {/* Storage Quota Card */}
-            <div className="bg-[#0b1325] border border-slate-800/80 rounded-2xl p-5 shadow-xl space-y-3">
-              <h3 className="text-sm font-bold text-white">Capacity & Utilization</h3>
-              <div className="space-y-1.5">
-                <div className="flex justify-between text-xs text-slate-400">
-                  <span>Quota Used</span>
-                  <span className="font-mono text-white font-bold">{usedPercent}%</span>
-                </div>
-                <div className="w-full h-2 bg-slate-900 rounded-full overflow-hidden border border-slate-800">
+            ) : (
+              <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] divide-y divide-[var(--border-hairline)]">
+                {bucket.files.map((f) => (
                   <div
-                    className="h-full bg-gradient-to-r from-blue-500 to-emerald-400 rounded-full transition-all"
-                    style={{ width: `${Math.max(4, usedPercent)}%` }}
-                  />
-                </div>
-                <p className="text-[11px] text-slate-500 mt-1">
-                  {(bucket.usedMb || 0).toFixed(2)} MB of {(bucket.sizeMb / 1024).toFixed(0)} GB allocated
-                </p>
-              </div>
-            </div>
+                    key={f.key}
+                    className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 font-mono text-xs"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <FileText className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
+                      <span className="truncate text-[var(--text-primary)]">{f.key}</span>
+                      <span className="text-[11px] text-[var(--text-muted)] shrink-0">
+                        {(f.size / 1024).toFixed(1)} KB
+                      </span>
+                    </div>
 
-            {/* S3 API Connection Secrets Card */}
-            <div className="bg-[#0b1325] border border-blue-500/30 rounded-2xl p-5 shadow-xl space-y-3">
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                  <Key className="w-4 h-4 text-blue-400" />
-                  S3 API Credentials
-                </h3>
-                <button
-                  onClick={() => setShowSecret(!showSecret)}
-                  className="text-slate-400 hover:text-white"
-                  title={showSecret ? "Hide Secrets" : "Reveal Secrets"}
-                >
-                  {showSecret ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-              <p className="text-[11px] text-slate-400 leading-relaxed">
-                Use these credentials in your Next.js, Node.js, Python, or Go applications with standard AWS S3 SDKs:
-              </p>
-
-              <div className="space-y-2.5 text-xs font-mono">
-                <div>
-                  <p className="text-[10px] text-slate-500 uppercase font-bold">S3_ENDPOINT</p>
-                  <div className="flex items-center justify-between p-2 rounded-xl bg-[#060a14] border border-slate-800 text-slate-300 text-[11px] mt-0.5">
-                    <span className="truncate mr-2">{bucket.endpointUrl}</span>
-                    <button onClick={() => copyText(bucket.endpointUrl, "ep")}>
-                      {copiedKey === "ep" ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3 text-slate-400" />}
-                    </button>
+                    <div className="flex items-center gap-2.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleCopyPresignedUrl(f.key, f.url)}
+                        className="h-8 px-2.5 rounded-md semay-btn-secondary inline-flex items-center gap-1.5 text-[11px] cursor-pointer"
+                      >
+                        {copiedKey === `url-${f.key}` ? (
+                          <Check className="w-3 h-3 text-[#10B981]" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                        <span>
+                          {copiedKey === `url-${f.key}`
+                            ? "Copied"
+                            : "Copy Presigned URL"}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteFile(f.key)}
+                        aria-label={`Delete ${f.key}`}
+                        className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-rose-400 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
-                </div>
-
-                <div>
-                  <p className="text-[10px] text-slate-500 uppercase font-bold">S3_ACCESS_KEY</p>
-                  <div className="flex items-center justify-between p-2 rounded-xl bg-[#060a14] border border-slate-800 text-slate-300 text-[11px] mt-0.5">
-                    <span className="truncate mr-2">{bucket.accessKey}</span>
-                    <button onClick={() => copyText(bucket.accessKey, "ak")}>
-                      {copiedKey === "ak" ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3 text-slate-400" />}
-                    </button>
-                  </div>
-                </div>
-
-                <div>
-                  <p className="text-[10px] text-slate-500 uppercase font-bold">S3_SECRET_KEY</p>
-                  <div className="flex items-center justify-between p-2 rounded-xl bg-[#060a14] border border-slate-800 text-slate-300 text-[11px] mt-0.5">
-                    <span className="truncate mr-2">
-                      {showSecret ? bucket.secretKey : "••••••••••••••••••••••••"}
-                    </span>
-                    <button onClick={() => copyText(bucket.secretKey, "sk")}>
-                      {copiedKey === "sk" ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3 text-slate-400" />}
-                    </button>
-                  </div>
-                </div>
+                ))}
               </div>
-            </div>
-          </div>
+            )}
+          </section>
         </div>
-      </div>
-    </div>
+      )}
+    </ConsoleShell>
   );
 }

@@ -1,4 +1,4 @@
-import { IsString, IsNotEmpty, IsOptional, IsArray, ValidateNested } from 'class-validator';
+import { IsString, IsNotEmpty, IsOptional, IsArray, ValidateNested, IsIn } from 'class-validator';
 import { Type } from 'class-transformer';
 
 class EnvVarDto {
@@ -19,6 +19,11 @@ export class CreateProjectDto {
   @IsString()
   @IsNotEmpty()
   framework: string;
+
+  @IsString()
+  @IsOptional()
+  @IsIn(['BACKEND', 'FRONTEND_STATIC', 'FULLSTACK_SSR', 'DOCKER'])
+  appType?: string;
 
   @IsString()
   @IsOptional()

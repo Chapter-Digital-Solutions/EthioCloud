@@ -12,9 +12,11 @@ import { GithubStrategy } from './strategies/github.strategy';
   imports: [
     UsersModule,
     PassportModule,
-    JwtModule.register({
-      secret: process.env.JWT_SECRET || 'ethiocloud-super-secret-key-2026',
-      signOptions: { expiresIn: (process.env.JWT_ACCESS_EXPIRES_IN || '15m') as any },
+    JwtModule.registerAsync({
+      useFactory: () => ({
+        secret: process.env.JWT_SECRET || 'ethiocloud-super-secret-key-2026',
+        signOptions: { expiresIn: (process.env.JWT_ACCESS_EXPIRES_IN || '15m') as any },
+      }),
     }),
   ],
   providers: [AuthService, JwtStrategy, GoogleStrategy, GithubStrategy],

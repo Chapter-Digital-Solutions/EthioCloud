@@ -31,7 +31,7 @@ export class EmailService {
   private async sendEmail(to: string, subject: string, html: string, mockNote: string) {
     if (this.transporter) {
       const fromEmail = process.env.EMAIL_FROM || process.env.SMTP_USER;
-      const from = fromEmail?.includes('<') ? fromEmail : `"Stacklift" <${fromEmail}>`;
+      const from = fromEmail?.includes('<') ? fromEmail : `"Semay" <${fromEmail}>`;
       await this.transporter.sendMail({ from, to, subject, html });
       this.logger.log(`Email sent to ${to} via SMTP (${subject})`);
       return;
@@ -57,7 +57,7 @@ export class EmailService {
 
   async sendVerificationEmail(email: string, otp: string) {
     const verificationUrl = `${process.env.FRONTEND_URL || 'http://localhost:3000'}/verify-email?email=${encodeURIComponent(email)}`;
-    const subject = 'Your Stacklift Verification Code';
+    const subject = 'Your Semay Verification Code';
     const html = `
       <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px;">
         <h2 style="color: #7c3aed; margin-top: 0;">Verify your account</h2>
@@ -75,7 +75,7 @@ export class EmailService {
 
   async sendPasswordResetEmail(email: string, otp: string) {
     const resetUrl = `${process.env.FRONTEND_URL || 'http://localhost:3000'}/reset-password?email=${encodeURIComponent(email)}`;
-    const subject = 'Your Stacklift Password Reset Code';
+    const subject = 'Your Semay Password Reset Code';
     const html = `
       <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px;">
         <h2 style="color: #7c3aed; margin-top: 0;">Reset Your Password</h2>

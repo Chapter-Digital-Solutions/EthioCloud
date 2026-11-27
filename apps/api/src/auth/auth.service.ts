@@ -356,4 +356,74 @@ export class AuthService {
 
     return { message: 'Password reset successful. You can now log in.' };
   }
+
+  async getProfileWithAccounts(userId: string) {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      include: { accounts: { select: { provider: true, createdAt: true } } },
+    });
+    if (!user) throw new NotFoundException('User not found');
+    const { passwordHash, ...safeUser } = user;
+    return {
+      ...safeUser,
+      hasPassword: Boolean(passwordHash),
+      linkedProviders: user.accounts.map((a) => a.provider),
+    };
+  }
+
+  async updateProfile(userId: string, firstName: string, lastName: string) {
+    const user = await this.prisma.user.update({
+      where: { id: userId },
+      data: {
+        firstName: firstName.trim(),
+        lastName: lastName.trim(),
+      },
+    });
+    const { passwordHash, ...safeUser } = user;
+    return safeUser;
+  }
+
+  async changePassword(userId: string, newPassword: string, currentPassword?: string) {
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user) throw new NotFoundException('User not found');
+
+    if (user.passwordHash) {
+      if (!currentPassword) {
+        throw new BadRequestException('Current password is required.');
+      }
+      const valid = await argon2.verify(user.passwordHash, currentPassword);
+      if (!valid) {
+        throw new UnauthorizedException('Current password is incorrect.');
+      }
+    }
+
+    const hashedPassword = await argon2.hash(newPassword);
+    await this.prisma.user.update({
+      where: { id: userId },
+      data: { passwordHash: hashedPassword },
+    });
+
+    return { message: 'Password updated successfully.' };
+  }
+
+  async unlinkOAuthProvider(userId: string, provider: string) {
+    const upper = provider.toUpperCase();
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      include: { accounts: true },
+    });
+    if (!user) throw new NotFoundException('User not found');
+
+    if (!user.passwordHash && user.accounts.length <= 1) {
+      throw new BadRequestException(
+        'Cannot unlink your only sign-in method. Set a password first.',
+      );
+    }
+
+    await this.prisma.oAuthAccount.deleteMany({
+      where: { userId, provider: upper },
+    });
+
+    return { message: `${upper} account unlinked.` };
+  }
 }

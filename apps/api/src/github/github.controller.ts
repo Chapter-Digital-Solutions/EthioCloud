@@ -15,8 +15,9 @@ export class GithubController {
   @Post('webhook')
   handleWebhook(
     @Headers('x-github-event') event: string = 'push',
+    @Headers('x-hub-signature-256') signature: string | undefined,
     @Body() payload: any,
   ) {
-    return this.githubService.handleWebhook(event, payload);
+    return this.githubService.handleWebhook(event, payload, signature);
   }
 }

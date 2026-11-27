@@ -6,7 +6,7 @@ import { Input } from "../../components/ui/Input";
 import { Button } from "../../components/ui/Button";
 
 const channels = [
-  { icon: "📧", label: "Email", value: "support@ethiocloud.com" },
+  { icon: "📧", label: "Email", value: "support@Semay.com" },
   { icon: "💬", label: "Live Chat", value: "Available 9am – 6pm EAT" },
   { icon: "📍", label: "Office", value: "Bole, Addis Ababa, Ethiopia" },
   { icon: "📞", label: "Phone", value: "+251 (0) 11 XXX XXXX" },
@@ -66,7 +66,7 @@ export default function Contact() {
                 Looking for dedicated support, custom SLAs, or an onboarding engineer? Talk to our sales team.
               </p>
               <a
-                href="mailto:sales@ethiocloud.com"
+                href="mailto:sales@Semay.com"
                 className="inline-block mt-4 text-sm font-semibold text-purple-700 hover:text-purple-800 underline"
               >
                 Contact Sales →
@@ -83,7 +83,7 @@ export default function Contact() {
                     ✅
                   </div>
                   <h2 className="text-xl font-bold text-slate-900">Message Sent!</h2>
-                  <p className="text-slate-500 text-sm">We'll get back to you within one business day.</p>
+                  <p className="text-slate-500 text-sm">We&apos;ll get back to you within one business day.</p>
                   <Button variant="secondary" onClick={() => setSent(false)}>Send another</Button>
                 </div>
               ) : (

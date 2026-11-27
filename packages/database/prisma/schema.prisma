@@ -101,6 +101,11 @@ model Project {
   organizationId   String?      @map("organization_id")
   name             String       @unique @db.VarChar(150)
   framework        String       @db.VarChar(50)
+  appType          String       @default("BACKEND") @map("app_type") @db.VarChar(50) // BACKEND, FRONTEND_STATIC, FULLSTACK_SSR, DOCKER
+  cpuLimit         Float        @default(0.5) @map("cpu_limit")
+  memoryLimitMb    Int          @default(512) @map("memory_limit_mb")
+  webhookSecret    String?      @map("webhook_secret") @db.VarChar(128)
+  containerId      String?      @map("container_id") @db.VarChar(128)
   
   // GitHub Integration
   repositoryUrl    String?      @map("repository_url") @db.VarChar(255)
@@ -121,8 +126,24 @@ model Project {
   
   deployments      Deployment[]
   envVars          EnvironmentVariable[]
+  domains          CustomDomain[]
 
   @@map("projects")
+}
+
+model CustomDomain {
+  id                String   @id @default(uuid())
+  projectId         String   @map("project_id")
+  domain            String   @unique @db.VarChar(255)
+  verified          Boolean  @default(false)
+  sslStatus         String   @default("PENDING") @map("ssl_status") @db.VarChar(50)
+  verificationToken String   @map("verification_token") @db.VarChar(128)
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  project           Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@map("custom_domains")
 }
 
 model Deployment {
@@ -135,6 +156,8 @@ model Deployment {
   buildLogs      String?   @map("build_logs") @db.Text
   duration       Int?      // in seconds
   url            String?   @db.VarChar(255)
+  containerId    String?   @map("container_id") @db.VarChar(128)
+  imageName      String?   @map("image_name") @db.VarChar(255)
   
   createdAt      DateTime  @default(now()) @map("created_at")
   updatedAt      DateTime  @updatedAt @map("updated_at")
@@ -172,13 +195,30 @@ model DatabaseInstance {
   username         String    @db.VarChar(150)
   password         String    @db.VarChar(255)
   connectionString String    @map("connection_string") @db.Text
+  containerId      String?   @map("container_id") @db.VarChar(128)
+  volumeName       String?   @map("volume_name") @db.VarChar(150)
+  storageUsedMb    Float     @default(0.0) @map("storage_used_mb")
+  lastBackupAt     DateTime? @map("last_backup_at")
 
   createdAt        DateTime  @default(now()) @map("created_at")
   updatedAt        DateTime  @updatedAt @map("updated_at")
 
   owner            User      @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  backups          DatabaseBackup[]
 
   @@map("database_instances")
+}
+
+model DatabaseBackup {
+  id         String           @id @default(uuid())
+  databaseId String           @map("database_id")
+  storageKey String           @map("storage_key") @db.VarChar(255)
+  sizeMb     Float            @default(0.0) @map("size_mb")
+  createdAt  DateTime         @default(now()) @map("created_at")
+
+  database   DatabaseInstance @relation(fields: [databaseId], references: [id], onDelete: Cascade)
+
+  @@map("database_backups")
 }
 
 model StorageBucket {

@@ -24,6 +24,26 @@ export class DatabasesController {
     return this.databasesService.findOne(req.user.id, id);
   }
 
+  @Post(':id/start')
+  start(@Request() req: any, @Param('id') id: string) {
+    return this.databasesService.controlContainer(req.user.id, id, 'start');
+  }
+
+  @Post(':id/stop')
+  stop(@Request() req: any, @Param('id') id: string) {
+    return this.databasesService.controlContainer(req.user.id, id, 'stop');
+  }
+
+  @Post(':id/restart')
+  restart(@Request() req: any, @Param('id') id: string) {
+    return this.databasesService.controlContainer(req.user.id, id, 'restart');
+  }
+
+  @Post(':id/backup')
+  backup(@Request() req: any, @Param('id') id: string) {
+    return this.databasesService.createBackup(req.user.id, id);
+  }
+
   @Post(':id/attach')
   attachToProject(@Request() req: any, @Param('id') id: string, @Body() dto: AttachDatabaseDto) {
     return this.databasesService.attachToProject(req.user.id, id, dto.projectId);

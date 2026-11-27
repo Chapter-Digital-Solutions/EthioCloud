@@ -1,6 +1,11 @@
 import { Injectable, NotFoundException, ForbiddenException, Logger } from '@nestjs/common';
+import { InjectQueue } from '@nestjs/bullmq';
+import { Queue } from 'bullmq';
 import { PrismaService } from '../common/prisma/prisma.service';
+import { EncryptionService } from '../common/crypto/encryption.service';
 import { AppRunnerService } from './app-runner.service';
+import { DeploymentsGateway } from './deployments.gateway';
+import { BuildJobData } from './deployments.processor';
 
 export class TriggerDeployDto {
   branch?: string;
@@ -14,14 +19,16 @@ export class DeploymentsService {
 
   constructor(
     private prisma: PrismaService,
+    private encryption: EncryptionService,
     private appRunner: AppRunnerService,
+    private gateway: DeploymentsGateway,
+    @InjectQueue('builds') private readonly buildsQueue: Queue<BuildJobData>,
   ) {}
 
   async triggerDeployment(projectId: string, dto?: TriggerDeployDto) {
     const project = await this.prisma.project.findUnique({
       where: { id: projectId },
       include: {
-        envVars: true,
         owner: {
           include: {
             accounts: true,
@@ -38,6 +45,8 @@ export class DeploymentsService {
     const commitHash = dto?.commitHash || Math.random().toString(16).substring(2, 10);
     const commitMessage = dto?.commitMessage || 'Manual deployment triggered';
 
+    const initialLog = `[INFO] Enqueued build job for '${project.name}' (${branch} @ ${commitHash})...\n`;
+
     const deployment = await this.prisma.deployment.create({
       data: {
         projectId: project.id,
@@ -45,20 +54,30 @@ export class DeploymentsService {
         branch,
         commitHash,
         commitMessage,
-        buildLogs: `[INFO] Initializing deployment worker for project '${project.name}'...\n[INFO] Target branch: ${branch} (${commitHash})\n[INFO] Enqueued in build worker...\n`,
+        buildLogs: initialLog,
       },
     });
 
-    // Extract gitToken if available from user's linked GitHub account
     const githubAccount = (project.owner as any)?.accounts?.find(
       (a: any) => a.provider?.toUpperCase() === 'GITHUB',
     );
     const gitToken = githubAccount?.accessToken || null;
 
-    this.runBuildPipeline(project, deployment.id, branch, gitToken).catch((err) => {
-      this.logger.error(`Unhandled build error for deployment ${deployment.id}: ${err.message}`, err.stack);
-    });
+    await this.buildsQueue.add(
+      'build',
+      {
+        projectId: project.id,
+        deploymentId: deployment.id,
+        branch,
+        gitToken,
+      },
+      {
+        removeOnComplete: 50,
+        removeOnFail: 50,
+      },
+    );
 
+    this.gateway.emitStatus(deployment.id, 'QUEUED');
     return deployment;
   }
 
@@ -125,22 +144,43 @@ export class DeploymentsService {
     };
   }
 
-  private async runBuildPipeline(
-    project: any,
+  async executeBuildJob(
+    projectId: string,
     deploymentId: string,
     branch: string,
     gitToken?: string | null,
   ) {
+    const project = await this.prisma.project.findUnique({
+      where: { id: projectId },
+      include: { envVars: true },
+    });
+
+    if (!project) {
+      this.logger.warn(`Project ${projectId} deleted before build ${deploymentId} ran`);
+      return;
+    }
+
+    // Decrypt stored environment variables for build/container injection
+    const decryptedProject = {
+      ...project,
+      envVars: (project.envVars || []).map((v) => ({
+        key: v.key,
+        value: this.encryption.decrypt(v.value),
+      })),
+    };
+
     const startTime = Date.now();
     let accumulatedLogs =
-      `[INFO] Build worker allocated for project '${project.name}'.\n` +
-      `[INFO] Target branch: ${branch}\n` +
-      `[INFO] Detected framework: ${project.framework || 'Custom'}\n` +
-      `[INFO] Environment variables loaded: ${project.envVars?.length || 0}\n`;
+      `[INFO] BullMQ build worker picked up '${project.name}'.\n` +
+      `[INFO] Target branch: ${branch} | Service type: ${project.appType}\n` +
+      `[INFO] Resource limits: ${project.cpuLimit} vCPU / ${project.memoryLimitMb} MB RAM\n` +
+      `[INFO] Environment variables loaded: ${decryptedProject.envVars.length}\n`;
 
     const appendLog = (msg: string) => {
       const timestamp = new Date().toISOString().substring(11, 19);
-      accumulatedLogs += `[${timestamp}] ${msg}\n`;
+      const formatted = `[${timestamp}] ${msg}`;
+      accumulatedLogs += formatted + '\n';
+      this.gateway.emitLog(deploymentId, formatted);
     };
 
     try {
@@ -151,11 +191,11 @@ export class DeploymentsService {
           buildLogs: accumulatedLogs,
         },
       });
+      this.gateway.emitStatus(deploymentId, 'BUILDING');
     } catch (err) {
       this.logger.error(`Failed to mark deployment ${deploymentId} as BUILDING`, err);
     }
 
-    // Periodic flush to keep live logs in sync with DB every 1.5s
     const flushInterval = setInterval(async () => {
       try {
         await this.prisma.deployment.update({
@@ -166,29 +206,34 @@ export class DeploymentsService {
     }, 1500);
 
     try {
-      const liveUrl = await this.appRunner.deployApp(
-        project,
+      const result = await this.appRunner.deployApp(
+        decryptedProject,
         branch,
         gitToken,
         (msg) => appendLog(msg),
       );
 
       const duration = Math.max(1, Math.round((Date.now() - startTime) / 1000));
-      appendLog(`[SUCCESS] Application is live and serving traffic at: ${liveUrl} 🚀`);
+      appendLog(`[SUCCESS] Container running and healthy at: ${result.url}`);
 
       await this.prisma.deployment.update({
         where: { id: deploymentId },
         data: {
           status: 'READY',
           duration,
-          url: liveUrl,
+          url: result.url,
+          containerId: result.containerId,
+          imageName: result.imageName,
           buildLogs: accumulatedLogs,
         },
       });
 
-      this.logger.log(
-        `Deployment ${deploymentId} completed successfully for project '${project.name}' at ${liveUrl}`,
-      );
+      await this.prisma.project.update({
+        where: { id: project.id },
+        data: { containerId: result.containerId },
+      });
+
+      this.gateway.emitStatus(deploymentId, 'READY', result.url);
     } catch (err: any) {
       const duration = Math.max(1, Math.round((Date.now() - startTime) / 1000));
       appendLog(`[ERROR] Deployment failed: ${err.message || err}`);
@@ -202,6 +247,7 @@ export class DeploymentsService {
         },
       });
 
+      this.gateway.emitStatus(deploymentId, 'ERROR');
       this.logger.error(
         `Deployment ${deploymentId} failed for project '${project.name}': ${err.message}`,
         err.stack,

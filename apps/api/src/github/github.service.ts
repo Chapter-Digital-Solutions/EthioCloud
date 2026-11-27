@@ -1,4 +1,5 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, ForbiddenException } from '@nestjs/common';
+import * as crypto from 'crypto';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { DeploymentsService } from '../deployments/deployments.service';
 
@@ -24,7 +25,7 @@ export class GithubService {
         const response = await fetch('https://api.github.com/user/repos?sort=updated&per_page=100', {
           headers: {
             Authorization: `Bearer ${oauthAccount.accessToken}`,
-            'User-Agent': 'EthioCloud-App',
+            'User-Agent': 'Semay-App',
             Accept: 'application/vnd.github.v3+json',
           },
         });
@@ -54,47 +55,13 @@ export class GithubService {
       }
     }
 
-    // Fallback template repositories if user hasn't linked GitHub yet
-    const fallbackTemplates = [
-      {
-        id: '58190341',
-        name: 'nextjs-saas-starter',
-        fullName: 'ethiocloud-templates/nextjs-saas-starter',
-        url: 'https://github.com/ethiocloud-templates/nextjs-saas-starter',
-        defaultBranch: 'main',
-        description: 'Next.js 14 SaaS Boilerplate with Tailwind CSS & Prisma',
-        updatedAt: '2026-07-24T12:00:00Z',
-        isPrivate: false,
-      },
-      {
-        id: '69420112',
-        name: 'react-dashboard-app',
-        fullName: 'ethiocloud-templates/react-dashboard-app',
-        url: 'https://github.com/ethiocloud-templates/react-dashboard-app',
-        defaultBranch: 'master',
-        description: 'A modern, premium admin dashboard built using Vite, React, and Tailwind CSS',
-        updatedAt: '2026-07-23T18:30:00Z',
-        isPrivate: false,
-      },
-      {
-        id: '71290344',
-        name: 'nodejs-express-api',
-        fullName: 'ethiocloud-templates/nodejs-express-api',
-        url: 'https://github.com/ethiocloud-templates/nodejs-express-api',
-        defaultBranch: 'main',
-        description: 'Clean NestJS/Express API template with Docker support',
-        updatedAt: '2026-07-20T10:15:00Z',
-        isPrivate: false,
-      },
-    ];
-
     return {
       connected: false,
-      repositories: fallbackTemplates,
+      repositories: [],
     };
   }
 
-  async handleWebhook(event: string, payload: any) {
+  async handleWebhook(event: string, payload: any, signature?: string) {
     if (event === 'ping') {
       this.logger.log(`Received GitHub ping for repository: ${payload?.repository?.full_name}`);
       return { success: true, message: 'Pong! Webhook configured successfully.' };
@@ -130,11 +97,27 @@ export class GithubService {
     });
 
     if (!project) {
-      this.logger.warn(`No matching EthioCloud project found for repo ${repoFullName || repoUrl}`);
+      this.logger.warn(`No matching Semay project found for repo ${repoFullName || repoUrl}`);
       return {
         success: false,
-        message: 'No project connected to this repository on EthioCloud.',
+        message: 'No project connected to this repository on Semay.',
       };
+    }
+
+    // Verify GitHub X-Hub-Signature-256 when webhookSecret is configured
+    const secret = project.webhookSecret || process.env.GITHUB_WEBHOOK_SECRET;
+    if (secret) {
+      if (!signature || !signature.startsWith('sha256=')) {
+        throw new ForbiddenException('Missing GitHub webhook signature (X-Hub-Signature-256).');
+      }
+      const expected =
+        'sha256=' +
+        crypto.createHmac('sha256', secret).update(JSON.stringify(payload)).digest('hex');
+      const sigBuf = Buffer.from(signature);
+      const expBuf = Buffer.from(expected);
+      if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+        throw new ForbiddenException('Invalid GitHub webhook signature.');
+      }
     }
 
     // Trigger real automated deployment via pipeline

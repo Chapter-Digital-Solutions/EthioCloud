@@ -1,5 +1,5 @@
-import { Controller, Post, Body, HttpCode, HttpStatus, Get, Request, UseGuards, Query, Res, BadRequestException } from '@nestjs/common';
-import { IsEmail, IsNotEmpty, IsOptional, IsString } from 'class-validator';
+import { Controller, Post, Patch, Delete, Body, HttpCode, HttpStatus, Get, Request, UseGuards, Query, Res, Param, BadRequestException } from '@nestjs/common';
+import { IsEmail, IsNotEmpty, IsOptional, IsString, Matches, MinLength } from 'class-validator';
 import * as crypto from 'crypto';
 import { AuthService } from './auth.service';
 import { RegisterDto } from './dto/register.dto';
@@ -38,6 +38,31 @@ class LogoutDto {
   @IsString()
   @IsOptional()
   refreshToken?: string;
+}
+
+class UpdateProfileDto {
+  @IsString()
+  @IsNotEmpty()
+  firstName: string;
+
+  @IsString()
+  @IsNotEmpty()
+  lastName: string;
+}
+
+class ChangePasswordDto {
+  @IsString()
+  @IsOptional()
+  currentPassword?: string;
+
+  @IsString()
+  @MinLength(8)
+  @Matches(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/, {
+    message:
+      'Password must be at least 8 characters and include uppercase, lowercase, number, and special character',
+  })
+  @IsNotEmpty()
+  newPassword: string;
 }
 
 @Controller('auth')
@@ -142,10 +167,50 @@ export class AuthController {
 
   @UseGuards(JwtAuthGuard)
   @Get('profile')
-  getProfile(@Request() req: any) {
+  async getProfile(@Request() req: any) {
+    const data = await this.authService.getProfileWithAccounts(req.user.id);
     return {
       success: true,
-      data: req.user,
+      data,
+      timestamp: new Date().toISOString(),
+    };
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Patch('profile')
+  async updateProfile(@Request() req: any, @Body() dto: UpdateProfileDto) {
+    const data = await this.authService.updateProfile(req.user.id, dto.firstName, dto.lastName);
+    return {
+      success: true,
+      message: 'Profile updated',
+      data,
+      timestamp: new Date().toISOString(),
+    };
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  @Post('change-password')
+  async changePassword(@Request() req: any, @Body() dto: ChangePasswordDto) {
+    const result = await this.authService.changePassword(
+      req.user.id,
+      dto.newPassword,
+      dto.currentPassword,
+    );
+    return {
+      success: true,
+      message: result.message,
+      timestamp: new Date().toISOString(),
+    };
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Delete('oauth/:provider')
+  async unlinkOAuth(@Request() req: any, @Param('provider') provider: string) {
+    const result = await this.authService.unlinkOAuthProvider(req.user.id, provider);
+    return {
+      success: true,
+      message: result.message,
       timestamp: new Date().toISOString(),
     };
   }

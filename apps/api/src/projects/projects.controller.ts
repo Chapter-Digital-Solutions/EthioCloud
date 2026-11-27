@@ -45,4 +45,13 @@ export class ProjectsController {
   ) {
     return this.projectsService.removeEnvVar(req.user.id, id, key);
   }
+
+  @Post(':id/link-service')
+  linkService(
+    @Request() req: any,
+    @Param('id') id: string,
+    @Body() body: { targetProjectId: string },
+  ) {
+    return this.projectsService.linkBackendService(req.user.id, id, body.targetProjectId);
+  }
 }

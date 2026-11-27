@@ -1,13 +1,44 @@
 "use client";
 
 import { useState } from "react";
-import axios from "axios";
 import Link from "next/link";
-import { ArrowLeft, Database, Sparkles, Check } from "lucide-react";
-
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001/api/v1";
+import { ArrowRight, AlertCircle } from "lucide-react";
+import { api } from "../../../lib/api";
+import { ConsoleShell } from "../../../components/console/ConsoleShell";
 
 type EngineType = "POSTGRES" | "REDIS" | "MYSQL" | "MONGODB";
+
+const ENGINES: Array<{
+  id: EngineType;
+  name: string;
+  tag: string;
+  desc: string;
+}> = [
+  {
+    id: "POSTGRES",
+    name: "PostgreSQL 16",
+    tag: "Relational",
+    desc: "ACID relational engine with JSONB, extensions, and MinIO snapshots.",
+  },
+  {
+    id: "REDIS",
+    name: "Redis 7",
+    tag: "In-Memory",
+    desc: "Sub-millisecond key-value cache, sessions, and BullMQ queues.",
+  },
+  {
+    id: "MYSQL",
+    name: "MySQL 8",
+    tag: "Relational",
+    desc: "High-throughput relational store for web and legacy workloads.",
+  },
+  {
+    id: "MONGODB",
+    name: "MongoDB 7",
+    tag: "Document",
+    desc: "Flexible JSON document store for rapid iteration.",
+  },
+];
 
 export default function NewDatabase() {
   const [name, setName] = useState("");
@@ -15,172 +46,128 @@ export default function NewDatabase() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
-  const engines = [
-    {
-      id: "POSTGRES",
-      name: "PostgreSQL",
-      icon: "🐘",
-      desc: "Enterprise-grade relational database engine with JSON & vector capabilities.",
-      badge: "Recommended",
-      activeBorder: "border-blue-500 bg-blue-500/10",
-      badgeColor: "bg-blue-500/20 text-blue-300 border-blue-500/30",
-    },
-    {
-      id: "REDIS",
-      name: "Redis",
-      icon: "⚡",
-      desc: "Ultra-fast in-memory key-value data store for caching, pub/sub, and queues.",
-      badge: "Cache & Store",
-      activeBorder: "border-red-500 bg-red-500/10",
-      badgeColor: "bg-red-500/20 text-red-300 border-red-500/30",
-    },
-    {
-      id: "MYSQL",
-      name: "MySQL",
-      icon: "🐬",
-      desc: "Battle-tested relational database engine with high read throughput.",
-      badge: "Relational",
-      activeBorder: "border-amber-500 bg-amber-500/10",
-      badgeColor: "bg-amber-500/20 text-amber-300 border-amber-500/30",
-    },
-    {
-      id: "MONGODB",
-      name: "MongoDB",
-      icon: "🍃",
-      desc: "Flexible document-based NoSQL database for rapid iterative development.",
-      badge: "NoSQL",
-      activeBorder: "border-emerald-500 bg-emerald-500/10",
-      badgeColor: "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
-    },
-  ];
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) {
-      setError("Database name is required");
+      setError("Database name is required.");
       return;
     }
     setSubmitting(true);
     setError("");
-
-    const token = localStorage.getItem("token");
     try {
-      const res = await axios.post(
-        `${API_URL}/databases`,
-        { name, type },
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
-      window.location.href = `/databases/${res.data.id}`;
-    } catch (err: any) {
-      setError(err.response?.data?.message || "Failed to provision database");
+      const res = await api.post("/databases", { name: name.trim(), type });
+      const id = res.data?.id ?? res.data?.data?.id;
+      window.location.href = `/databases/${id}`;
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      setError(msg || "Failed to provision database.");
     } finally {
       setSubmitting(false);
     }
   };
 
   return (
-    <div className="min-h-screen bg-[#070c18] text-slate-100 font-sans py-8 px-4 sm:px-6 lg:px-8 antialiased">
-      <div className="max-w-4xl mx-auto space-y-6">
-        
-        {/* Header */}
-        <div className="flex items-center justify-between pb-6 border-b border-slate-800/80">
-          <div className="flex items-center gap-4">
-            <Link
-              href="/databases"
-              className="p-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-400 hover:text-white transition"
-              title="Back to Databases"
+    <ConsoleShell breadcrumb="databases / new">
+      <div className="max-w-3xl space-y-8">
+        <section className="flex items-end justify-between gap-4 pb-6 border-b border-[var(--border-hairline)]">
+          <div className="space-y-2">
+            <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-[#10B981]">
+              DATABASE PROVISIONING
+            </p>
+            <h1
+              className="font-display font-bold tracking-tight text-[var(--text-primary)]"
+              style={{
+                fontSize: "clamp(1.75rem, 3vw, 2.35rem)",
+                letterSpacing: "-0.03em",
+              }}
             >
-              <ArrowLeft className="w-4 h-4" />
-            </Link>
-            <div>
-              <h1 className="text-2xl font-bold text-white tracking-tight flex items-center gap-2">
-                <Database className="w-6 h-6 text-blue-400" />
-                Provision Cloud Database
-              </h1>
-              <p className="text-xs text-slate-400 mt-1">
-                Select an engine and configure your isolated cloud database cluster.
-              </p>
-            </div>
+              Provision a{" "}
+              <span className="font-serif italic font-normal text-[#10B981]">
+                database
+              </span>
+              .
+            </h1>
           </div>
+
           <Link
             href="/databases"
-            className="px-4 py-2 rounded-xl border border-slate-800 bg-slate-900/60 hover:bg-slate-800/60 text-slate-300 font-semibold text-xs transition"
+            className="h-9 px-3.5 rounded-md semay-btn-secondary inline-flex items-center text-xs font-mono text-[var(--text-muted)]"
           >
-            Cancel
+            &larr; Databases
           </Link>
-        </div>
+        </section>
 
-        {error && (
-          <div className="bg-red-500/10 border border-red-500/30 text-red-300 p-4 rounded-2xl text-xs font-semibold">
-            ⚠️ {error}
-          </div>
-        )}
+        <form
+          onSubmit={handleSubmit}
+          className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-6"
+        >
+          {error && (
+            <div className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-400 flex items-center gap-2.5">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{error}</span>
+            </div>
+          )}
 
-        <form onSubmit={handleSubmit} className="space-y-6">
-          
-          {/* Engine Selector Cards */}
-          <div>
-            <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-3">
-              1. Select Database Engine
+          <div className="space-y-2">
+            <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+              Select Engine
             </label>
-
-            <div className="grid sm:grid-cols-2 gap-3.5">
-              {engines.map((eng) => {
-                const isSelected = type === eng.id;
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {ENGINES.map((eng) => {
+                const active = type === eng.id;
                 return (
-                  <div
+                  <button
                     key={eng.id}
-                    onClick={() => setType(eng.id as EngineType)}
-                    className={`p-4 rounded-2xl border-2 cursor-pointer transition-all ${
-                      isSelected
-                        ? `${eng.activeBorder} shadow-lg shadow-blue-500/10`
-                        : "bg-[#0b1325] border-slate-800/80 hover:border-slate-700 hover:bg-slate-900/60"
+                    type="button"
+                    onClick={() => setType(eng.id)}
+                    className={`p-4 rounded-md border text-left transition-colors cursor-pointer space-y-1 ${
+                      active
+                        ? "border-[#10B981] bg-[#10B981]/10"
+                        : "border-[var(--border-hairline)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)]"
                     }`}
                   >
-                    <div className="flex justify-between items-center mb-2">
-                      <span className="text-2xl">{eng.icon}</span>
-                      <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full border ${eng.badgeColor}`}>
-                        {eng.badge}
+                    <div className="flex items-center justify-between">
+                      <span className="font-display font-semibold text-sm text-[var(--text-primary)]">
+                        {eng.name}
+                      </span>
+                      <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                        {eng.tag}
                       </span>
                     </div>
-                    <h3 className="font-bold text-white text-base mb-1">{eng.name}</h3>
-                    <p className="text-xs text-slate-400 leading-relaxed">{eng.desc}</p>
-                  </div>
+                    <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+                      {eng.desc}
+                    </p>
+                  </button>
                 );
               })}
             </div>
           </div>
 
-          {/* Database Configuration Card */}
-          <div className="bg-[#0b1325] border border-slate-800/80 rounded-2xl p-6 shadow-xl space-y-5">
-            <div>
-              <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
-                2. Database Instance Name
-              </label>
-              <input
-                type="text"
-                placeholder="e.g. production-postgres"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                className="w-full bg-[#070c18] border border-slate-800 text-sm text-slate-200 placeholder-slate-500 rounded-xl px-4 py-3 font-semibold focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500/30 transition"
-              />
-              <p className="text-[11px] text-slate-500 mt-2">
-                A unique identifier for your cluster. Alphanumeric characters and hyphens only.
-              </p>
-            </div>
-
-            <button
-              type="submit"
-              disabled={submitting}
-              className="w-full bg-blue-600 hover:bg-blue-500 text-white font-bold py-3.5 rounded-xl text-xs transition shadow-lg shadow-blue-600/30 disabled:opacity-50 cursor-pointer"
-            >
-              {submitting ? "Provisioning Database Cluster..." : "Provision Managed Database"}
-            </button>
+          <div className="space-y-1.5">
+            <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+              Instance Name
+            </label>
+            <input
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="shegerpay-prod-db"
+              required
+              className="w-full h-11 px-3.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)]/60 focus:outline-none focus:border-[var(--border-strong)]"
+            />
           </div>
 
+          <button
+            type="submit"
+            disabled={submitting}
+            className="w-full h-11 rounded-md semay-btn-primary inline-flex items-center justify-center gap-2 text-xs font-semibold cursor-pointer disabled:opacity-50"
+          >
+            <span>{submitting ? "Provisioning..." : "Provision Database"}</span>
+            {!submitting && <ArrowRight className="w-4 h-4" />}
+          </button>
         </form>
-
       </div>
-    </div>
+    </ConsoleShell>
   );
 }
