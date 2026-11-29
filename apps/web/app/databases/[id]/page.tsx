@@ -13,9 +13,21 @@ import {
   Trash2,
   HardDriveDownload,
   AlertCircle,
+  Cpu,
+  Activity,
+  Shield,
+  Save,
+  RotateCcw,
 } from "lucide-react";
 import { api } from "../../../lib/api";
 import { ConsoleShell } from "../../../components/console/ConsoleShell";
+
+interface DatabaseBackupItem {
+  id: string;
+  storageKey: string;
+  sizeMb: number;
+  createdAt: string;
+}
 
 interface DatabaseInstance {
   id: string;
@@ -28,13 +40,24 @@ interface DatabaseInstance {
   username: string;
   password: string;
   connectionString: string;
-  backups?: Array<{
-    id: string;
-    storageKey: string;
-    sizeMb: number;
-    createdAt: string;
-  }>;
+  cpuLimit?: number;
+  memoryLimitMb?: number;
+  storageUsedMb?: number;
+  ipWhitelist?: string;
+  lastBackupAt?: string;
+  backups?: DatabaseBackupItem[];
   createdAt: string;
+}
+
+interface DatabaseMetrics {
+  status: string;
+  cpuPerc: string;
+  memUsage: string;
+  memPerc: string;
+  netIO: string;
+  blockIO: string;
+  pids: number;
+  storageUsedMb?: number;
 }
 
 interface Project {
@@ -50,6 +73,7 @@ export default function DatabaseConsole({
   const resolvedParams = use(params);
   const [db, setDb] = useState<DatabaseInstance | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
+  const [metrics, setMetrics] = useState<DatabaseMetrics | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [msg, setMsg] = useState("");
@@ -59,9 +83,19 @@ export default function DatabaseConsole({
 
   const [controlling, setControlling] = useState(false);
   const [backingUp, setBackingUp] = useState(false);
+  const [restoringId, setRestoringId] = useState<string | null>(null);
+  const [deletingBackupId, setDeletingBackupId] = useState<string | null>(null);
+
   const [selectedProjectId, setSelectedProjectId] = useState("");
   const [attaching, setAttaching] = useState(false);
   const [deleting, setDeleting] = useState(false);
+
+  // Access & Resources state
+  const [ipWhitelistInput, setIpWhitelistInput] = useState("0.0.0.0/0");
+  const [savingAccess, setSavingAccess] = useState(false);
+  const [cpuLimitInput, setCpuLimitInput] = useState(0.5);
+  const [memoryLimitMbInput, setMemoryLimitMbInput] = useState(512);
+  const [savingResources, setSavingResources] = useState(false);
 
   const fetchData = useCallback(async () => {
     const token =
@@ -71,11 +105,21 @@ export default function DatabaseConsole({
       return;
     }
     try {
-      const [dbRes, projRes] = await Promise.all([
+      const [dbRes, projRes, metricsRes] = await Promise.all([
         api.get(`/databases/${resolvedParams.id}`),
         api.get("/projects"),
+        api.get(`/databases/${resolvedParams.id}/metrics`).catch(() => ({ data: null })),
       ]);
-      setDb(dbRes.data);
+      const data: DatabaseInstance = dbRes.data;
+      setDb(data);
+      setIpWhitelistInput(data.ipWhitelist || "0.0.0.0/0");
+      setCpuLimitInput(data.cpuLimit || 0.5);
+      setMemoryLimitMbInput(data.memoryLimitMb || 512);
+
+      if (metricsRes?.data) {
+        setMetrics(metricsRes.data);
+      }
+
       if (Array.isArray(projRes.data)) {
         setProjects(projRes.data);
         if (projRes.data.length > 0 && !selectedProjectId) {
@@ -97,6 +141,8 @@ export default function DatabaseConsole({
 
   useEffect(() => {
     fetchData();
+    const interval = setInterval(fetchData, 6000);
+    return () => clearInterval(interval);
   }, [fetchData]);
 
   const copyText = (val: string, field: string) => {
@@ -112,7 +158,7 @@ export default function DatabaseConsole({
     setMsg("");
     try {
       await api.post(`/databases/${db.id}/${action}`);
-      setMsg(`Database ${action} executed.`);
+      setMsg(`Database ${action} command executed successfully.`);
       await fetchData();
     } catch (err: unknown) {
       const m = (err as { response?: { data?: { message?: string } } })?.response?.data
@@ -130,7 +176,7 @@ export default function DatabaseConsole({
     setMsg("");
     try {
       await api.post(`/databases/${db.id}/backup`);
-      setMsg("MinIO snapshot created.");
+      setMsg("New MinIO database backup snapshot created.");
       await fetchData();
     } catch (err: unknown) {
       const m = (err as { response?: { data?: { message?: string } } })?.response?.data
@@ -138,6 +184,90 @@ export default function DatabaseConsole({
       setError(m || "Backup failed.");
     } finally {
       setBackingUp(false);
+    }
+  };
+
+  const handleRestoreBackup = async (backupId: string, storageKey: string) => {
+    if (!db) return;
+    const confirmRestore = confirm(
+      `Restore database '${db.name}' from snapshot '${storageKey}'? This will overwrite existing data.`,
+    );
+    if (!confirmRestore) return;
+
+    setRestoringId(backupId);
+    setError("");
+    setMsg("");
+    try {
+      const res = await api.post(`/databases/${db.id}/backups/${backupId}/restore`);
+      setMsg(res.data?.message || "Backup restored successfully.");
+      await fetchData();
+    } catch (err: unknown) {
+      const m = (err as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      setError(m || "Failed to restore backup snapshot.");
+    } finally {
+      setRestoringId(null);
+    }
+  };
+
+  const handleDeleteBackup = async (backupId: string) => {
+    if (!db) return;
+    if (!confirm("Permanently delete this backup snapshot?")) return;
+    setDeletingBackupId(backupId);
+    setError("");
+    try {
+      await api.delete(`/databases/${db.id}/backups/${backupId}`);
+      setMsg("Backup snapshot deleted.");
+      await fetchData();
+    } catch (err: unknown) {
+      const m = (err as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      setError(m || "Failed to delete backup.");
+    } finally {
+      setDeletingBackupId(null);
+    }
+  };
+
+  const handleSaveAccess = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!db) return;
+    setSavingAccess(true);
+    setError("");
+    setMsg("");
+    try {
+      await api.patch(`/databases/${db.id}/access`, {
+        ipWhitelist: ipWhitelistInput.trim() || "0.0.0.0/0",
+      });
+      setMsg("Access whitelist updated successfully.");
+      await fetchData();
+    } catch (err: unknown) {
+      const m = (err as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      setError(m || "Failed to update access control.");
+    } finally {
+      setSavingAccess(false);
+    }
+  };
+
+  const handleSaveResources = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!db) return;
+    setSavingResources(true);
+    setError("");
+    setMsg("");
+    try {
+      await api.patch(`/databases/${db.id}/resources`, {
+        cpuLimit: Number(cpuLimitInput),
+        memoryLimitMb: Number(memoryLimitMbInput),
+      });
+      setMsg("Database resource limits updated.");
+      await fetchData();
+    } catch (err: unknown) {
+      const m = (err as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      setError(m || "Failed to update database resources.");
+    } finally {
+      setSavingResources(false);
     }
   };
 
@@ -162,7 +292,8 @@ export default function DatabaseConsole({
 
   const handleDelete = async () => {
     if (!db) return;
-    if (!confirm(`Permanently delete database '${db.name}'?`)) return;
+    if (!confirm(`Permanently delete database '${db.name}' and all associated volumes?`))
+      return;
     setDeleting(true);
     try {
       await api.delete(`/databases/${db.id}`);
@@ -199,12 +330,23 @@ export default function DatabaseConsole({
           {/* Header + Lifecycle Controls */}
           <section className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-6 border-b border-[var(--border-hairline)]">
             <div className="space-y-2">
-              <div className="flex items-center gap-2.5">
-                <span className="font-mono text-[11px] px-2 py-0.5 rounded-md border border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span
+                  className={`font-mono text-[11px] px-2.5 py-0.5 rounded-md border ${
+                    db.status === "ACTIVE"
+                      ? "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]"
+                      : db.status === "PROVISIONING"
+                        ? "border-amber-500/35 bg-amber-500/10 text-amber-400"
+                        : "border-zinc-500/35 bg-zinc-500/10 text-zinc-400"
+                  }`}
+                >
                   {db.status}
                 </span>
                 <span className="font-mono text-[11px] px-2 py-0.5 rounded-md border border-[var(--border-hairline)] text-[var(--text-muted)]">
                   {db.type}
+                </span>
+                <span className="font-mono text-[11px] px-2 py-0.5 rounded-md border border-[var(--border-hairline)] text-[var(--text-muted)]">
+                  Port: {db.port}
                 </span>
               </div>
               <h1
@@ -219,38 +361,43 @@ export default function DatabaseConsole({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={controlling}
-                onClick={() => handleControl("start")}
-                className="h-9 px-3 rounded-md semay-btn-secondary inline-flex items-center gap-1.5 text-xs font-mono cursor-pointer disabled:opacity-50"
-              >
-                <Play className="w-3.5 h-3.5 text-[#10B981]" />
-                <span>Start</span>
-              </button>
-              <button
-                type="button"
-                disabled={controlling}
-                onClick={() => handleControl("stop")}
-                className="h-9 px-3 rounded-md semay-btn-secondary inline-flex items-center gap-1.5 text-xs font-mono cursor-pointer disabled:opacity-50"
-              >
-                <Square className="w-3.5 h-3.5 text-[#F59E0B]" />
-                <span>Stop</span>
-              </button>
+              {db.status === "SUSPENDED" || db.status === "STOPPED" ? (
+                <button
+                  type="button"
+                  disabled={controlling}
+                  onClick={() => handleControl("start")}
+                  className="h-9 px-3.5 rounded-md semay-btn-primary inline-flex items-center gap-1.5 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  <Play className="w-3.5 h-3.5" />
+                  <span>Start Engine</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={controlling}
+                  onClick={() => handleControl("stop")}
+                  className="h-9 px-3.5 rounded-md semay-btn-secondary inline-flex items-center gap-1.5 text-xs font-mono cursor-pointer disabled:opacity-50 text-amber-400 hover:bg-amber-500/10"
+                >
+                  <Square className="w-3.5 h-3.5" />
+                  <span>Stop</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 disabled={controlling}
                 onClick={() => handleControl("restart")}
-                className="h-9 px-3 rounded-md semay-btn-secondary inline-flex items-center gap-1.5 text-xs font-mono cursor-pointer disabled:opacity-50"
+                className="h-9 px-3.5 rounded-md semay-btn-secondary inline-flex items-center gap-1.5 text-xs font-mono cursor-pointer disabled:opacity-50"
               >
-                <RotateCw className="w-3.5 h-3.5" />
+                <RotateCw className={`w-3.5 h-3.5 ${controlling ? "animate-spin" : ""}`} />
                 <span>Restart</span>
               </button>
+
               <button
                 type="button"
                 disabled={deleting}
                 onClick={handleDelete}
-                className="h-9 px-3 rounded-md border border-rose-500/30 bg-rose-500/10 text-rose-400 hover:bg-rose-500/20 inline-flex items-center gap-1.5 text-xs font-mono cursor-pointer disabled:opacity-50"
+                className="h-9 px-3.5 rounded-md border border-rose-500/30 bg-rose-500/10 text-rose-400 hover:bg-rose-500/20 inline-flex items-center gap-1.5 text-xs font-mono cursor-pointer disabled:opacity-50"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>Delete</span>
@@ -270,6 +417,69 @@ export default function DatabaseConsole({
               {msg}
             </div>
           )}
+
+          {/* Real-Time Resource Usage Monitoring */}
+          <section className="space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-sm font-semibold text-[var(--text-primary)] inline-flex items-center gap-2">
+                <Activity className="w-4 h-4 text-[#10B981]" />
+                <span>Resource Usage &amp; Engine Health</span>
+              </h2>
+              <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                Live container stats (sampled every 6s)
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+              <div className="p-4 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] space-y-1">
+                <span className="font-mono text-[10px] text-[var(--text-muted)] uppercase block">
+                  CPU Usage
+                </span>
+                <span className="font-mono text-base font-semibold text-[var(--text-primary)]">
+                  {metrics?.cpuPerc || "0.00%"}
+                </span>
+                <span className="font-mono text-[10px] text-[var(--text-muted)] block">
+                  Allocated: {db.cpuLimit || 0.5} vCPU
+                </span>
+              </div>
+
+              <div className="p-4 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] space-y-1">
+                <span className="font-mono text-[10px] text-[var(--text-muted)] uppercase block">
+                  Memory (RAM)
+                </span>
+                <span className="font-mono text-base font-semibold text-[var(--text-primary)] truncate block">
+                  {metrics?.memUsage?.split("/")?.[0]?.trim() || "0 MB"}
+                </span>
+                <span className="font-mono text-[10px] text-[var(--text-muted)] block">
+                  Limit: {db.memoryLimitMb || 512} MB ({metrics?.memPerc || "0%"})
+                </span>
+              </div>
+
+              <div className="p-4 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] space-y-1">
+                <span className="font-mono text-[10px] text-[var(--text-muted)] uppercase block">
+                  Network I/O
+                </span>
+                <span className="font-mono text-base font-semibold text-[var(--text-primary)] truncate block">
+                  {metrics?.netIO || "0B / 0B"}
+                </span>
+                <span className="font-mono text-[10px] text-[var(--text-muted)] block">
+                  In / Out throughput
+                </span>
+              </div>
+
+              <div className="p-4 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] space-y-1">
+                <span className="font-mono text-[10px] text-[var(--text-muted)] uppercase block">
+                  Active Tasks / PIDs
+                </span>
+                <span className="font-mono text-base font-semibold text-[#10B981]">
+                  {metrics?.pids || (db.status === "ACTIVE" ? 1 : 0)}
+                </span>
+                <span className="font-mono text-[10px] text-[var(--text-muted)] block">
+                  Container processes
+                </span>
+              </div>
+            </div>
+          </section>
 
           {/* Connection String & Credentials */}
           <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-5">
@@ -308,33 +518,33 @@ export default function DatabaseConsole({
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 font-mono text-xs pt-2">
-              <div>
+              <div className="p-2.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
                 <span className="text-[10px] text-[var(--text-muted)] block">HOST</span>
-                <span className="text-[var(--text-primary)]">{db.host}</span>
+                <span className="text-[var(--text-primary)] font-medium">{db.host}</span>
               </div>
-              <div>
+              <div className="p-2.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
                 <span className="text-[10px] text-[var(--text-muted)] block">PORT</span>
-                <span className="text-[var(--text-primary)]">{db.port}</span>
+                <span className="text-[var(--text-primary)] font-medium">{db.port}</span>
               </div>
-              <div>
+              <div className="p-2.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
                 <span className="text-[10px] text-[var(--text-muted)] block">DATABASE</span>
-                <span className="text-[var(--text-primary)]">{db.dbName}</span>
+                <span className="text-[var(--text-primary)] font-medium">{db.dbName}</span>
               </div>
-              <div>
+              <div className="p-2.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
                 <span className="text-[10px] text-[var(--text-muted)] block">USER</span>
-                <span className="text-[var(--text-primary)]">{db.username}</span>
+                <span className="text-[var(--text-primary)] font-medium">{db.username}</span>
               </div>
             </div>
           </section>
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
             {/* Attach to Project */}
             <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-4">
               <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
-                Attach to Project
+                Connect to Application
               </h2>
               <p className="text-xs text-[var(--text-muted)]">
-                Injects this instance&apos;s <code className="font-mono text-[#10B981]">DATABASE_URL</code> into the selected service.
+                Injects this instance&apos;s connection string (<code className="font-mono text-[#10B981]">{db.type === 'REDIS' ? 'REDIS_URL' : 'DATABASE_URL'}</code>) into your application service.
               </p>
               {projects.length === 0 ? (
                 <p className="font-mono text-xs text-[var(--text-muted)]">
@@ -357,20 +567,113 @@ export default function DatabaseConsole({
                     type="button"
                     onClick={handleAttach}
                     disabled={attaching}
-                    className="h-9 px-4 rounded-md semay-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-50"
+                    className="h-9 px-4 rounded-md semay-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-50 shrink-0"
                   >
-                    {attaching ? "Attaching..." : "Attach"}
+                    {attaching ? "Connecting..." : "Connect"}
                   </button>
                 </div>
               )}
             </section>
 
-            {/* MinIO Backups */}
+            {/* Access Management / IP Whitelist */}
+            <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-4">
+              <div className="flex items-center justify-between">
+                <h2 className="font-display text-sm font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5">
+                  <Shield className="w-4 h-4 text-[#10B981]" />
+                  <span>Access Control &amp; IP Whitelist</span>
+                </h2>
+              </div>
+              <p className="text-xs text-[var(--text-muted)]">
+                Restricts inbound connections to specific CIDR ranges or trusted IPs. Default <code className="font-mono text-[#10B981]">0.0.0.0/0</code> allows all authenticated connections.
+              </p>
+              <form onSubmit={handleSaveAccess} className="flex gap-2">
+                <input
+                  type="text"
+                  value={ipWhitelistInput}
+                  onChange={(e) => setIpWhitelistInput(e.target.value)}
+                  placeholder="0.0.0.0/0 (or 192.168.1.1, 10.0.0.0/16)"
+                  className="flex-1 h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                />
+                <button
+                  type="submit"
+                  disabled={savingAccess}
+                  className="h-9 px-4 rounded-md semay-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-50 shrink-0 inline-flex items-center gap-1"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{savingAccess ? "Saving..." : "Save"}</span>
+                </button>
+              </form>
+            </section>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+            {/* Resource Reconfiguration */}
+            <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-4">
+              <h2 className="font-display text-sm font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5">
+                <Cpu className="w-4 h-4 text-[#10B981]" />
+                <span>Compute &amp; Memory Allocation</span>
+              </h2>
+              <p className="text-xs text-[var(--text-muted)]">
+                Dynamically adjust vCPU and RAM limits for this running database container.
+              </p>
+              <form onSubmit={handleSaveResources} className="space-y-4">
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                      vCPU Limit
+                    </label>
+                    <select
+                      value={cpuLimitInput}
+                      onChange={(e) => setCpuLimitInput(parseFloat(e.target.value))}
+                      className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                    >
+                      <option value={0.25}>0.25 vCPU</option>
+                      <option value={0.5}>0.5 vCPU</option>
+                      <option value={1.0}>1.0 vCPU</option>
+                      <option value={2.0}>2.0 vCPU</option>
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                      RAM Limit
+                    </label>
+                    <select
+                      value={memoryLimitMbInput}
+                      onChange={(e) => setMemoryLimitMbInput(parseInt(e.target.value, 10))}
+                      className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                    >
+                      <option value={256}>256 MB</option>
+                      <option value={512}>512 MB</option>
+                      <option value={1024}>1024 MB (1 GB)</option>
+                      <option value={2048}>2048 MB (2 GB)</option>
+                      <option value={4096}>4096 MB (4 GB)</option>
+                    </select>
+                  </div>
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={savingResources}
+                    className="h-9 px-4 rounded-md semay-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>{savingResources ? "Applying..." : "Apply Resource Limits"}</span>
+                  </button>
+                </div>
+              </form>
+            </section>
+
+            {/* Backups & Restore Management */}
             <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-4">
               <div className="flex items-center justify-between gap-2">
-                <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
-                  MinIO Snapshots
-                </h2>
+                <div>
+                  <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
+                    Backups &amp; Snapshots
+                  </h2>
+                  <span className="text-[11px] text-[var(--text-muted)]">
+                    Encrypted MinIO storage snapshots
+                  </span>
+                </div>
                 <button
                   type="button"
                   onClick={handleBackup}
@@ -378,27 +681,52 @@ export default function DatabaseConsole({
                   className="h-8 px-3 rounded-md semay-btn-secondary inline-flex items-center gap-1.5 font-mono text-xs cursor-pointer disabled:opacity-50"
                 >
                   <HardDriveDownload className="w-3.5 h-3.5 text-[#10B981]" />
-                  <span>{backingUp ? "Snapshotting..." : "Create MinIO Snapshot"}</span>
+                  <span>{backingUp ? "Snapshotting..." : "Create Snapshot"}</span>
                 </button>
               </div>
 
               {!db.backups || db.backups.length === 0 ? (
-                <p className="font-mono text-xs text-[var(--text-muted)]">
-                  No snapshots created yet.
+                <p className="font-mono text-xs text-[var(--text-muted)] py-4 text-center border border-dashed border-[var(--border-hairline)] rounded-md">
+                  No snapshots recorded yet. Click &quot;Create Snapshot&quot; to back up.
                 </p>
               ) : (
                 <div className="divide-y divide-[var(--border-hairline)] border border-[var(--border-hairline)] rounded-md">
                   {db.backups.map((b) => (
                     <div
                       key={b.id}
-                      className="px-3.5 py-2.5 flex items-center justify-between font-mono text-xs"
+                      className="px-3.5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 font-mono text-xs"
                     >
-                      <span className="truncate text-[var(--text-primary)]">
-                        {b.storageKey}
-                      </span>
-                      <span className="text-[var(--text-muted)] shrink-0">
-                        {b.sizeMb.toFixed(2)} MB
-                      </span>
+                      <div className="min-w-0">
+                        <span className="truncate text-[var(--text-primary)] font-medium block">
+                          {b.storageKey}
+                        </span>
+                        <span className="text-[10px] text-[var(--text-muted)]">
+                          {b.sizeMb.toFixed(2)} MB · {new Date(b.createdAt).toLocaleString()}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleRestoreBackup(b.id, b.storageKey)}
+                          disabled={restoringId === b.id}
+                          className="h-7 px-2.5 rounded border border-amber-500/35 bg-amber-500/10 text-amber-400 hover:bg-amber-500/20 text-[11px] font-mono cursor-pointer disabled:opacity-50 inline-flex items-center gap-1"
+                          title="Restore database from this snapshot"
+                        >
+                          <RotateCcw className={`w-3 h-3 ${restoringId === b.id ? "animate-spin" : ""}`} />
+                          <span>{restoringId === b.id ? "Restoring..." : "Restore"}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteBackup(b.id)}
+                          disabled={deletingBackupId === b.id}
+                          className="h-7 px-2 rounded border border-rose-500/30 bg-rose-500/10 text-rose-400 hover:bg-rose-500/20 text-[11px] cursor-pointer disabled:opacity-50"
+                          title="Delete snapshot"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
