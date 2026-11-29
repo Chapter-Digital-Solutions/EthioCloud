@@ -110,12 +110,15 @@ model Project {
   // GitHub Integration
   repositoryUrl    String?      @map("repository_url") @db.VarChar(255)
   repositoryId     String?      @map("repository_id") @db.VarChar(100)
+  branch           String?      @default("main") @db.VarChar(100)
   
-  // Build Configuration
+  // Build & Runtime Configuration
   buildCommand     String?      @map("build_command") @db.VarChar(255)
   installCommand   String?      @map("install_command") @db.VarChar(255)
+  startCommand     String?      @map("start_command") @db.VarChar(255)
   outputDirectory  String?      @map("output_directory") @db.VarChar(255)
   rootDirectory    String?      @map("root_directory") @db.VarChar(255)
+  runtimeVersion   String?      @default("node:20") @map("runtime_version") @db.VarChar(50)
 
   status           String       @db.VarChar(50)
   createdAt        DateTime     @default(now()) @map("created_at")
