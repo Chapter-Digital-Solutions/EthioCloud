@@ -101,9 +101,12 @@ model Project {
   organizationId   String?      @map("organization_id")
   name             String       @unique @db.VarChar(150)
   framework        String       @db.VarChar(50)
-  appType          String       @default("BACKEND") @map("app_type") @db.VarChar(50) // BACKEND, FRONTEND_STATIC, FULLSTACK_SSR, DOCKER
+  appType          String       @default("BACKEND") @map("app_type") @db.VarChar(50) // BACKEND, FRONTEND_STATIC, FULLSTACK_SSR, DOCKER, WORKER, CRON_JOB
   cpuLimit         Float        @default(0.5) @map("cpu_limit")
   memoryLimitMb    Int          @default(512) @map("memory_limit_mb")
+  port             Int?         @default(3000)
+  healthCheckPath  String?      @default("/") @map("health_check_path") @db.VarChar(255)
+  restartPolicy    String       @default("unless-stopped") @map("restart_policy") @db.VarChar(50) // unless-stopped, on-failure, always, no
   webhookSecret    String?      @map("webhook_secret") @db.VarChar(128)
   containerId      String?      @map("container_id") @db.VarChar(128)
   
