@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Body, Headers, UseGuards, Request } from '@nestjs/common';
+import { Controller, Get, Post, Body, Headers, UseGuards, Request, Query } from '@nestjs/common';
 import { GithubService } from './github.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 
@@ -10,6 +10,18 @@ export class GithubController {
   @Get('repositories')
   getRepositories(@Request() req: any) {
     return this.githubService.getRepositories(req.user.id);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Get('branches')
+  getBranches(@Request() req: any, @Query('repo') repo: string) {
+    return this.githubService.getBranches(req.user.id, repo || '');
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Get('detect-framework')
+  detectFramework(@Request() req: any, @Query('repo') repo: string) {
+    return this.githubService.detectFramework(req.user.id, repo || '');
   }
 
   @Post('webhook')

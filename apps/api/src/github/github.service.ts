@@ -61,6 +61,230 @@ export class GithubService {
     };
   }
 
+  async getBranches(userId: string, repoFullName: string): Promise<string[]> {
+    const oauthAccount = await this.prisma.oAuthAccount.findFirst({
+      where: { userId, provider: 'GITHUB' },
+    });
+
+    const headers: Record<string, string> = {
+      'User-Agent': 'Semay-App',
+      Accept: 'application/vnd.github.v3+json',
+    };
+    if (oauthAccount?.accessToken) {
+      headers.Authorization = `Bearer ${oauthAccount.accessToken}`;
+    }
+
+    try {
+      const cleanRepo = repoFullName.replace(/^https?:\/\/github\.com\//, '').replace(/\.git$/, '');
+      const response = await fetch(`https://api.github.com/repos/${cleanRepo}/branches?per_page=100`, { headers });
+      if (response.ok) {
+        const branches = await response.json();
+        return branches.map((b: any) => b.name);
+      }
+    } catch (err: any) {
+      this.logger.warn(`Failed to fetch branches for ${repoFullName}: ${err.message}`);
+    }
+
+    return ['main', 'master'];
+  }
+
+  async detectFramework(userId: string, repoFullName: string) {
+    const oauthAccount = await this.prisma.oAuthAccount.findFirst({
+      where: { userId, provider: 'GITHUB' },
+    });
+
+    const headers: Record<string, string> = {
+      'User-Agent': 'Semay-App',
+      Accept: 'application/vnd.github.v3+json',
+    };
+    if (oauthAccount?.accessToken) {
+      headers.Authorization = `Bearer ${oauthAccount.accessToken}`;
+    }
+
+    try {
+      const cleanRepo = repoFullName.replace(/^https?:\/\/github\.com\//, '').replace(/\.git$/, '');
+      const response = await fetch(`https://api.github.com/repos/${cleanRepo}/contents`, { headers });
+      if (response.ok) {
+        const files: Array<{ name: string; type: string }> = await response.json();
+        const names = files.map((f) => f.name.toLowerCase());
+
+        // 1. Next.js
+        if (names.some((f) => f.startsWith('next.config.'))) {
+          return {
+            framework: 'nextjs',
+            appType: 'FULLSTACK_SSR',
+            buildCommand: 'npm run build',
+            installCommand: 'npm install',
+            startCommand: 'npm start',
+            outputDirectory: '.next',
+            runtimeVersion: 'node:20',
+          };
+        }
+
+        // 2. Angular
+        if (names.includes('angular.json')) {
+          return {
+            framework: 'angular',
+            appType: 'FRONTEND_STATIC',
+            buildCommand: 'npm run build',
+            installCommand: 'npm install',
+            startCommand: '',
+            outputDirectory: 'dist',
+            runtimeVersion: 'node:20',
+          };
+        }
+
+        // 3. NestJS
+        if (names.includes('nest-cli.json')) {
+          return {
+            framework: 'nestjs',
+            appType: 'BACKEND',
+            buildCommand: 'npm run build',
+            installCommand: 'npm install',
+            startCommand: 'npm run start:prod',
+            outputDirectory: 'dist',
+            runtimeVersion: 'node:20',
+          };
+        }
+
+        // 4. Vite (React or Vue)
+        if (names.some((f) => f.startsWith('vite.config.'))) {
+          return {
+            framework: 'vite',
+            appType: 'FRONTEND_STATIC',
+            buildCommand: 'npm run build',
+            installCommand: 'npm install',
+            startCommand: '',
+            outputDirectory: 'dist',
+            runtimeVersion: 'node:20',
+          };
+        }
+
+        // 5. Django
+        if (names.includes('manage.py')) {
+          return {
+            framework: 'django',
+            appType: 'BACKEND',
+            buildCommand: 'if [ -f requirements.txt ]; then pip install -r requirements.txt; fi',
+            installCommand: 'pip install -r requirements.txt',
+            startCommand: 'python manage.py runserver 0.0.0.0:3000',
+            outputDirectory: '',
+            runtimeVersion: 'python:3.11',
+          };
+        }
+
+        // 6. FastAPI / Python
+        if (names.includes('requirements.txt') || names.includes('main.py') || names.includes('app.py')) {
+          return {
+            framework: 'fastapi',
+            appType: 'BACKEND',
+            buildCommand: 'pip install -r requirements.txt',
+            installCommand: 'pip install -r requirements.txt',
+            startCommand: 'uvicorn main:app --host 0.0.0.0 --port 3000',
+            outputDirectory: '',
+            runtimeVersion: 'python:3.11',
+          };
+        }
+
+        // 7. package.json inspection (Express, Vue, React, Node.js)
+        if (names.includes('package.json')) {
+          try {
+            const pkgRes = await fetch(`https://api.github.com/repos/${cleanRepo}/contents/package.json`, { headers });
+            if (pkgRes.ok) {
+              const pkgObj = await pkgRes.json();
+              const content = Buffer.from(pkgObj.content, 'base64').toString('utf8');
+              const pkg = JSON.parse(content);
+              const deps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
+
+              if (deps['@nestjs/core']) {
+                return {
+                  framework: 'nestjs',
+                  appType: 'BACKEND',
+                  buildCommand: 'npm run build',
+                  installCommand: 'npm install',
+                  startCommand: 'npm run start:prod',
+                  outputDirectory: 'dist',
+                  runtimeVersion: 'node:20',
+                };
+              }
+              if (deps['next']) {
+                return {
+                  framework: 'nextjs',
+                  appType: 'FULLSTACK_SSR',
+                  buildCommand: 'npm run build',
+                  installCommand: 'npm install',
+                  startCommand: 'npm start',
+                  outputDirectory: '.next',
+                  runtimeVersion: 'node:20',
+                };
+              }
+              if (deps['vue']) {
+                return {
+                  framework: 'vue',
+                  appType: 'FRONTEND_STATIC',
+                  buildCommand: 'npm run build',
+                  installCommand: 'npm install',
+                  startCommand: '',
+                  outputDirectory: 'dist',
+                  runtimeVersion: 'node:20',
+                };
+              }
+              if (deps['react']) {
+                return {
+                  framework: 'react',
+                  appType: 'FRONTEND_STATIC',
+                  buildCommand: 'npm run build',
+                  installCommand: 'npm install',
+                  startCommand: '',
+                  outputDirectory: 'dist',
+                  runtimeVersion: 'node:20',
+                };
+              }
+              if (deps['express']) {
+                return {
+                  framework: 'express',
+                  appType: 'BACKEND',
+                  buildCommand: pkg.scripts?.build ? 'npm run build' : '',
+                  installCommand: 'npm install',
+                  startCommand: pkg.scripts?.start ? 'npm start' : 'node index.js',
+                  outputDirectory: '',
+                  runtimeVersion: 'node:20',
+                };
+              }
+            }
+          } catch {}
+
+          return {
+            framework: 'nodejs',
+            appType: 'BACKEND',
+            buildCommand: 'npm run build',
+            installCommand: 'npm install',
+            startCommand: 'npm start',
+            outputDirectory: 'dist',
+            runtimeVersion: 'node:20',
+          };
+        }
+
+        // 8. Static website (HTML/CSS/JS)
+        if (names.includes('index.html')) {
+          return {
+            framework: 'static',
+            appType: 'FRONTEND_STATIC',
+            buildCommand: '',
+            installCommand: '',
+            startCommand: '',
+            outputDirectory: '.',
+            runtimeVersion: 'node:20',
+          };
+        }
+      }
+    } catch (err: any) {
+      this.logger.warn(`Failed to inspect framework for ${repoFullName}: ${err.message}`);
+    }
+
+    return null;
+  }
+
   async handleWebhook(event: string, payload: any, signature?: string) {
     if (event === 'ping') {
       this.logger.log(`Received GitHub ping for repository: ${payload?.repository?.full_name}`);
