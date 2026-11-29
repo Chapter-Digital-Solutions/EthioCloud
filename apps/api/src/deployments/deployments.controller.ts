@@ -20,9 +20,24 @@ export class DeploymentsController {
     return this.deploymentsService.rollback(req.user.id, id);
   }
 
+  @Post(':id/redeploy')
+  redeploy(@Request() req: any, @Param('id') id: string) {
+    return this.deploymentsService.redeploy(req.user.id, id);
+  }
+
+  @Post(':id/cancel')
+  cancel(@Request() req: any, @Param('id') id: string) {
+    return this.deploymentsService.cancel(req.user.id, id);
+  }
+
   @Post(':id/restart')
   restart(@Request() req: any, @Param('id') id: string) {
     return this.deploymentsService.restart(req.user.id, id);
+  }
+
+  @Get(':id')
+  getOne(@Request() req: any, @Param('id') id: string) {
+    return this.deploymentsService.getOne(req.user.id, id);
   }
 
   @Get(':id/logs')

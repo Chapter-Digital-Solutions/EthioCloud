@@ -11,6 +11,8 @@ export class TriggerDeployDto {
   branch?: string;
   commitHash?: string;
   commitMessage?: string;
+  environment?: string; // 'PRODUCTION' | 'PREVIEW'
+  prNumber?: number;
 }
 
 @Injectable()
@@ -41,11 +43,15 @@ export class DeploymentsService {
       throw new NotFoundException('Project not found');
     }
 
-    const branch = dto?.branch || 'main';
+    const branch = dto?.branch || project.branch || 'main';
     const commitHash = dto?.commitHash || Math.random().toString(16).substring(2, 10);
     const commitMessage = dto?.commitMessage || 'Manual deployment triggered';
+    const environment =
+      dto?.environment ||
+      (dto?.branch && project.branch && dto.branch !== project.branch ? 'PREVIEW' : 'PRODUCTION');
+    const prNumber = dto?.prNumber || null;
 
-    const initialLog = `[INFO] Enqueued build job for '${project.name}' (${branch} @ ${commitHash})...\n`;
+    const initialLog = `[INFO] Enqueued ${environment} build job for '${project.name}' (${branch} @ ${commitHash})...\n`;
 
     const deployment = await this.prisma.deployment.create({
       data: {
@@ -54,6 +60,8 @@ export class DeploymentsService {
         branch,
         commitHash,
         commitMessage,
+        environment,
+        prNumber,
         buildLogs: initialLog,
       },
     });
@@ -70,8 +78,11 @@ export class DeploymentsService {
         deploymentId: deployment.id,
         branch,
         gitToken,
+        environment,
+        prNumber: prNumber || undefined,
       },
       {
+        jobId: deployment.id,
         removeOnComplete: 50,
         removeOnFail: 50,
       },
@@ -79,6 +90,80 @@ export class DeploymentsService {
 
     this.gateway.emitStatus(deployment.id, 'QUEUED');
     return deployment;
+  }
+
+  async cancel(userId: string, deploymentId: string) {
+    const deployment = await this.prisma.deployment.findUnique({
+      where: { id: deploymentId },
+      include: { project: true },
+    });
+
+    if (!deployment) {
+      throw new NotFoundException('Deployment not found');
+    }
+
+    if (deployment.project.ownerId !== userId) {
+      throw new ForbiddenException('Not authorized to cancel this deployment');
+    }
+
+    if (['READY', 'ERROR', 'CANCELLED'].includes(deployment.status)) {
+      return {
+        success: false,
+        message: `Deployment is already ${deployment.status.toLowerCase()}`,
+      };
+    }
+
+    // Try to remove from BullMQ queue if pending
+    try {
+      const job = await this.buildsQueue.getJob(deploymentId);
+      if (job) {
+        await job.remove();
+        this.logger.log(`Cancelled queued BullMQ job for deployment ${deploymentId}`);
+      }
+    } catch (err: any) {
+      this.logger.warn(`Could not remove BullMQ job: ${err.message}`);
+    }
+
+    const cancelLog = `\n[CANCELLED] Deployment was cancelled by user at ${new Date().toISOString()}.\n`;
+    const updated = await this.prisma.deployment.update({
+      where: { id: deploymentId },
+      data: {
+        status: 'CANCELLED',
+        buildLogs: (deployment.buildLogs || '') + cancelLog,
+      },
+    });
+
+    this.gateway.emitLog(deploymentId, '[CANCELLED] Deployment was cancelled by user.');
+    this.gateway.emitStatus(deploymentId, 'CANCELLED');
+
+    return {
+      success: true,
+      message: 'Deployment cancelled successfully',
+      deployment: updated,
+    };
+  }
+
+  async redeploy(userId: string, deploymentId: string) {
+    const deployment = await this.prisma.deployment.findUnique({
+      where: { id: deploymentId },
+      include: { project: true },
+    });
+
+    if (!deployment) {
+      throw new NotFoundException('Deployment not found');
+    }
+
+    if (deployment.project.ownerId !== userId) {
+      throw new ForbiddenException('Not authorized to redeploy this deployment');
+    }
+
+    return this.triggerDeployment(deployment.projectId, {
+      branch: deployment.branch || 'main',
+      commitHash: deployment.commitHash || undefined,
+      commitMessage: `Redeploy: ${deployment.commitMessage || deployment.commitHash || deployment.id.substring(0, 8)}`,
+      environment: (deployment.environment as any) || 'PRODUCTION',
+      prNumber: deployment.prNumber || undefined,
+    });
   }
 
   async rollback(userId: string, deploymentId: string) {
@@ -99,6 +184,7 @@ export class DeploymentsService {
       branch: targetDeployment.branch || 'main',
       commitHash: targetDeployment.commitHash || undefined,
       commitMessage: `Rollback to deployment ${targetDeployment.commitHash || targetDeployment.id.substring(0, 8)}`,
+      environment: (targetDeployment.environment as any) || 'PRODUCTION',
     });
   }
 
@@ -120,7 +206,36 @@ export class DeploymentsService {
       branch: deployment.branch || 'main',
       commitHash: deployment.commitHash || undefined,
       commitMessage: `Restart deployment (${deployment.commitHash || deployment.id.substring(0, 8)})`,
+      environment: (deployment.environment as any) || 'PRODUCTION',
     });
+  }
+
+  async getOne(userId: string, deploymentId: string) {
+    const deployment = await this.prisma.deployment.findUnique({
+      where: { id: deploymentId },
+      include: {
+        project: {
+          select: {
+            id: true,
+            name: true,
+            ownerId: true,
+            framework: true,
+            appType: true,
+            branch: true,
+          },
+        },
+      },
+    });
+
+    if (!deployment) {
+      throw new NotFoundException('Deployment not found');
+    }
+
+    if (deployment.project.ownerId !== userId) {
+      throw new ForbiddenException('Not authorized');
+    }
+
+    return deployment;
   }
 
   async getLogs(userId: string, deploymentId: string) {
@@ -150,6 +265,15 @@ export class DeploymentsService {
     branch: string,
     gitToken?: string | null,
   ) {
+    const initialCheck = await this.prisma.deployment.findUnique({
+      where: { id: deploymentId },
+    });
+
+    if (!initialCheck || initialCheck.status === 'CANCELLED') {
+      this.logger.log(`Deployment ${deploymentId} was cancelled or deleted before execution.`);
+      return;
+    }
+
     const project = await this.prisma.project.findUnique({
       where: { id: projectId },
       include: { envVars: true },
@@ -160,10 +284,17 @@ export class DeploymentsService {
       return;
     }
 
+    // Filter environment variables by deployment environment (PRODUCTION or PREVIEW)
+    const targetEnv = (initialCheck.environment || 'PRODUCTION').toUpperCase();
+    const applicableEnvVars = (project.envVars || []).filter((v) => {
+      const vEnv = (v.environment || 'ALL').toUpperCase();
+      return vEnv === 'ALL' || vEnv === targetEnv;
+    });
+
     // Decrypt stored environment variables for build/container injection
     const decryptedProject = {
       ...project,
-      envVars: (project.envVars || []).map((v) => ({
+      envVars: applicableEnvVars.map((v) => ({
         key: v.key,
         value: this.encryption.decrypt(v.value),
       })),
@@ -172,9 +303,9 @@ export class DeploymentsService {
     const startTime = Date.now();
     let accumulatedLogs =
       `[INFO] BullMQ build worker picked up '${project.name}'.\n` +
-      `[INFO] Target branch: ${branch} | Service type: ${project.appType}\n` +
+      `[INFO] Target environment: ${targetEnv} | Branch: ${branch} | Service type: ${project.appType}\n` +
       `[INFO] Resource limits: ${project.cpuLimit} vCPU / ${project.memoryLimitMb} MB RAM\n` +
-      `[INFO] Environment variables loaded: ${decryptedProject.envVars.length}\n`;
+      `[INFO] Environment variables loaded: ${decryptedProject.envVars.length} (scoped for ${targetEnv})\n`;
 
     const appendLog = (msg: string) => {
       const timestamp = new Date().toISOString().substring(11, 19);
@@ -206,15 +337,39 @@ export class DeploymentsService {
     }, 1500);
 
     try {
+      // Check cancellation right before triggering container build
+      const checkStatus = await this.prisma.deployment.findUnique({
+        where: { id: deploymentId },
+        select: { status: true },
+      });
+      if (checkStatus?.status === 'CANCELLED') {
+        throw new Error('DEPLOYMENT_CANCELLED');
+      }
+
       const result = await this.appRunner.deployApp(
         decryptedProject,
         branch,
         gitToken,
-        (msg) => appendLog(msg),
+        (msg) => {
+          appendLog(msg);
+        },
+        {
+          environment: targetEnv,
+          prNumber: initialCheck.prNumber || undefined,
+        },
       );
 
+      // Check if cancelled during deployment
+      const finalCheck = await this.prisma.deployment.findUnique({
+        where: { id: deploymentId },
+        select: { status: true },
+      });
+      if (finalCheck?.status === 'CANCELLED') {
+        throw new Error('DEPLOYMENT_CANCELLED');
+      }
+
       const duration = Math.max(1, Math.round((Date.now() - startTime) / 1000));
-      appendLog(`[SUCCESS] Container running and healthy at: ${result.url}`);
+      appendLog(`[SUCCESS] ${targetEnv} container running and healthy at: ${result.url}`);
 
       await this.prisma.deployment.update({
         where: { id: deploymentId },
@@ -228,14 +383,31 @@ export class DeploymentsService {
         },
       });
 
-      await this.prisma.project.update({
-        where: { id: project.id },
-        data: { containerId: result.containerId },
-      });
+      if (targetEnv !== 'PREVIEW') {
+        await this.prisma.project.update({
+          where: { id: project.id },
+          data: { containerId: result.containerId },
+        });
+      }
 
       this.gateway.emitStatus(deploymentId, 'READY', result.url);
     } catch (err: any) {
       const duration = Math.max(1, Math.round((Date.now() - startTime) / 1000));
+
+      if (err.message === 'DEPLOYMENT_CANCELLED') {
+        appendLog(`[CANCELLED] Deployment aborted by user request.`);
+        await this.prisma.deployment.update({
+          where: { id: deploymentId },
+          data: {
+            status: 'CANCELLED',
+            duration,
+            buildLogs: accumulatedLogs,
+          },
+        });
+        this.gateway.emitStatus(deploymentId, 'CANCELLED');
+        return;
+      }
+
       appendLog(`[ERROR] Deployment failed: ${err.message || err}`);
 
       await this.prisma.deployment.update({

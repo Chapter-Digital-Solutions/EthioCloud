@@ -57,9 +57,16 @@ export class ProjectsController {
   addEnvVar(
     @Request() req: any,
     @Param('id') id: string,
-    @Body() body: { key: string; value: string; isSecret?: boolean },
+    @Body() body: { key: string; value: string; isSecret?: boolean; environment?: string },
   ) {
-    return this.projectsService.addOrUpdateEnvVar(req.user.id, id, body.key, body.value, body.isSecret);
+    return this.projectsService.addOrUpdateEnvVar(
+      req.user.id,
+      id,
+      body.key,
+      body.value,
+      body.isSecret,
+      body.environment,
+    );
   }
 
   @Delete(':id/env/:key')

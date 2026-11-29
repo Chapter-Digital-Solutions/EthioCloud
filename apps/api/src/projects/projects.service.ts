@@ -223,7 +223,14 @@ export class ProjectsService {
     return { success: true, message: 'Project deleted successfully' };
   }
 
-  async addOrUpdateEnvVar(userId: string, projectId: string, key: string, value: string, isSecret = true) {
+  async addOrUpdateEnvVar(
+    userId: string,
+    projectId: string,
+    key: string,
+    value: string,
+    isSecret = true,
+    environment = 'ALL',
+  ) {
     const project = await this.prisma.project.findFirst({
       where: { id: projectId, ownerId: userId },
     });
@@ -235,6 +242,10 @@ export class ProjectsService {
     if (!trimmedKey) {
       throw new BadRequestException('Environment variable key is required');
     }
+
+    const validEnv = ['ALL', 'PRODUCTION', 'PREVIEW'].includes(environment?.toUpperCase())
+      ? environment.toUpperCase()
+      : 'ALL';
 
     const encryptedValue = isSecret ? this.encryption.encrypt(value) : value;
 
@@ -249,10 +260,12 @@ export class ProjectsService {
         projectId,
         key: trimmedKey,
         value: encryptedValue,
+        environment: validEnv,
         isSecret,
       },
       update: {
         value: encryptedValue,
+        environment: validEnv,
         isSecret,
       },
     });
