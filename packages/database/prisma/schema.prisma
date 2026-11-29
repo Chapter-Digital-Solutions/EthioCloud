@@ -152,10 +152,12 @@ model CustomDomain {
 model Deployment {
   id             String    @id @default(uuid())
   projectId      String    @map("project_id")
-  status         String    @db.VarChar(50) // e.g. QUEUED, BUILDING, READY, ERROR
+  status         String    @db.VarChar(50) // e.g. QUEUED, BUILDING, READY, ERROR, CANCELLED
   commitHash     String?   @map("commit_hash") @db.VarChar(100)
   commitMessage  String?   @map("commit_message") @db.Text
   branch         String?   @db.VarChar(100)
+  environment    String    @default("PRODUCTION") @db.VarChar(50) // 'PRODUCTION', 'PREVIEW'
+  prNumber       Int?      @map("pr_number")
   buildLogs      String?   @map("build_logs") @db.Text
   duration       Int?      // in seconds
   url            String?   @db.VarChar(255)
@@ -171,16 +173,17 @@ model Deployment {
 }
 
 model EnvironmentVariable {
-  id         String   @id @default(uuid())
-  projectId  String   @map("project_id")
-  key        String   @db.VarChar(255)
-  value      String   @db.Text
-  isSecret   Boolean  @default(false) @map("is_secret")
+  id          String   @id @default(uuid())
+  projectId   String   @map("project_id")
+  key         String   @db.VarChar(255)
+  value       String   @db.Text
+  environment String   @default("ALL") @db.VarChar(50) // 'PRODUCTION', 'PREVIEW', 'ALL'
+  isSecret    Boolean  @default(false) @map("is_secret")
   
-  createdAt  DateTime @default(now()) @map("created_at")
-  updatedAt  DateTime @updatedAt @map("updated_at")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
 
-  project    Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  project     Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
   @@unique([projectId, key])
   @@map("environment_variables")
