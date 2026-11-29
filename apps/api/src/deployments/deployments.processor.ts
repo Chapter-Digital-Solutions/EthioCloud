@@ -7,6 +7,8 @@ export interface BuildJobData {
   deploymentId: string;
   branch: string;
   gitToken?: string | null;
+  environment?: string;
+  prNumber?: number;
 }
 
 @Processor('builds', { concurrency: 2 })

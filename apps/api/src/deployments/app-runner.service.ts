@@ -291,17 +291,25 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
     branch = 'main',
     gitToken?: string | null,
     onLog: (msg: string) => void = () => {},
+    options?: {
+      environment?: string;
+      prNumber?: number;
+    },
   ): Promise<DeployResult> {
     const workDir = await this.prepareProjectWorkspace(project, branch, gitToken, onLog);
     const projectDir = project.rootDirectory
       ? path.resolve(workDir, project.rootDirectory)
       : workDir;
 
+    const isPreview = options?.environment === 'PREVIEW';
+    const previewTag = options?.prNumber ? `pr-${options.prNumber}` : branch.replace(/[^a-z0-9-]/gi, '-');
     const oldContainerId = project.containerId;
     const hostPort = this.nextPort++;
     const safeSlug = project.name.toLowerCase().replace(/[^a-z0-9-]/g, '-');
-    const containerName = `semay-${safeSlug}-${Date.now().toString().slice(-5)}`;
-    const imageName = `semay/${safeSlug}:latest`;
+    const containerName = isPreview
+      ? `semay-${safeSlug}-preview-${previewTag}-${Date.now().toString().slice(-4)}`
+      : `semay-${safeSlug}-${Date.now().toString().slice(-5)}`;
+    const imageName = `semay/${safeSlug}:${isPreview ? `preview-${previewTag}` : 'latest'}`;
     const cpuLimit = project.cpuLimit || 0.5;
     const memoryMb = project.memoryLimitMb || 512;
 
@@ -404,30 +412,36 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
       onLog(`[HEALTH] Container ${containerId.slice(0, 12)} running on port ${hostPort}.`);
     }
 
-    // Zero-downtime proxy swap: register subdomain in Caddy, then remove old container
-    const subdomainHost = this.proxy.getSubdomainHost(project.name);
+    // Zero-downtime proxy swap: register subdomain in Caddy, then remove old container (if production)
+    const subdomainHost = isPreview
+      ? this.proxy.getPreviewSubdomainHost(project.name, previewTag)
+      : this.proxy.getSubdomainHost(project.name);
     const routed = await this.proxy.registerRoute(subdomainHost, hostPort);
     const publicUrl = routed
-      ? this.proxy.getPublicUrl(project.name, hostPort)
+      ? (isPreview
+          ? this.proxy.getPreviewPublicUrl(project.name, previewTag, hostPort)
+          : this.proxy.getPublicUrl(project.name, hostPort))
       : `http://localhost:${hostPort}`;
 
     if (routed) {
-      onLog(`[PROXY] Live subdomain routed: ${publicUrl} -> localhost:${hostPort}`);
+      onLog(`[PROXY] Live ${isPreview ? 'preview' : 'production'} subdomain routed: ${publicUrl} -> localhost:${hostPort}`);
     }
 
-    if (oldContainerId && oldContainerId !== containerId) {
-      onLog(`[CLEANUP] Swapped traffic; removing previous container ${oldContainerId.slice(0, 12)}...`);
+    if (!isPreview && oldContainerId && oldContainerId !== containerId) {
+      onLog(`[CLEANUP] Swapped production traffic; removing previous container ${oldContainerId.slice(0, 12)}...`);
       await this.stopApp(project.id, oldContainerId);
     }
 
-    this.runningApps.set(project.id, {
-      projectId: project.id,
-      projectName: project.name,
-      port: hostPort,
-      containerId,
-      imageName,
-      publicUrl,
-    });
+    if (!isPreview) {
+      this.runningApps.set(project.id, {
+        projectId: project.id,
+        projectName: project.name,
+        port: hostPort,
+        containerId,
+        imageName,
+        publicUrl,
+      });
+    }
 
     return { url: publicUrl, containerId, imageName };
   }

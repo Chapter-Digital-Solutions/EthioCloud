@@ -89,8 +89,24 @@ export class ProxyService implements OnModuleInit {
     return `${slug}.${baseDomain}`;
   }
 
+  getPreviewSubdomainHost(projectName: string, previewTag: string): string {
+    const slug = projectName.toLowerCase().replace(/[^a-z0-9-]/g, '-');
+    const safeTag = previewTag.toLowerCase().replace(/[^a-z0-9-]/g, '-');
+    const baseDomain = process.env.BASE_DOMAIN || 'localhost';
+    return `${slug}-${safeTag}.${baseDomain}`;
+  }
+
   getPublicUrl(projectName: string, fallbackPort: number): string {
     const host = this.getSubdomainHost(projectName);
+    const proxyPort = process.env.CADDY_PUBLIC_PORT || '8080';
+    if (process.env.BASE_DOMAIN) {
+      return `https://${host}`;
+    }
+    return `http://${host}:${proxyPort}`;
+  }
+
+  getPreviewPublicUrl(projectName: string, previewTag: string, fallbackPort: number): string {
+    const host = this.getPreviewSubdomainHost(projectName, previewTag);
     const proxyPort = process.env.CADDY_PUBLIC_PORT || '8080';
     if (process.env.BASE_DOMAIN) {
       return `https://${host}`;
