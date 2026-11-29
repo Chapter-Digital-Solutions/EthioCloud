@@ -12,6 +12,8 @@ import {
   CreateBucketCommand,
   HeadBucketCommand,
   PutObjectCommand,
+  GetObjectCommand,
+  DeleteObjectCommand,
 } from '@aws-sdk/client-s3';
 import { spawn } from 'child_process';
 import * as crypto from 'crypto';
@@ -77,6 +79,23 @@ export class DatabasesService {
     });
   }
 
+  private execDockerWithInput(command: string, input: Buffer): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const child = spawn(command, { shell: true, stdio: ['pipe', 'pipe', 'pipe'] });
+      let out = '';
+      let err = '';
+      child.stdout?.on('data', (d) => (out += d.toString()));
+      child.stderr?.on('data', (d) => (err += d.toString()));
+      child.on('error', reject);
+      child.on('close', (code) => {
+        if (code === 0) resolve(out.trim());
+        else reject(new Error(err.trim() || `Docker command exited with code ${code}`));
+      });
+      child.stdin?.write(input);
+      child.stdin?.end();
+    });
+  }
+
   private async findFreePort(startPort: number): Promise<number> {
     const isPortFree = (port: number) =>
       new Promise<boolean>((resolve) => {
@@ -125,6 +144,10 @@ export class DatabasesService {
       connectionString = `mongodb://${username}:${password}@${host}:${hostPort}/${dbName}?authSource=admin`;
     }
 
+    const cpuLimit = dto.cpuLimit || 0.5;
+    const memoryLimitMb = dto.memoryLimitMb || 512;
+    const ipWhitelist = dto.ipWhitelist || '0.0.0.0/0';
+
     const instance = await this.prisma.databaseInstance.create({
       data: {
         ownerId: userId,
@@ -138,6 +161,9 @@ export class DatabasesService {
         password: this.encryption.encrypt(password),
         connectionString: this.encryption.encrypt(connectionString),
         volumeName,
+        cpuLimit,
+        memoryLimitMb,
+        ipWhitelist,
       },
     });
 
@@ -149,6 +175,8 @@ export class DatabasesService {
       dbName,
       username,
       password,
+      cpuLimit,
+      memoryLimitMb,
     }).catch((err) => {
       this.logger.error(`Database provisioning failed for ${instance.id}: ${err.message}`);
     });
@@ -170,6 +198,8 @@ export class DatabasesService {
       dbName: string;
       username: string;
       password: string;
+      cpuLimit: number;
+      memoryLimitMb: number;
     },
   ) {
     try {
@@ -180,13 +210,13 @@ export class DatabasesService {
 
       let runCmd = '';
       if (type === 'POSTGRES') {
-        runCmd = `docker run -d --name ${opts.containerName} --network ${DOCKER_NETWORK} -p ${opts.hostPort}:5432 -e POSTGRES_USER=${opts.username} -e POSTGRES_PASSWORD=${opts.password} -e POSTGRES_DB=${opts.dbName} -v ${opts.volumeName}:/var/lib/postgresql/data --restart unless-stopped postgres:15-alpine`;
+        runCmd = `docker run -d --name ${opts.containerName} --network ${DOCKER_NETWORK} --memory=${opts.memoryLimitMb}m --cpus=${opts.cpuLimit} -p ${opts.hostPort}:5432 -e POSTGRES_USER=${opts.username} -e POSTGRES_PASSWORD=${opts.password} -e POSTGRES_DB=${opts.dbName} -v ${opts.volumeName}:/var/lib/postgresql/data --restart unless-stopped postgres:15-alpine`;
       } else if (type === 'REDIS') {
-        runCmd = `docker run -d --name ${opts.containerName} --network ${DOCKER_NETWORK} -p ${opts.hostPort}:6379 -v ${opts.volumeName}:/data --restart unless-stopped redis:7-alpine redis-server --requirepass ${opts.password}`;
+        runCmd = `docker run -d --name ${opts.containerName} --network ${DOCKER_NETWORK} --memory=${opts.memoryLimitMb}m --cpus=${opts.cpuLimit} -p ${opts.hostPort}:6379 -v ${opts.volumeName}:/data --restart unless-stopped redis:7-alpine redis-server --requirepass ${opts.password}`;
       } else if (type === 'MYSQL') {
-        runCmd = `docker run -d --name ${opts.containerName} --network ${DOCKER_NETWORK} -p ${opts.hostPort}:3306 -e MYSQL_ROOT_PASSWORD=${opts.password} -e MYSQL_USER=${opts.username} -e MYSQL_PASSWORD=${opts.password} -e MYSQL_DATABASE=${opts.dbName} -v ${opts.volumeName}:/var/lib/mysql --restart unless-stopped mysql:8`;
+        runCmd = `docker run -d --name ${opts.containerName} --network ${DOCKER_NETWORK} --memory=${opts.memoryLimitMb}m --cpus=${opts.cpuLimit} -p ${opts.hostPort}:3306 -e MYSQL_ROOT_PASSWORD=${opts.password} -e MYSQL_USER=${opts.username} -e MYSQL_PASSWORD=${opts.password} -e MYSQL_DATABASE=${opts.dbName} -v ${opts.volumeName}:/var/lib/mysql --restart unless-stopped mysql:8`;
       } else if (type === 'MONGODB') {
-        runCmd = `docker run -d --name ${opts.containerName} --network ${DOCKER_NETWORK} -p ${opts.hostPort}:27017 -e MONGO_INITDB_ROOT_USERNAME=${opts.username} -e MONGO_INITDB_ROOT_PASSWORD=${opts.password} -e MONGO_INITDB_DATABASE=${opts.dbName} -v ${opts.volumeName}:/data/db --restart unless-stopped mongo:7`;
+        runCmd = `docker run -d --name ${opts.containerName} --network ${DOCKER_NETWORK} --memory=${opts.memoryLimitMb}m --cpus=${opts.cpuLimit} -p ${opts.hostPort}:27017 -e MONGO_INITDB_ROOT_USERNAME=${opts.username} -e MONGO_INITDB_ROOT_PASSWORD=${opts.password} -e MONGO_INITDB_DATABASE=${opts.dbName} -v ${opts.volumeName}:/data/db --restart unless-stopped mongo:7`;
       }
 
       const containerId = await this.execDocker(runCmd);
@@ -197,7 +227,7 @@ export class DatabasesService {
           status: 'ACTIVE',
         },
       });
-      this.logger.log(`Provisioned real ${type} container ${containerId.slice(0, 12)} on port ${opts.hostPort}`);
+      this.logger.log(`Provisioned real ${type} container ${containerId.slice(0, 12)} on port ${opts.hostPort} (${opts.cpuLimit} vCPU / ${opts.memoryLimitMb}MB)`);
     } catch (err: any) {
       await this.prisma.databaseInstance.update({
         where: { id: instanceId },
@@ -356,6 +386,169 @@ export class DatabasesService {
       success: true,
       message: `Database connection string attached to project "${project.name}" as ${keyName}`,
     };
+  }
+
+  async getMetrics(userId: string, id: string) {
+    const db = await this.prisma.databaseInstance.findFirst({
+      where: { id, ownerId: userId },
+    });
+    if (!db) throw new NotFoundException('Database instance not found');
+
+    const defaultMetrics = {
+      status: db.status,
+      cpuPerc: '0.00%',
+      memUsage: `0MB / ${db.memoryLimitMb || 512}MB`,
+      memPerc: '0.00%',
+      netIO: '0B / 0B',
+      blockIO: '0B / 0B',
+      pids: 0,
+      storageUsedMb: db.storageUsedMb || 0,
+    };
+
+    if (!db.containerId || db.status !== 'ACTIVE') {
+      return defaultMetrics;
+    }
+
+    try {
+      const statsJson = await this.execDocker(
+        `docker stats --no-stream --format "{{json .}}" ${db.containerId}`,
+      );
+      const parsed = JSON.parse(statsJson);
+      return {
+        status: db.status,
+        cpuPerc: parsed.CPUPerc || '0.00%',
+        memUsage: parsed.MemUsage || `0MB / ${db.memoryLimitMb || 512}MB`,
+        memPerc: parsed.MemPerc || '0.00%',
+        netIO: parsed.NetIO || '0B / 0B',
+        blockIO: parsed.BlockIO || '0B / 0B',
+        pids: Number(parsed.PIDs) || 0,
+        storageUsedMb: db.storageUsedMb || 0,
+      };
+    } catch {
+      return defaultMetrics;
+    }
+  }
+
+  async restoreBackup(userId: string, id: string, backupId: string) {
+    const rawDb = await this.prisma.databaseInstance.findFirst({
+      where: { id, ownerId: userId },
+    });
+    if (!rawDb) throw new NotFoundException('Database instance not found');
+    if (!rawDb.containerId) {
+      throw new BadRequestException('Cannot restore to a database without an active container.');
+    }
+
+    const backup = await this.prisma.databaseBackup.findFirst({
+      where: { id: backupId, databaseId: id },
+    });
+    if (!backup) throw new NotFoundException('Database backup not found');
+
+    const password = this.encryption.decrypt(rawDb.password);
+
+    // Download backup stream from S3/MinIO
+    const s3Res = await this.s3.send(
+      new GetObjectCommand({
+        Bucket: BACKUP_BUCKET,
+        Key: backup.storageKey,
+      }),
+    );
+
+    const stream = s3Res.Body as any;
+    const chunks: Buffer[] = [];
+    for await (const chunk of stream) {
+      chunks.push(Buffer.from(chunk));
+    }
+    const dumpBuffer = Buffer.concat(chunks);
+
+    if (rawDb.type === 'POSTGRES') {
+      await this.execDockerWithInput(
+        `docker exec -i ${rawDb.containerId} psql -U ${rawDb.username} -d ${rawDb.dbName}`,
+        dumpBuffer,
+      );
+    } else if (rawDb.type === 'MYSQL') {
+      await this.execDockerWithInput(
+        `docker exec -i ${rawDb.containerId} mysql -u${rawDb.username} -p${password} ${rawDb.dbName}`,
+        dumpBuffer,
+      );
+    } else if (rawDb.type === 'MONGODB') {
+      await this.execDockerWithInput(
+        `docker exec -i ${rawDb.containerId} mongorestore --username=${rawDb.username} --password=${password} --authenticationDatabase=admin --db=${rawDb.dbName} --archive`,
+        dumpBuffer,
+      );
+    } else {
+      // Redis: replace snapshot and restart
+      await this.controlContainer(userId, id, 'stop');
+      await this.execDockerWithInput(
+        `docker run --rm -i -v ${rawDb.volumeName}:/data alpine sh -c "cat > /data/dump.rdb"`,
+        dumpBuffer,
+      );
+      await this.controlContainer(userId, id, 'start');
+    }
+
+    return {
+      success: true,
+      message: `Database '${rawDb.name}' successfully restored from snapshot '${backup.storageKey}'.`,
+    };
+  }
+
+  async deleteBackup(userId: string, id: string, backupId: string) {
+    const rawDb = await this.prisma.databaseInstance.findFirst({
+      where: { id, ownerId: userId },
+    });
+    if (!rawDb) throw new NotFoundException('Database instance not found');
+
+    const backup = await this.prisma.databaseBackup.findFirst({
+      where: { id: backupId, databaseId: id },
+    });
+    if (!backup) throw new NotFoundException('Database backup not found');
+
+    try {
+      await this.s3.send(
+        new DeleteObjectCommand({
+          Bucket: BACKUP_BUCKET,
+          Key: backup.storageKey,
+        }),
+      );
+    } catch (err: any) {
+      this.logger.warn(`Could not remove S3 backup object: ${err.message}`);
+    }
+
+    await this.prisma.databaseBackup.delete({ where: { id: backupId } });
+    return { success: true, message: 'Backup deleted successfully' };
+  }
+
+  async updateAccess(userId: string, id: string, ipWhitelist: string) {
+    const db = await this.prisma.databaseInstance.findFirst({
+      where: { id, ownerId: userId },
+    });
+    if (!db) throw new NotFoundException('Database instance not found');
+
+    const clean = ipWhitelist?.trim() || '0.0.0.0/0';
+    const updated = await this.prisma.databaseInstance.update({
+      where: { id },
+      data: { ipWhitelist: clean },
+    });
+    return this.decryptInstance(updated);
+  }
+
+  async updateResources(userId: string, id: string, cpuLimit?: number, memoryLimitMb?: number) {
+    const db = await this.prisma.databaseInstance.findFirst({
+      where: { id, ownerId: userId },
+    });
+    if (!db) throw new NotFoundException('Database instance not found');
+
+    const cpu = cpuLimit ? Number(cpuLimit) : db.cpuLimit || 0.5;
+    const mem = memoryLimitMb ? Number(memoryLimitMb) : db.memoryLimitMb || 512;
+
+    if (db.containerId) {
+      await this.execDocker(`docker update --cpus=${cpu} --memory=${mem}m ${db.containerId}`).catch(() => {});
+    }
+
+    const updated = await this.prisma.databaseInstance.update({
+      where: { id },
+      data: { cpuLimit: cpu, memoryLimitMb: mem },
+    });
+    return this.decryptInstance(updated);
   }
 
   async remove(userId: string, id: string) {
