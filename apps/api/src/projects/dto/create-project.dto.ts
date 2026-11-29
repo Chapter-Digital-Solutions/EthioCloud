@@ -1,4 +1,4 @@
-import { IsString, IsNotEmpty, IsOptional, IsArray, ValidateNested, IsIn } from 'class-validator';
+import { IsString, IsNotEmpty, IsOptional, IsArray, ValidateNested, IsIn, IsNumber } from 'class-validator';
 import { Type } from 'class-transformer';
 
 class EnvVarDto {
@@ -35,6 +35,10 @@ export class CreateProjectDto {
 
   @IsString()
   @IsOptional()
+  branch?: string;
+
+  @IsString()
+  @IsOptional()
   buildCommand?: string;
 
   @IsString()
@@ -43,11 +47,27 @@ export class CreateProjectDto {
 
   @IsString()
   @IsOptional()
+  startCommand?: string;
+
+  @IsString()
+  @IsOptional()
   outputDirectory?: string;
 
   @IsString()
   @IsOptional()
   rootDirectory?: string;
+
+  @IsString()
+  @IsOptional()
+  runtimeVersion?: string;
+
+  @IsNumber()
+  @IsOptional()
+  cpuLimit?: number;
+
+  @IsNumber()
+  @IsOptional()
+  memoryLimitMb?: number;
 
   @IsArray()
   @IsOptional()

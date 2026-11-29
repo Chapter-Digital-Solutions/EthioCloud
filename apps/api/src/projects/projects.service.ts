@@ -5,6 +5,7 @@ import { EncryptionService } from '../common/crypto/encryption.service';
 import { DeploymentsService } from '../deployments/deployments.service';
 import { AppRunnerService } from '../deployments/app-runner.service';
 import { CreateProjectDto } from './dto/create-project.dto';
+import { UpdateProjectDto } from './dto/update-project.dto';
 
 @Injectable()
 export class ProjectsService {
@@ -26,6 +27,7 @@ export class ProjectsService {
 
     // Create project
     const webhookSecret = crypto.randomBytes(24).toString('hex');
+    const branch = dto.branch || 'main';
     const project = await this.prisma.project.create({
       data: {
         name: dto.name,
@@ -34,10 +36,15 @@ export class ProjectsService {
         webhookSecret,
         repositoryUrl: dto.repositoryUrl,
         repositoryId: dto.repositoryId,
+        branch,
         buildCommand: dto.buildCommand,
         installCommand: dto.installCommand,
+        startCommand: dto.startCommand,
         outputDirectory: dto.outputDirectory,
         rootDirectory: dto.rootDirectory,
+        runtimeVersion: dto.runtimeVersion || 'node:20',
+        cpuLimit: dto.cpuLimit || 0.5,
+        memoryLimitMb: dto.memoryLimitMb || 512,
         status: 'ACTIVE',
         ownerId: userId,
         envVars: dto.envVars ? {
@@ -55,7 +62,7 @@ export class ProjectsService {
 
     // Trigger initial deployment via real AppRunner pipeline
     await this.deploymentsService.triggerDeployment(project.id, {
-      branch: 'main',
+      branch,
       commitMessage: 'Initial Deploy via Semay',
     });
 
@@ -104,6 +111,102 @@ export class ProjectsService {
         value: this.encryption.decrypt(v.value),
       })),
     };
+  }
+
+  async update(userId: string, id: string, dto: UpdateProjectDto) {
+    const project = await this.prisma.project.findFirst({
+      where: { id, ownerId: userId },
+    });
+    if (!project) {
+      throw new NotFoundException('Project not found');
+    }
+
+    if (dto.name && dto.name !== project.name) {
+      const existing = await this.prisma.project.findUnique({
+        where: { name: dto.name },
+      });
+      if (existing) {
+        throw new ConflictException('A project with this name already exists');
+      }
+    }
+
+    return this.prisma.project.update({
+      where: { id },
+      data: {
+        ...(dto.name ? { name: dto.name } : {}),
+        ...(dto.framework ? { framework: dto.framework } : {}),
+        ...(dto.appType ? { appType: dto.appType } : {}),
+        ...(dto.branch ? { branch: dto.branch } : {}),
+        ...(dto.buildCommand !== undefined ? { buildCommand: dto.buildCommand } : {}),
+        ...(dto.installCommand !== undefined ? { installCommand: dto.installCommand } : {}),
+        ...(dto.startCommand !== undefined ? { startCommand: dto.startCommand } : {}),
+        ...(dto.outputDirectory !== undefined ? { outputDirectory: dto.outputDirectory } : {}),
+        ...(dto.rootDirectory !== undefined ? { rootDirectory: dto.rootDirectory } : {}),
+        ...(dto.runtimeVersion ? { runtimeVersion: dto.runtimeVersion } : {}),
+        ...(dto.cpuLimit ? { cpuLimit: dto.cpuLimit } : {}),
+        ...(dto.memoryLimitMb ? { memoryLimitMb: dto.memoryLimitMb } : {}),
+      },
+      include: {
+        envVars: true,
+        deployments: {
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+        },
+      },
+    });
+  }
+
+  async stop(userId: string, id: string) {
+    const project = await this.prisma.project.findFirst({
+      where: { id, ownerId: userId },
+    });
+    if (!project) {
+      throw new NotFoundException('Project not found');
+    }
+
+    await this.appRunner.stopApp(id, project.containerId);
+    await this.prisma.project.update({
+      where: { id },
+      data: {
+        status: 'STOPPED',
+        containerId: null,
+      },
+    });
+
+    return { success: true, message: `Application '${project.name}' has been stopped.` };
+  }
+
+  async start(userId: string, id: string) {
+    const project = await this.prisma.project.findFirst({
+      where: { id, ownerId: userId },
+    });
+    if (!project) {
+      throw new NotFoundException('Project not found');
+    }
+
+    await this.prisma.project.update({
+      where: { id },
+      data: { status: 'ACTIVE' },
+    });
+
+    return this.deploymentsService.triggerDeployment(id, {
+      branch: project.branch || 'main',
+      commitMessage: 'Application Started',
+    });
+  }
+
+  async restart(userId: string, id: string) {
+    const project = await this.prisma.project.findFirst({
+      where: { id, ownerId: userId },
+    });
+    if (!project) {
+      throw new NotFoundException('Project not found');
+    }
+
+    return this.deploymentsService.triggerDeployment(id, {
+      branch: project.branch || 'main',
+      commitMessage: 'Application Restarted',
+    });
   }
 
   async remove(userId: string, id: string) {
