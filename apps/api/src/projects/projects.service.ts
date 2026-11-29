@@ -45,6 +45,9 @@ export class ProjectsService {
         runtimeVersion: dto.runtimeVersion || 'node:20',
         cpuLimit: dto.cpuLimit || 0.5,
         memoryLimitMb: dto.memoryLimitMb || 512,
+        port: dto.port ? Number(dto.port) : 3000,
+        healthCheckPath: dto.healthCheckPath || '/',
+        restartPolicy: dto.restartPolicy || 'unless-stopped',
         status: 'ACTIVE',
         ownerId: userId,
         envVars: dto.envVars ? {
@@ -145,6 +148,9 @@ export class ProjectsService {
         ...(dto.runtimeVersion ? { runtimeVersion: dto.runtimeVersion } : {}),
         ...(dto.cpuLimit ? { cpuLimit: dto.cpuLimit } : {}),
         ...(dto.memoryLimitMb ? { memoryLimitMb: dto.memoryLimitMb } : {}),
+        ...(dto.port !== undefined ? { port: Number(dto.port) } : {}),
+        ...(dto.healthCheckPath !== undefined ? { healthCheckPath: dto.healthCheckPath } : {}),
+        ...(dto.restartPolicy ? { restartPolicy: dto.restartPolicy } : {}),
       },
       include: {
         envVars: true,

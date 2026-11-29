@@ -115,13 +115,14 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  private async checkPortHealthy(port: number): Promise<boolean> {
+  private async checkPortHealthy(port: number, healthCheckPath = '/'): Promise<boolean> {
+    const cleanPath = healthCheckPath.startsWith('/') ? healthCheckPath : `/${healthCheckPath}`;
     return new Promise((resolve) => {
-      const req = http.get(`http://localhost:${port}`, (res) => {
+      const req = http.get(`http://localhost:${port}${cleanPath}`, (res) => {
         resolve(res.statusCode !== undefined && res.statusCode < 500);
       });
       req.on('error', () => resolve(false));
-      req.setTimeout(1200, () => {
+      req.setTimeout(1500, () => {
         req.destroy();
         resolve(false);
       });
@@ -320,9 +321,12 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
     );
 
     const hasUserDockerfile = fs.existsSync(path.resolve(projectDir, 'Dockerfile'));
+    const isWorker = project.appType === 'WORKER' || project.appType === 'CRON_JOB';
     const isStaticFrontend = project.appType === 'FRONTEND_STATIC' && !hasUserDockerfile;
+    const restartPolicy = project.restartPolicy || 'unless-stopped';
+    const healthCheckPath = project.healthCheckPath || '/';
 
-    let containerPort = 3000;
+    let containerPort = project.port ? Number(project.port) : 3000;
     let containerId = '';
 
     if (isStaticFrontend) {
@@ -358,7 +362,7 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
       containerPort = 80;
       onLog(`[DOCKER] Starting isolated Nginx container on port ${hostPort} (${cpuLimit} vCPU / ${memoryMb}MB)...`);
       containerId = await this.execCapture(
-        `docker run -d --name ${containerName} --network ${DOCKER_NETWORK} --memory=${memoryMb}m --cpus=${cpuLimit} --restart unless-stopped -p ${hostPort}:80 -v "${staticDir}:/usr/share/nginx/html:ro" -v "${nginxConf}:/etc/nginx/conf.d/default.conf:ro" nginx:alpine`,
+        `docker run -d --name ${containerName} --network ${DOCKER_NETWORK} --memory=${memoryMb}m --cpus=${cpuLimit} --restart ${restartPolicy} -p ${hostPort}:80 -v "${staticDir}:/usr/share/nginx/html:ro" -v "${nginxConf}:/etc/nginx/conf.d/default.conf:ro" nginx:alpine`,
         projectDir,
       );
     } else {
@@ -382,11 +386,19 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
       envLines.push(`NODE_ENV=production`);
       fs.writeFileSync(envFilePath, envLines.join('\n'));
 
-      onLog(`[DOCKER] Starting container ${containerName} on port ${hostPort} (${cpuLimit} vCPU / ${memoryMb}MB)...`);
-      containerId = await this.execCapture(
-        `docker run -d --name ${containerName} --network ${DOCKER_NETWORK} --memory=${memoryMb}m --cpus=${cpuLimit} --restart unless-stopped -p ${hostPort}:${containerPort} --env-file "${envFilePath}" ${imageName}`,
-        projectDir,
-      );
+      if (isWorker) {
+        onLog(`[DOCKER] Starting background worker container ${containerName} (${cpuLimit} vCPU / ${memoryMb}MB)...`);
+        containerId = await this.execCapture(
+          `docker run -d --name ${containerName} --network ${DOCKER_NETWORK} --memory=${memoryMb}m --cpus=${cpuLimit} --restart ${restartPolicy} --env-file "${envFilePath}" ${imageName}`,
+          projectDir,
+        );
+      } else {
+        onLog(`[DOCKER] Starting container ${containerName} on port ${hostPort}:${containerPort} (${cpuLimit} vCPU / ${memoryMb}MB)...`);
+        containerId = await this.execCapture(
+          `docker run -d --name ${containerName} --network ${DOCKER_NETWORK} --memory=${memoryMb}m --cpus=${cpuLimit} --restart ${restartPolicy} -p ${hostPort}:${containerPort} --env-file "${envFilePath}" ${imageName}`,
+          projectDir,
+        );
+      }
     }
 
     // Clean up temporary env file
@@ -396,35 +408,42 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
       } catch {}
     }
 
-    onLog(`[HEALTH] Probing http://localhost:${hostPort}...`);
-    let healthy = false;
-    for (let i = 0; i < 20; i++) {
-      await new Promise((r) => setTimeout(r, 1000));
-      if (await this.checkPortHealthy(hostPort)) {
-        healthy = true;
-        break;
-      }
-    }
+    let publicUrl = '';
 
-    if (healthy) {
-      onLog(`[HEALTH] Health check passed (HTTP 200 OK on port ${hostPort}).`);
+    if (isWorker) {
+      publicUrl = 'worker://internal';
+      onLog(`[WORKER] Background worker container ${containerId.slice(0, 12)} running with restart policy '${restartPolicy}'.`);
     } else {
-      onLog(`[HEALTH] Container ${containerId.slice(0, 12)} running on port ${hostPort}.`);
-    }
+      onLog(`[HEALTH] Probing http://localhost:${hostPort}${healthCheckPath}...`);
+      let healthy = false;
+      for (let i = 0; i < 20; i++) {
+        await new Promise((r) => setTimeout(r, 1000));
+        if (await this.checkPortHealthy(hostPort, healthCheckPath)) {
+          healthy = true;
+          break;
+        }
+      }
 
-    // Zero-downtime proxy swap: register subdomain in Caddy, then remove old container (if production)
-    const subdomainHost = isPreview
-      ? this.proxy.getPreviewSubdomainHost(project.name, previewTag)
-      : this.proxy.getSubdomainHost(project.name);
-    const routed = await this.proxy.registerRoute(subdomainHost, hostPort);
-    const publicUrl = routed
-      ? (isPreview
-          ? this.proxy.getPreviewPublicUrl(project.name, previewTag, hostPort)
-          : this.proxy.getPublicUrl(project.name, hostPort))
-      : `http://localhost:${hostPort}`;
+      if (healthy) {
+        onLog(`[HEALTH] Health check passed (HTTP 200 OK on port ${hostPort}${healthCheckPath}).`);
+      } else {
+        onLog(`[HEALTH] Container ${containerId.slice(0, 12)} running on port ${hostPort} (awaiting readiness on ${healthCheckPath}).`);
+      }
 
-    if (routed) {
-      onLog(`[PROXY] Live ${isPreview ? 'preview' : 'production'} subdomain routed: ${publicUrl} -> localhost:${hostPort}`);
+      // Zero-downtime proxy swap: register subdomain in Caddy, then remove old container (if production)
+      const subdomainHost = isPreview
+        ? this.proxy.getPreviewSubdomainHost(project.name, previewTag)
+        : this.proxy.getSubdomainHost(project.name);
+      const routed = await this.proxy.registerRoute(subdomainHost, hostPort);
+      publicUrl = routed
+        ? (isPreview
+            ? this.proxy.getPreviewPublicUrl(project.name, previewTag, hostPort)
+            : this.proxy.getPublicUrl(project.name, hostPort))
+        : `http://localhost:${hostPort}`;
+
+      if (routed) {
+        onLog(`[PROXY] Live ${isPreview ? 'preview' : 'production'} subdomain routed: ${publicUrl} -> localhost:${hostPort}`);
+      }
     }
 
     if (!isPreview && oldContainerId && oldContainerId !== containerId) {

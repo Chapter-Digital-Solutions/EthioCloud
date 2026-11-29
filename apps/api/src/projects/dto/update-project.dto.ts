@@ -11,7 +11,7 @@ export class UpdateProjectDto {
 
   @IsString()
   @IsOptional()
-  @IsIn(['BACKEND', 'FRONTEND_STATIC', 'FULLSTACK_SSR', 'DOCKER'])
+  @IsIn(['BACKEND', 'FRONTEND_STATIC', 'FULLSTACK_SSR', 'DOCKER', 'WORKER', 'CRON_JOB'])
   appType?: string;
 
   @IsString()
@@ -49,4 +49,16 @@ export class UpdateProjectDto {
   @IsNumber()
   @IsOptional()
   memoryLimitMb?: number;
+
+  @IsNumber()
+  @IsOptional()
+  port?: number;
+
+  @IsString()
+  @IsOptional()
+  healthCheckPath?: string;
+
+  @IsString()
+  @IsOptional()
+  restartPolicy?: string;
 }
