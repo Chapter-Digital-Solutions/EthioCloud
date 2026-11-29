@@ -11,6 +11,10 @@ import {
   Trash2,
   AlertCircle,
   Search,
+  Sparkles,
+  Cpu,
+  Server,
+  Layers,
 } from "lucide-react";
 import { api } from "../../lib/api";
 import { ConsoleShell } from "../../components/console/ConsoleShell";
@@ -34,10 +38,25 @@ interface EnvVar {
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001/api/v1";
 
 const APP_TYPES = [
-  { id: "BACKEND", label: "BACKEND", desc: "Node, NestJS, APIs" },
-  { id: "FRONTEND_STATIC", label: "FRONTEND_STATIC", desc: "Vite, React SPA" },
+  { id: "BACKEND", label: "BACKEND", desc: "Node, NestJS, APIs, Python" },
+  { id: "FRONTEND_STATIC", label: "FRONTEND_STATIC", desc: "Vite, React, Vue, Angular SPA" },
   { id: "FULLSTACK_SSR", label: "FULLSTACK_SSR", desc: "Next.js SSR" },
   { id: "DOCKER", label: "DOCKER", desc: "Custom Dockerfile" },
+] as const;
+
+const FRAMEWORKS = [
+  { id: "nextjs", label: "Next.js", defaultAppType: "FULLSTACK_SSR", install: "npm install", build: "npm run build", start: "npm start", out: ".next", runtime: "node:20" },
+  { id: "react", label: "React (Vite/CRA)", defaultAppType: "FRONTEND_STATIC", install: "npm install", build: "npm run build", start: "", out: "dist", runtime: "node:20" },
+  { id: "vue", label: "Vue.js", defaultAppType: "FRONTEND_STATIC", install: "npm install", build: "npm run build", start: "", out: "dist", runtime: "node:20" },
+  { id: "angular", label: "Angular", defaultAppType: "FRONTEND_STATIC", install: "npm install", build: "npm run build", start: "", out: "dist", runtime: "node:20" },
+  { id: "nodejs", label: "Node.js (Generic)", defaultAppType: "BACKEND", install: "npm install", build: "npm run build", start: "npm start", out: "dist", runtime: "node:20" },
+  { id: "express", label: "Express.js", defaultAppType: "BACKEND", install: "npm install", build: "", start: "node index.js", out: "", runtime: "node:20" },
+  { id: "nestjs", label: "NestJS", defaultAppType: "BACKEND", install: "npm install", build: "npm run build", start: "npm run start:prod", out: "dist", runtime: "node:20" },
+  { id: "fastapi", label: "FastAPI (Python)", defaultAppType: "BACKEND", install: "pip install -r requirements.txt", build: "", start: "uvicorn main:app --host 0.0.0.0 --port 3000", out: "", runtime: "python:3.11" },
+  { id: "django", label: "Django (Python)", defaultAppType: "BACKEND", install: "pip install -r requirements.txt", build: "", start: "python manage.py runserver 0.0.0.0:3000", out: "", runtime: "python:3.11" },
+  { id: "python", label: "Python (Script)", defaultAppType: "BACKEND", install: "pip install -r requirements.txt", build: "", start: "python main.py", out: "", runtime: "python:3.11" },
+  { id: "static", label: "Static Website (HTML/CSS)", defaultAppType: "FRONTEND_STATIC", install: "", build: "", start: "", out: ".", runtime: "node:20" },
+  { id: "docker", label: "Custom Dockerfile", defaultAppType: "DOCKER", install: "", build: "", start: "", out: "", runtime: "node:20" },
 ] as const;
 
 export default function NewProject() {
@@ -51,12 +70,23 @@ export default function NewProject() {
 
   const [projectName, setProjectName] = useState("");
   const [framework, setFramework] = useState("nextjs");
-  const [appType, setAppType] = useState("BACKEND");
+  const [appType, setAppType] = useState("FULLSTACK_SSR");
+  const [branch, setBranch] = useState("main");
+  const [branches, setBranches] = useState<string[]>([]);
+  const [loadingBranches, setLoadingBranches] = useState(false);
+  const [detecting, setDetecting] = useState(false);
+
   const [showBuildOverrides, setShowBuildOverrides] = useState(false);
-  const [buildCommand, setBuildCommand] = useState("");
-  const [installCommand, setInstallCommand] = useState("");
-  const [outputDir, setOutputDir] = useState("");
+  const [buildCommand, setBuildCommand] = useState("npm run build");
+  const [installCommand, setInstallCommand] = useState("npm install");
+  const [startCommand, setStartCommand] = useState("npm start");
+  const [outputDir, setOutputDir] = useState(".next");
   const [rootDir, setRootDir] = useState("");
+  const [runtimeVersion, setRuntimeVersion] = useState("node:20");
+
+  const [cpuLimit, setCpuLimit] = useState(0.5);
+  const [memoryLimitMb, setMemoryLimitMb] = useState(512);
+
   const [envVars, setEnvVars] = useState<EnvVar[]>([]);
   const [newKey, setNewKey] = useState("");
   const [newValue, setNewValue] = useState("");
@@ -97,29 +127,84 @@ export default function NewProject() {
     window.location.href = `${API_URL}/auth/github`;
   };
 
-  const handleSelectRepo = (repo: Repository) => {
+  const handleSelectRepo = async (repo: Repository) => {
     setUseManualUrl(false);
     setSelectedRepo(repo);
     setProjectName(repo.name);
-    setBuildCommand("npm run build");
-    setInstallCommand("npm install");
-    setOutputDir(".next");
+    setBranch(repo.defaultBranch || "main");
+
+    // Fetch branches
+    setLoadingBranches(true);
+    try {
+      const res = await api.get(`/github/branches?repo=${encodeURIComponent(repo.fullName)}`);
+      if (Array.isArray(res.data) && res.data.length > 0) {
+        setBranches(res.data);
+      } else {
+        setBranches([repo.defaultBranch || "main"]);
+      }
+    } catch {
+      setBranches([repo.defaultBranch || "main"]);
+    } finally {
+      setLoadingBranches(false);
+    }
+
+    // Auto-detect framework
+    setDetecting(true);
+    try {
+      const res = await api.get(`/github/detect-framework?repo=${encodeURIComponent(repo.fullName)}`);
+      if (res.data && res.data.framework) {
+        setFramework(res.data.framework);
+        if (res.data.appType) setAppType(res.data.appType);
+        if (res.data.buildCommand !== undefined) setBuildCommand(res.data.buildCommand);
+        if (res.data.installCommand !== undefined) setInstallCommand(res.data.installCommand);
+        if (res.data.startCommand !== undefined) setStartCommand(res.data.startCommand);
+        if (res.data.outputDirectory !== undefined) setOutputDir(res.data.outputDirectory);
+        if (res.data.runtimeVersion) setRuntimeVersion(res.data.runtimeVersion);
+      }
+    } catch {
+      // fallback to manual framework selector
+    } finally {
+      setDetecting(false);
+    }
+  };
+
+  const handleManualDetect = async () => {
+    if (!manualRepoUrl.trim()) return;
+    setDetecting(true);
+    try {
+      const clean = manualRepoUrl.trim().replace(/^https?:\/\/github\.com\//, "").replace(/\.git$/, "");
+      const branchRes = await api.get(`/github/branches?repo=${encodeURIComponent(clean)}`);
+      if (Array.isArray(branchRes.data) && branchRes.data.length > 0) {
+        setBranches(branchRes.data);
+      }
+
+      const res = await api.get(`/github/detect-framework?repo=${encodeURIComponent(clean)}`);
+      if (res.data && res.data.framework) {
+        setFramework(res.data.framework);
+        if (res.data.appType) setAppType(res.data.appType);
+        if (res.data.buildCommand !== undefined) setBuildCommand(res.data.buildCommand);
+        if (res.data.installCommand !== undefined) setInstallCommand(res.data.installCommand);
+        if (res.data.startCommand !== undefined) setStartCommand(res.data.startCommand);
+        if (res.data.outputDirectory !== undefined) setOutputDir(res.data.outputDirectory);
+        if (res.data.runtimeVersion) setRuntimeVersion(res.data.runtimeVersion);
+      }
+    } catch {
+      // ignore
+    } finally {
+      setDetecting(false);
+    }
   };
 
   const handleFrameworkChange = (val: string) => {
     setFramework(val);
-    if (val === "nextjs") {
-      setBuildCommand("npm run build");
-      setInstallCommand("npm install");
-      setOutputDir(".next");
-    } else if (val === "vite" || val === "react") {
-      setBuildCommand("npm run build");
-      setInstallCommand("npm install");
-      setOutputDir("dist");
-    } else {
-      setBuildCommand("");
-      setInstallCommand("");
-      setOutputDir("");
+    const preset = FRAMEWORKS.find((f) => f.id === val);
+    if (preset) {
+      setAppType(preset.defaultAppType);
+      setBuildCommand(preset.build);
+      setInstallCommand(preset.install);
+      setStartCommand(preset.start);
+      setOutputDir(preset.out);
+      setRuntimeVersion(preset.runtime);
     }
   };
 
@@ -152,12 +237,17 @@ export default function NewProject() {
         name: projectName.trim(),
         framework,
         appType,
+        branch: branch.trim() || "main",
         repositoryUrl,
         repositoryId: useManualUrl ? undefined : selectedRepo?.id,
         buildCommand,
         installCommand,
+        startCommand,
         outputDirectory: outputDir,
         rootDirectory: rootDir,
+        runtimeVersion,
+        cpuLimit: Number(cpuLimit),
+        memoryLimitMb: Number(memoryLimitMb),
         envVars,
       });
       const projectId = res.data?.id ?? res.data?.data?.id;
@@ -213,8 +303,13 @@ export default function NewProject() {
           {/* Left: GitHub Repository Picker / Manual Toggle */}
           <section className="lg:col-span-5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 space-y-4">
             <div className="flex items-center justify-between gap-2 pb-3 border-b border-[var(--border-hairline)]">
-              <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
-                Source Repository
+              <h2 className="font-display text-sm font-semibold text-[var(--text-primary)] inline-flex items-center gap-2">
+                <span>Source Repository</span>
+                {detecting && (
+                  <span className="inline-flex items-center gap-1 text-[10px] font-mono text-[#10B981] animate-pulse">
+                    <Sparkles className="w-3 h-3" /> Detecting...
+                  </span>
+                )}
               </h2>
               <button
                 type="button"
@@ -226,26 +321,31 @@ export default function NewProject() {
             </div>
 
             {useManualUrl ? (
-              <div className="space-y-2">
-                <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
-                  Git Repository URL
-                </label>
-                <input
-                  type="url"
-                  value={manualRepoUrl}
-                  onChange={(e) => setManualRepoUrl(e.target.value)}
-                  placeholder="https://github.com/shegerpay/api"
-                  className="w-full h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)]/60 focus:outline-none focus:border-[var(--border-strong)]"
-                />
-              </div>
-            ) : loadingRepos ? (
-              <div className="space-y-2 py-2">
-                {[0, 1, 2].map((i) => (
-                  <div
-                    key={i}
-                    className="h-12 rounded-md bg-[var(--bg-elevated)] animate-pulse"
-                  />
-                ))}
+              <div className="space-y-3">
+                <div className="space-y-1.5">
+                  <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                    Git Repository URL
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="url"
+                      value={manualRepoUrl}
+                      onChange={(e) => setManualRepoUrl(e.target.value)}
+                      placeholder="https://github.com/owner/repository"
+                      className="flex-1 h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)]/60 focus:outline-none focus:border-[var(--border-strong)]"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleManualDetect}
+                      disabled={detecting || !manualRepoUrl.trim()}
+                      className="px-3 h-10 rounded-md semay-btn-secondary text-xs font-mono inline-flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50"
+                      title="Inspect repo files & autodetect framework"
+                    >
+                      <Sparkles className="w-3.5 h-3.5 text-[#10B981]" />
+                      <span>Detect</span>
+                    </button>
+                  </div>
+                </div>
               </div>
             ) : !isConnected && repos.length === 0 ? (
               <div className="py-6 space-y-4">
@@ -337,12 +437,41 @@ export default function NewProject() {
                   type="text"
                   value={projectName}
                   onChange={(e) => setProjectName(e.target.value)}
-                  placeholder="shegerpay-api"
+                  placeholder="my-awesome-app"
                   required
                   className="w-full h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)]/60 focus:outline-none focus:border-[var(--border-strong)]"
                 />
               </div>
 
+              <div className="space-y-1.5">
+                <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                  Deployment Branch
+                </label>
+                {branches.length > 0 ? (
+                  <select
+                    value={branch}
+                    onChange={(e) => setBranch(e.target.value)}
+                    className="w-full h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+                  >
+                    {branches.map((b) => (
+                      <option key={b} value={b}>
+                        {b}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    type="text"
+                    value={branch}
+                    onChange={(e) => setBranch(e.target.value)}
+                    placeholder="main"
+                    className="w-full h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+                  />
+                )}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-1.5">
                 <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
                   Framework Preset
@@ -352,11 +481,29 @@ export default function NewProject() {
                   onChange={(e) => handleFrameworkChange(e.target.value)}
                   className="w-full h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
                 >
-                  <option value="nextjs">Next.js</option>
-                  <option value="nestjs">NestJS</option>
-                  <option value="vite">Vite / React</option>
-                  <option value="node">Node.js</option>
-                  <option value="docker">Dockerfile</option>
+                  {FRAMEWORKS.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                  Runtime Version
+                </label>
+                <select
+                  value={runtimeVersion}
+                  onChange={(e) => setRuntimeVersion(e.target.value)}
+                  className="w-full h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+                >
+                  <option value="node:20">Node.js 20 (LTS)</option>
+                  <option value="node:22">Node.js 22 (Current)</option>
+                  <option value="node:18">Node.js 18</option>
+                  <option value="python:3.11">Python 3.11</option>
+                  <option value="python:3.12">Python 3.12</option>
+                  <option value="python:3.10">Python 3.10</option>
                 </select>
               </div>
             </div>
@@ -392,14 +539,51 @@ export default function NewProject() {
               </div>
             </div>
 
-            {/* Collapsible Build Overrides */}
+            {/* Application Resources (CPU & RAM) */}
+            <div className="space-y-2 pt-2 border-t border-[var(--border-hairline)]">
+              <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)] inline-flex items-center gap-1.5">
+                <Cpu className="w-3.5 h-3.5 text-[#10B981]" />
+                <span>Compute &amp; Memory Allocation</span>
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-1">
+                  <span className="text-[11px] font-mono text-[var(--text-muted)]">vCPU Limit:</span>
+                  <select
+                    value={cpuLimit}
+                    onChange={(e) => setCpuLimit(parseFloat(e.target.value))}
+                    className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                  >
+                    <option value={0.25}>0.25 vCPU (Economy)</option>
+                    <option value={0.5}>0.5 vCPU (Standard)</option>
+                    <option value={1.0}>1.0 vCPU (Pro)</option>
+                    <option value={2.0}>2.0 vCPU (High Performance)</option>
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <span className="text-[11px] font-mono text-[var(--text-muted)]">RAM Limit:</span>
+                  <select
+                    value={memoryLimitMb}
+                    onChange={(e) => setMemoryLimitMb(parseInt(e.target.value, 10))}
+                    className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                  >
+                    <option value={256}>256 MB RAM</option>
+                    <option value={512}>512 MB RAM (Standard)</option>
+                    <option value={1024}>1024 MB (1 GB) RAM</option>
+                    <option value={2048}>2048 MB (2 GB) RAM</option>
+                    <option value={4096}>4096 MB (4 GB) RAM</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            {/* Collapsible Build & Start Overrides */}
             <div className="border-t border-[var(--border-hairline)] pt-4">
               <button
                 type="button"
                 onClick={() => setShowBuildOverrides(!showBuildOverrides)}
                 className="flex items-center justify-between w-full text-left font-mono text-xs text-[var(--text-primary)] cursor-pointer"
               >
-                <span>Build &amp; Output Overrides</span>
+                <span>Build, Start &amp; Output Overrides</span>
                 {showBuildOverrides ? (
                   <ChevronUp className="w-4 h-4 text-[var(--text-muted)]" />
                 ) : (
@@ -435,25 +619,37 @@ export default function NewProject() {
                   </div>
                   <div className="space-y-1">
                     <label className="block font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                      Start Command
+                    </label>
+                    <input
+                      type="text"
+                      value={startCommand}
+                      onChange={(e) => setStartCommand(e.target.value)}
+                      placeholder="npm start or uvicorn main:app"
+                      className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
                       Output Directory
                     </label>
                     <input
                       type="text"
                       value={outputDir}
                       onChange={(e) => setOutputDir(e.target.value)}
-                      placeholder=".next"
+                      placeholder="dist or .next"
                       className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
                     />
                   </div>
-                  <div className="space-y-1">
+                  <div className="space-y-1 sm:col-span-2">
                     <label className="block font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
-                      Root Directory
+                      Root Directory (Monorepo subfolder)
                     </label>
                     <input
                       type="text"
                       value={rootDir}
                       onChange={(e) => setRootDir(e.target.value)}
-                      placeholder="./"
+                      placeholder="./ or apps/web"
                       className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
                     />
                   </div>
