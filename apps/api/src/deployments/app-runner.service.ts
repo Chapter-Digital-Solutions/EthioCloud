@@ -190,31 +190,72 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
         return dir;
       }
     }
+
+    // Check subdirectories (e.g., Angular dist/<project-name>/browser or dist/<project-name>)
+    const distDir = path.resolve(projectDir, 'dist');
+    if (fs.existsSync(distDir)) {
+      try {
+        const subdirs = fs.readdirSync(distDir, { withFileTypes: true });
+        for (const sub of subdirs) {
+          if (sub.isDirectory()) {
+            const subPath = path.resolve(distDir, sub.name);
+            if (fs.existsSync(path.resolve(subPath, 'index.html'))) return subPath;
+            const browserPath = path.resolve(subPath, 'browser');
+            if (fs.existsSync(path.resolve(browserPath, 'index.html'))) return browserPath;
+          }
+        }
+      } catch {}
+    }
+
     return null;
   }
 
   private generateDockerfile(project: any, projectDir: string, containerPort: number): string {
     const pkgPath = path.resolve(projectDir, 'package.json');
     const isPython =
+      project.runtimeVersion?.includes('python') ||
+      ['python', 'django', 'fastapi'].includes((project.framework || '').toLowerCase()) ||
       fs.existsSync(path.resolve(projectDir, 'requirements.txt')) ||
       fs.existsSync(path.resolve(projectDir, 'main.py')) ||
-      fs.existsSync(path.resolve(projectDir, 'app.py'));
+      fs.existsSync(path.resolve(projectDir, 'app.py')) ||
+      fs.existsSync(path.resolve(projectDir, 'manage.py'));
 
     if (isPython) {
-      const entry = fs.existsSync(path.resolve(projectDir, 'main.py')) ? 'main.py' : 'app.py';
+      const entry = fs.existsSync(path.resolve(projectDir, 'main.py'))
+        ? 'main.py'
+        : fs.existsSync(path.resolve(projectDir, 'app.py'))
+        ? 'app.py'
+        : 'manage.py';
+
+      let pythonStartCmd = `python ${entry}`;
+      if (project.startCommand) {
+        pythonStartCmd = project.startCommand;
+      } else if (fs.existsSync(path.resolve(projectDir, 'manage.py'))) {
+        pythonStartCmd = `python manage.py runserver 0.0.0.0:${containerPort}`;
+      } else if (
+        fs.existsSync(path.resolve(projectDir, 'main.py')) &&
+        fs.readFileSync(path.resolve(projectDir, 'main.py'), 'utf8').includes('FastAPI')
+      ) {
+        pythonStartCmd = `uvicorn main:app --host 0.0.0.0 --port ${containerPort}`;
+      }
+
+      const pythonImage = project.runtimeVersion?.includes('python')
+        ? (project.runtimeVersion.includes('-slim') ? project.runtimeVersion : `${project.runtimeVersion}-slim`)
+        : 'python:3.11-slim';
+
       return [
-        'FROM python:3.11-slim',
+        `FROM ${pythonImage}`,
         'WORKDIR /app',
         'COPY . .',
         'RUN if [ -f requirements.txt ]; then pip install --no-cache-dir -r requirements.txt; fi',
         `ENV PORT=${containerPort}`,
         `EXPOSE ${containerPort}`,
-        `CMD ["python", "${entry}"]`,
+        `CMD ["sh", "-c", "${pythonStartCmd.replace(/"/g, '\\"')}"]`,
       ].join('\n');
     }
 
-    let startCmd = 'npm start';
-    if (fs.existsSync(pkgPath)) {
+    let startCmd = project.startCommand || 'npm start';
+    if (!project.startCommand && fs.existsSync(pkgPath)) {
       try {
         const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
         const scripts = pkg.scripts || {};
@@ -227,9 +268,12 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
 
     const installCmd = project.installCommand || 'npm install --production=false';
     const buildCmd = project.buildCommand || 'if grep -q \'"build"\' package.json; then npm run build; fi';
+    const nodeImage = project.runtimeVersion?.includes('node')
+      ? (project.runtimeVersion.includes('-alpine') ? project.runtimeVersion : `${project.runtimeVersion}-alpine`)
+      : 'node:20-alpine';
 
     return [
-      'FROM node:20-alpine',
+      `FROM ${nodeImage}`,
       'WORKDIR /app',
       'COPY package*.json ./',
       `RUN ${installCmd}`,
@@ -279,11 +323,17 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
       if (fs.existsSync(pkgPath)) {
         const installCmd = project.installCommand || 'npm install --production=false';
         const buildCmd = project.buildCommand || 'npm run build';
-        await this.execCommand(
-          `docker run --rm -v "${projectDir}:/app" -w /app node:20-alpine sh -c "${installCmd} && ${buildCmd}"`,
-          projectDir,
-          onLog,
-        );
+        try {
+          await this.execCommand(
+            `docker run --rm -v "${projectDir}:/app" -w /app node:20-alpine sh -c "${installCmd} && ${buildCmd}"`,
+            projectDir,
+            onLog,
+          );
+        } catch (dockerBuildErr: any) {
+          onLog(`[WARN] Docker isolated build failed (${dockerBuildErr.message}). Retrying build locally...`);
+          await this.execCommand(installCmd, projectDir, onLog);
+          await this.execCommand(buildCmd, projectDir, onLog);
+        }
       }
 
       const staticDir = this.detectStaticOutputDir(project, projectDir);
