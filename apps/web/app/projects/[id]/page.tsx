@@ -65,6 +65,9 @@ interface Project {
   runtimeVersion?: string | null;
   cpuLimit?: number;
   memoryLimitMb?: number;
+  port?: number | null;
+  healthCheckPath?: string | null;
+  restartPolicy?: string | null;
   webhookSecret?: string | null;
   containerId?: string | null;
   domains?: Array<{
@@ -177,6 +180,9 @@ export default function ProjectDashboard({
   const [settingRootDir, setSettingRootDir] = useState("");
   const [settingCpuLimit, setSettingCpuLimit] = useState(0.5);
   const [settingMemoryLimitMb, setSettingMemoryLimitMb] = useState(512);
+  const [settingPort, setSettingPort] = useState(3000);
+  const [settingHealthCheckPath, setSettingHealthCheckPath] = useState("/");
+  const [settingRestartPolicy, setSettingRestartPolicy] = useState("unless-stopped");
   const [savingSettings, setSavingSettings] = useState(false);
 
   const [liveLogs, setLiveLogs] = useState<string>("");
@@ -225,6 +231,9 @@ export default function ProjectDashboard({
       setSettingRootDir(proj.rootDirectory || "");
       setSettingCpuLimit(proj.cpuLimit || 0.5);
       setSettingMemoryLimitMb(proj.memoryLimitMb || 512);
+      setSettingPort(proj.port || 3000);
+      setSettingHealthCheckPath(proj.healthCheckPath || "/");
+      setSettingRestartPolicy(proj.restartPolicy || "unless-stopped");
       const latest = proj?.deployments?.[0];
       if (latest?.buildLogs) {
         setLiveLogs(latest.buildLogs);
@@ -484,6 +493,9 @@ export default function ProjectDashboard({
         rootDirectory: settingRootDir,
         cpuLimit: Number(settingCpuLimit),
         memoryLimitMb: Number(settingMemoryLimitMb),
+        port: Number(settingPort),
+        healthCheckPath: settingHealthCheckPath.trim() || "/",
+        restartPolicy: settingRestartPolicy,
       });
       setActionMsg("Application settings saved successfully.");
       await fetchProject();
@@ -640,6 +652,16 @@ export default function ProjectDashboard({
                 <span className="font-mono text-[11px] px-2 py-0.5 rounded-md border border-[var(--border-hairline)] text-[var(--text-muted)]">
                   {project.appType || "BACKEND"} · {project.framework}
                 </span>
+                {project.port && (
+                  <span className="font-mono text-[11px] px-2 py-0.5 rounded-md border border-[var(--border-hairline)] text-[var(--text-muted)]">
+                    Port: {project.port}
+                  </span>
+                )}
+                {project.healthCheckPath && project.healthCheckPath !== "/" && (
+                  <span className="font-mono text-[11px] px-2 py-0.5 rounded-md border border-[var(--border-hairline)] text-[var(--text-muted)]">
+                    Health: {project.healthCheckPath}
+                  </span>
+                )}
               </div>
 
               <h1
@@ -1373,7 +1395,62 @@ export default function ProjectDashboard({
                       <option value="FRONTEND_STATIC">FRONTEND_STATIC (Nginx SPA)</option>
                       <option value="FULLSTACK_SSR">FULLSTACK_SSR (Next.js SSR)</option>
                       <option value="DOCKER">DOCKER (Custom Dockerfile)</option>
+                      <option value="WORKER">WORKER (Background Worker Process)</option>
+                      <option value="CRON_JOB">CRON_JOB (Scheduled Job)</option>
                     </select>
+                  </div>
+                </div>
+
+                <div className="border-t border-[var(--border-hairline)] pt-4 space-y-4">
+                  <h3 className="font-mono text-xs uppercase tracking-wider text-[var(--text-primary)] inline-flex items-center gap-1.5">
+                    <Server className="w-3.5 h-3.5 text-[#10B981]" />
+                    <span>Networking, Health Checks &amp; Auto-Restart</span>
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div className="space-y-1">
+                      <label className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                        Container Port
+                      </label>
+                      <input
+                        type="number"
+                        value={settingPort}
+                        onChange={(e) => setSettingPort(parseInt(e.target.value, 10) || 3000)}
+                        placeholder="3000"
+                        className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                      />
+                      <span className="text-[10px] text-[var(--text-muted)]">App listening port (e.g. 3000, 8000)</span>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                        Health Check Path
+                      </label>
+                      <input
+                        type="text"
+                        value={settingHealthCheckPath}
+                        onChange={(e) => setSettingHealthCheckPath(e.target.value)}
+                        placeholder="/ or /health"
+                        className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                      />
+                      <span className="text-[10px] text-[var(--text-muted)]">HTTP readiness endpoint</span>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                        Restart Policy
+                      </label>
+                      <select
+                        value={settingRestartPolicy}
+                        onChange={(e) => setSettingRestartPolicy(e.target.value)}
+                        className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                      >
+                        <option value="unless-stopped">Unless Stopped (Always restart on failure)</option>
+                        <option value="on-failure">On Failure (Restart up to 5 times)</option>
+                        <option value="always">Always Restart</option>
+                        <option value="no">Never Restart Automatically</option>
+                      </select>
+                      <span className="text-[10px] text-[var(--text-muted)]">Failure recovery behavior</span>
+                    </div>
                   </div>
                 </div>
 
