@@ -14,11 +14,15 @@ export class EmailService {
     if (smtpUser && smtpPass) {
       const host = process.env.SMTP_HOST || 'smtp.gmail.com';
       const port = Number(process.env.SMTP_PORT || 465);
+      const secure = process.env.SMTP_SECURE === 'true' || port === 465;
       this.transporter = nodemailer.createTransport({
         host,
         port,
-        secure: port === 465,
+        secure,
         auth: { user: smtpUser, pass: smtpPass },
+        tls: {
+          rejectUnauthorized: process.env.NODE_ENV === 'production',
+        },
       });
       this.logger.log(`EmailService configured with SMTP (${host}:${port} as ${smtpUser})`);
     } else if (process.env.RESEND_API_KEY) {
@@ -56,7 +60,7 @@ export class EmailService {
   }
 
   async sendVerificationEmail(email: string, otp: string) {
-    const verificationUrl = `${process.env.FRONTEND_URL || 'http://localhost:3000'}/verify-email?email=${encodeURIComponent(email)}`;
+    const verificationUrl = `${process.env.FRONTEND_URL || 'http://localhost:3000'}/verify-email?token=${otp}&email=${encodeURIComponent(email)}`;
     const subject = 'Your Semay Verification Code';
     const html = `
       <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px;">
@@ -65,7 +69,7 @@ export class EmailService {
         <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 18px; text-align: center; margin: 20px 0;">
           <span style="font-size: 32px; font-weight: 800; letter-spacing: 8px; color: #0f172a; font-family: monospace;">${otp}</span>
         </div>
-        <p style="font-size: 14px; color: #475569;">This code expires in <strong>15 minutes</strong>. You can also verify at <a href="${verificationUrl}">${verificationUrl}</a>.</p>
+        <p style="font-size: 14px; color: #475569;">This code expires in <strong>15 minutes</strong>. You can also verify automatically by clicking <a href="${verificationUrl}">${verificationUrl}</a>.</p>
         <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 20px 0;" />
         <p style="font-size: 12px; color: #64748b;">If you did not request this email, you can safely ignore it.</p>
       </div>
@@ -74,7 +78,7 @@ export class EmailService {
   }
 
   async sendPasswordResetEmail(email: string, otp: string) {
-    const resetUrl = `${process.env.FRONTEND_URL || 'http://localhost:3000'}/reset-password?email=${encodeURIComponent(email)}`;
+    const resetUrl = `${process.env.FRONTEND_URL || 'http://localhost:3000'}/reset-password?token=${otp}&email=${encodeURIComponent(email)}`;
     const subject = 'Your Semay Password Reset Code';
     const html = `
       <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px;">
@@ -83,7 +87,7 @@ export class EmailService {
         <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 18px; text-align: center; margin: 20px 0;">
           <span style="font-size: 32px; font-weight: 800; letter-spacing: 8px; color: #0f172a; font-family: monospace;">${otp}</span>
         </div>
-        <p style="color: #64748b; font-size: 14px;">This code expires in <strong>15 minutes</strong>. Or open <a href="${resetUrl}">${resetUrl}</a>. If you did not request this, ignore this email.</p>
+        <p style="color: #64748b; font-size: 14px;">This code expires in <strong>15 minutes</strong>. You can also reset by opening <a href="${resetUrl}">${resetUrl}</a>. If you did not request this, ignore this email.</p>
       </div>
     `;
     await this.sendEmail(email, subject, html, `Password Reset OTP: ${otp}`);
