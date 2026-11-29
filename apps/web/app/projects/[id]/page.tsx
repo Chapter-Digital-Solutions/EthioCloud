@@ -23,6 +23,8 @@ import {
   Cpu,
   Server,
   Save,
+  XCircle,
+  Sparkles,
 } from "lucide-react";
 import { api } from "../../../lib/api";
 import { ConsoleShell } from "../../../components/console/ConsoleShell";
@@ -33,6 +35,8 @@ interface Deployment {
   commitHash: string | null;
   commitMessage: string | null;
   branch: string | null;
+  environment?: string | null;
+  prNumber?: number | null;
   url: string | null;
   buildLogs: string | null;
   duration: number | null;
@@ -43,6 +47,7 @@ interface EnvVar {
   id: string;
   key: string;
   value?: string;
+  environment?: string;
   isSecret?: boolean;
 }
 
@@ -96,11 +101,25 @@ function statusMeta(raw?: string) {
       badge: "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]",
     };
   }
-  if (s === "BUILDING" || s === "QUEUED" || s === "PROVISIONING" || s === "DEPLOYING") {
+  if (s === "BUILDING" || s === "PROVISIONING" || s === "DEPLOYING") {
     return {
       label: "BUILDING",
       dot: "bg-[#F59E0B] animate-pulse",
       badge: "border-[#F59E0B]/35 bg-[#F59E0B]/10 text-[#F59E0B]",
+    };
+  }
+  if (s === "QUEUED") {
+    return {
+      label: "QUEUED",
+      dot: "bg-[#F59E0B] animate-pulse",
+      badge: "border-[#F59E0B]/35 bg-[#F59E0B]/10 text-[#F59E0B]",
+    };
+  }
+  if (s === "CANCELLED") {
+    return {
+      label: "CANCELLED",
+      dot: "bg-zinc-400",
+      badge: "border-zinc-500/35 bg-zinc-500/10 text-zinc-400",
     };
   }
   if (s === "STOPPED") {
@@ -136,6 +155,9 @@ export default function ProjectDashboard({
   const [activeTab, setActiveTab] = useState<TabKey>("deployments");
 
   const [redeploying, setRedeploying] = useState(false);
+  const [redeployingVersionId, setRedeployingVersionId] = useState<string | null>(null);
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
+  const [selectedDeploymentId, setSelectedDeploymentId] = useState<string | null>(null);
   const [restarting, setRestarting] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [starting, setStarting] = useState(false);
@@ -162,6 +184,7 @@ export default function ProjectDashboard({
 
   const [newEnvKey, setNewEnvKey] = useState("");
   const [newEnvVal, setNewEnvVal] = useState("");
+  const [newEnvEnv, setNewEnvEnv] = useState<"ALL" | "PRODUCTION" | "PREVIEW">("ALL");
   const [savingEnv, setSavingEnv] = useState(false);
   const [showEnvValues, setShowEnvValues] = useState<Record<string, boolean>>({});
 
@@ -258,16 +281,20 @@ export default function ProjectDashboard({
   }, [resolvedParams.id, fetchProject]);
 
   const latestDeploymentId = project?.deployments?.[0]?.id;
+  const activeDeploymentId = selectedDeploymentId || latestDeploymentId;
+  const activeDeployment =
+    project?.deployments?.find((d) => d.id === activeDeploymentId) ||
+    project?.deployments?.[0];
 
   useEffect(() => {
-    if (!latestDeploymentId) return;
+    if (!activeDeploymentId) return;
     const socket = io(`${WS_URL}/deployments`, { withCredentials: true });
-    socket.emit("join", { deploymentId: latestDeploymentId });
+    socket.emit("join", { deploymentId: activeDeploymentId });
 
     socket.on(
       "deployment:log",
       (payload: { deploymentId: string; line: string }) => {
-        if (payload.deploymentId === latestDeploymentId) {
+        if (payload.deploymentId === activeDeploymentId) {
           setLiveLogs((prev) => (prev ? `${prev}\n${payload.line}` : payload.line));
         }
       },
@@ -280,12 +307,89 @@ export default function ProjectDashboard({
     return () => {
       socket.disconnect();
     };
-  }, [latestDeploymentId, fetchProject]);
+  }, [activeDeploymentId, fetchProject]);
 
   const copyValue = (text: string, id: string) => {
     navigator.clipboard.writeText(text);
     setCopiedKey(id);
     setTimeout(() => setCopiedKey(null), 2000);
+  };
+
+  const handleSelectDeploymentLogs = async (dep: Deployment) => {
+    setSelectedDeploymentId(dep.id);
+    if (dep.buildLogs) {
+      setLiveLogs(dep.buildLogs);
+    } else {
+      try {
+        const res = await api.get(`/deployments/${dep.id}/logs`);
+        if (typeof res.data?.logs === "string") {
+          setLiveLogs(res.data.logs);
+        }
+      } catch {}
+    }
+  };
+
+  const handleSwitchToLatest = () => {
+    setSelectedDeploymentId(null);
+    const latest = project?.deployments?.[0];
+    if (latest?.buildLogs) {
+      setLiveLogs(latest.buildLogs);
+    }
+  };
+
+  const handleCancelDeployment = async (depId: string) => {
+    if (cancellingId) return;
+    setCancellingId(depId);
+    setActionMsg("");
+    try {
+      await api.post(`/deployments/${depId}/cancel`);
+      setActionMsg("Deployment cancellation requested.");
+      await fetchProject();
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      setError(msg || "Failed to cancel deployment.");
+    } finally {
+      setCancellingId(null);
+    }
+  };
+
+  const handleRedeployVersion = async (depId: string) => {
+    if (redeployingVersionId) return;
+    setRedeployingVersionId(depId);
+    setActionMsg("");
+    try {
+      await api.post(`/deployments/${depId}/redeploy`);
+      setActionMsg("Redeployment queued.");
+      await fetchProject();
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      setError(msg || "Failed to redeploy version.");
+    } finally {
+      setRedeployingVersionId(null);
+    }
+  };
+
+  const handleDeployEnvironment = async (env: "PRODUCTION" | "PREVIEW") => {
+    if (!project || redeploying) return;
+    setRedeploying(true);
+    setActionMsg("");
+    try {
+      await api.post(`/deployments/project/${project.id}`, {
+        branch: project.branch || "main",
+        environment: env,
+        commitMessage: `Manual ${env} deployment from Console`,
+      });
+      setActionMsg(`${env} deployment queued.`);
+      await fetchProject();
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      setError(msg || "Failed to trigger deployment.");
+    } finally {
+      setRedeploying(false);
+    }
   };
 
   const handleRedeploy = async () => {
@@ -294,8 +398,9 @@ export default function ProjectDashboard({
     setActionMsg("");
     try {
       await api.post(`/deployments/project/${project.id}`, {
-        branch: project.deployments?.[0]?.branch || "main",
+        branch: project.deployments?.[0]?.branch || project.branch || "main",
         commitMessage: "Manual Redeploy from Console",
+        environment: "PRODUCTION",
       });
       setActionMsg("Redeployment triggered.");
       await fetchProject();
@@ -434,6 +539,7 @@ export default function ProjectDashboard({
         key: newEnvKey.trim(),
         value: newEnvVal.trim(),
         isSecret: true,
+        environment: newEnvEnv,
       });
       setNewEnvKey("");
       setNewEnvVal("");
@@ -582,6 +688,29 @@ export default function ProjectDashboard({
 
                   <button
                     type="button"
+                    onClick={() => handleDeployEnvironment("PREVIEW")}
+                    disabled={redeploying}
+                    className="h-9 px-3 rounded-md border border-purple-500/35 bg-purple-500/10 text-purple-400 hover:bg-purple-500/20 inline-flex items-center gap-1.5 text-xs font-mono cursor-pointer disabled:opacity-50"
+                    title="Deploy an isolated preview environment"
+                  >
+                    <GitBranch className="w-3.5 h-3.5" />
+                    <span>Deploy Preview</span>
+                  </button>
+
+                  {(latestDeploy?.status === "BUILDING" || latestDeploy?.status === "QUEUED") && (
+                    <button
+                      type="button"
+                      onClick={() => handleCancelDeployment(latestDeploy.id)}
+                      disabled={cancellingId === latestDeploy.id}
+                      className="h-9 px-3 rounded-md border border-rose-500/40 bg-rose-500/10 text-rose-400 hover:bg-rose-500/20 inline-flex items-center gap-1.5 text-xs font-mono cursor-pointer disabled:opacity-50"
+                    >
+                      <XCircle className="w-3.5 h-3.5" />
+                      <span>{cancellingId === latestDeploy.id ? "Cancelling..." : "Cancel Deploy"}</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
                     onClick={handleRestart}
                     disabled={restarting}
                     className="h-9 px-3.5 rounded-md semay-btn-secondary inline-flex items-center gap-2 text-xs font-mono cursor-pointer disabled:opacity-50"
@@ -660,12 +789,50 @@ export default function ProjectDashboard({
             <div className="space-y-8">
               {/* Live Build Console */}
               <div className="rounded-md border border-[var(--border-hairline)] bg-[#070709] text-[#FAFAF9] overflow-hidden">
-                <div className="px-4 py-2.5 border-b border-white/10 flex items-center justify-between font-mono text-[11px] text-[#94A3B8]">
-                  <span className="inline-flex items-center gap-2">
+                <div className="px-4 py-2.5 border-b border-white/10 flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-[#94A3B8]">
+                  <div className="flex items-center gap-2">
                     <Terminal className="w-3.5 h-3.5 text-[#10B981]" />
-                    <span>Live Build &amp; Runtime Stream</span>
-                  </span>
-                  <span>{latestDeploymentId ? `ID: ${latestDeploymentId.slice(0, 8)}` : "No deployments"}</span>
+                    <span className="text-[var(--text-primary)] font-medium">
+                      {selectedDeploymentId && selectedDeploymentId !== latestDeploymentId
+                        ? `Deployment ${selectedDeploymentId.slice(0, 8)} Logs`
+                        : "Live Build & Runtime Stream"}
+                    </span>
+                    {activeDeployment && (
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-mono border ${
+                          activeDeployment.environment === "PREVIEW"
+                            ? "border-purple-500/35 bg-purple-500/10 text-purple-400"
+                            : "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]"
+                        }`}
+                      >
+                        {activeDeployment.environment || "PRODUCTION"}
+                        {activeDeployment.prNumber ? ` #PR-${activeDeployment.prNumber}` : ""}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {selectedDeploymentId && selectedDeploymentId !== latestDeploymentId && (
+                      <button
+                        type="button"
+                        onClick={handleSwitchToLatest}
+                        className="px-2 py-1 rounded border border-white/20 text-[10px] text-zinc-300 hover:text-white hover:border-white/40 cursor-pointer"
+                      >
+                        Switch to Latest
+                      </button>
+                    )}
+                    {(activeDeployment?.status === "BUILDING" || activeDeployment?.status === "QUEUED") && (
+                      <button
+                        type="button"
+                        onClick={() => handleCancelDeployment(activeDeployment.id)}
+                        disabled={cancellingId === activeDeployment.id}
+                        className="px-2 py-1 rounded border border-rose-500/40 bg-rose-500/20 text-[10px] text-rose-300 hover:bg-rose-500/30 cursor-pointer inline-flex items-center gap-1"
+                      >
+                        <XCircle className="w-3 h-3" />
+                        <span>{cancellingId === activeDeployment.id ? "Cancelling..." : "Cancel"}</span>
+                      </button>
+                    )}
+                    <span>{activeDeployment ? `ID: ${activeDeployment.id.slice(0, 8)}` : "No deployments"}</span>
+                  </div>
                 </div>
                 <pre className="p-4 font-mono text-xs leading-relaxed max-h-80 overflow-y-auto whitespace-pre-wrap text-[#E2E8F0]">
                   {liveLogs || "> Waiting for deployment output..."}
@@ -674,10 +841,15 @@ export default function ProjectDashboard({
 
               {/* Deployment History */}
               <div className="space-y-3">
-                <h2 className="font-display text-sm font-semibold text-[var(--text-primary)] inline-flex items-center gap-2">
-                  <History className="w-4 h-4 text-[var(--text-muted)]" />
-                  <span>Deployment History</span>
-                </h2>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                  <h2 className="font-display text-sm font-semibold text-[var(--text-primary)] inline-flex items-center gap-2">
+                    <History className="w-4 h-4 text-[var(--text-muted)]" />
+                    <span>Deployment History ({project.deployments.length})</span>
+                  </h2>
+                  <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                    Each version retains its own commit, logs, duration, status, and URL
+                  </span>
+                </div>
 
                 {project.deployments.length === 0 ? (
                   <p className="font-mono text-xs text-[var(--text-muted)]">
@@ -687,49 +859,113 @@ export default function ProjectDashboard({
                   <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] divide-y divide-[var(--border-hairline)]">
                     {project.deployments.map((dep, idx) => {
                       const dst = statusMeta(dep.status);
+                      const isPreview = dep.environment === "PREVIEW";
+                      const isBuilding = dep.status === "BUILDING" || dep.status === "QUEUED";
                       return (
                         <div
                           key={dep.id}
-                          className="px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                          className="px-4 py-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3"
                         >
-                          <div className="space-y-1 min-w-0">
-                            <div className="flex items-center gap-2.5">
+                          <div className="space-y-1.5 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
                               <span
-                                className={`inline-flex items-center gap-1.5 font-mono text-[11px] ${
-                                  dst.label === "LIVE"
-                                    ? "text-[#10B981]"
-                                    : dst.label === "BUILDING"
-                                      ? "text-[#F59E0B]"
-                                      : "text-rose-400"
-                                }`}
+                                className={`inline-flex items-center gap-1.5 font-mono text-[11px] px-2 py-0.5 rounded border ${dst.badge}`}
                               >
                                 <span className={`w-1.5 h-1.5 rounded-full ${dst.dot}`} />
                                 <span>{dst.label}</span>
                               </span>
-                              <span className="text-xs text-[var(--text-primary)] truncate">
+
+                              <span
+                                className={`font-mono text-[10px] px-2 py-0.5 rounded border ${
+                                  isPreview
+                                    ? "border-purple-500/35 bg-purple-500/10 text-purple-400"
+                                    : "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]"
+                                }`}
+                              >
+                                {isPreview ? (dep.prNumber ? `PR #${dep.prNumber}` : "PREVIEW") : "PRODUCTION"}
+                              </span>
+
+                              <span className="text-xs text-[var(--text-primary)] font-medium truncate">
                                 {dep.commitMessage || "Deployment"}
                               </span>
                             </div>
-                            <div className="flex items-center gap-3 font-mono text-[11px] text-[var(--text-muted)]">
+
+                            <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-[var(--text-muted)]">
                               <span className="inline-flex items-center gap-1">
                                 <GitBranch className="w-3 h-3" />
                                 {dep.branch || "main"}
                               </span>
-                              {dep.commitHash && <span>{dep.commitHash.slice(0, 7)}</span>}
+                              {dep.commitHash && (
+                                <span className="bg-[var(--bg-elevated)] px-1.5 py-0.5 rounded text-[10px]">
+                                  {dep.commitHash.slice(0, 7)}
+                                </span>
+                              )}
+                              {dep.duration && <span>{dep.duration}s</span>}
                               <span>{new Date(dep.createdAt).toLocaleString()}</span>
+                              {dep.url && (
+                                <a
+                                  href={dep.url.startsWith("http") ? dep.url : `http://${dep.url}`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 text-[#10B981] hover:underline"
+                                >
+                                  <span>{isPreview ? "Preview link" : "Visit"}</span>
+                                  <ExternalLink className="w-2.5 h-2.5" />
+                                </a>
+                              )}
                             </div>
                           </div>
 
-                          {idx > 0 && (
+                          <div className="flex items-center gap-2 shrink-0">
                             <button
                               type="button"
-                              onClick={() => handleRollback(dep.id)}
-                              disabled={rollingBackId === dep.id}
-                              className="h-8 px-3 rounded-md semay-btn-secondary font-mono text-[11px] cursor-pointer disabled:opacity-50 shrink-0"
+                              onClick={() => handleSelectDeploymentLogs(dep)}
+                              className={`h-8 px-2.5 rounded-md border font-mono text-[11px] cursor-pointer transition-colors ${
+                                selectedDeploymentId === dep.id
+                                  ? "border-[#10B981] text-[#10B981] bg-[#10B981]/10"
+                                  : "border-[var(--border-hairline)] semay-btn-secondary"
+                              }`}
                             >
-                              {rollingBackId === dep.id ? "Rolling back..." : "Rollback"}
+                              Logs
                             </button>
-                          )}
+
+                            {isBuilding ? (
+                              <button
+                                type="button"
+                                onClick={() => handleCancelDeployment(dep.id)}
+                                disabled={cancellingId === dep.id}
+                                className="h-8 px-2.5 rounded-md border border-rose-500/35 bg-rose-500/10 text-rose-400 hover:bg-rose-500/20 font-mono text-[11px] cursor-pointer disabled:opacity-50 inline-flex items-center gap-1"
+                              >
+                                <XCircle className="w-3 h-3" />
+                                <span>{cancellingId === dep.id ? "..." : "Cancel"}</span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => handleRedeployVersion(dep.id)}
+                                disabled={redeployingVersionId === dep.id}
+                                className="h-8 px-2.5 rounded-md semay-btn-secondary font-mono text-[11px] cursor-pointer disabled:opacity-50 inline-flex items-center gap-1"
+                                title="Redeploy this exact version"
+                              >
+                                <RotateCw
+                                  className={`w-3 h-3 ${redeployingVersionId === dep.id ? "animate-spin" : ""}`}
+                                />
+                                <span>{redeployingVersionId === dep.id ? "..." : "Redeploy"}</span>
+                              </button>
+                            )}
+
+                            {idx > 0 && !isPreview && (
+                              <button
+                                type="button"
+                                onClick={() => handleRollback(dep.id)}
+                                disabled={rollingBackId === dep.id}
+                                className="h-8 px-2.5 rounded-md semay-btn-secondary font-mono text-[11px] cursor-pointer disabled:opacity-50"
+                                title="Roll back production to this deployment"
+                              >
+                                {rollingBackId === dep.id ? "..." : "Rollback"}
+                              </button>
+                            )}
+                          </div>
                         </div>
                       );
                     })}
@@ -778,7 +1014,7 @@ export default function ProjectDashboard({
                     value={newEnvKey}
                     onChange={(e) => setNewEnvKey(e.target.value)}
                     placeholder="KEY"
-                    className="sm:w-1/3 h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono text-xs text-[var(--text-primary)]"
+                    className="sm:w-1/4 h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono text-xs text-[var(--text-primary)]"
                   />
                   <input
                     type="text"
@@ -787,10 +1023,19 @@ export default function ProjectDashboard({
                     placeholder="VALUE"
                     className="flex-1 h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono text-xs text-[var(--text-primary)]"
                   />
+                  <select
+                    value={newEnvEnv}
+                    onChange={(e) => setNewEnvEnv(e.target.value as any)}
+                    className="h-9 px-2.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono text-xs text-[var(--text-primary)] cursor-pointer"
+                  >
+                    <option value="ALL">All Environments</option>
+                    <option value="PRODUCTION">Production Only</option>
+                    <option value="PREVIEW">Preview Only</option>
+                  </select>
                   <button
                     type="submit"
                     disabled={savingEnv}
-                    className="h-9 px-3.5 rounded-md semay-btn-primary inline-flex items-center justify-center gap-1.5 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                    className="h-9 px-3.5 rounded-md semay-btn-primary inline-flex items-center justify-center gap-1.5 text-xs font-semibold cursor-pointer disabled:opacity-50 shrink-0"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>{savingEnv ? "Saving..." : "Add"}</span>
@@ -810,8 +1055,19 @@ export default function ProjectDashboard({
                           key={ev.id}
                           className="px-4 py-3 flex items-center justify-between gap-3 font-mono text-xs"
                         >
-                          <div className="min-w-0 truncate">
+                          <div className="flex items-center gap-2.5 min-w-0 truncate">
                             <span className="text-[#10B981] font-medium">{ev.key}</span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-mono border ${
+                                ev.environment === "PRODUCTION"
+                                  ? "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]"
+                                  : ev.environment === "PREVIEW"
+                                    ? "border-purple-500/35 bg-purple-500/10 text-purple-400"
+                                    : "border-zinc-500/35 bg-zinc-500/10 text-zinc-400"
+                              }`}
+                            >
+                              {ev.environment || "ALL"}
+                            </span>
                             <span className="text-[var(--text-muted)]"> = </span>
                             <span className="text-[var(--text-primary)]">
                               {visible ? ev.value || "••••••" : "••••••••••••"}
