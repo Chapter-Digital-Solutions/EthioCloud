@@ -19,6 +19,10 @@ import {
   Database,
   AlertCircle,
   Power,
+  Settings,
+  Cpu,
+  Server,
+  Save,
 } from "lucide-react";
 import { api } from "../../../lib/api";
 import { ConsoleShell } from "../../../components/console/ConsoleShell";
@@ -47,6 +51,13 @@ interface Project {
   name: string;
   framework: string;
   appType?: string;
+  branch?: string | null;
+  buildCommand?: string | null;
+  installCommand?: string | null;
+  startCommand?: string | null;
+  outputDirectory?: string | null;
+  rootDirectory?: string | null;
+  runtimeVersion?: string | null;
   cpuLimit?: number;
   memoryLimitMb?: number;
   webhookSecret?: string | null;
@@ -74,7 +85,7 @@ interface DatabaseOption {
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001/api/v1";
 const WS_URL = API_URL.replace(/\/api\/v1\/?$/, "");
 
-type TabKey = "deployments" | "env" | "domains";
+type TabKey = "deployments" | "env" | "domains" | "settings";
 
 function statusMeta(raw?: string) {
   const s = (raw ?? "").toUpperCase();
@@ -90,6 +101,13 @@ function statusMeta(raw?: string) {
       label: "BUILDING",
       dot: "bg-[#F59E0B] animate-pulse",
       badge: "border-[#F59E0B]/35 bg-[#F59E0B]/10 text-[#F59E0B]",
+    };
+  }
+  if (s === "STOPPED") {
+    return {
+      label: "STOPPED",
+      dot: "bg-zinc-500",
+      badge: "border-zinc-500/35 bg-zinc-500/10 text-zinc-400",
     };
   }
   if (s === "ERROR" || s === "FAILED") {
@@ -119,8 +137,25 @@ export default function ProjectDashboard({
 
   const [redeploying, setRedeploying] = useState(false);
   const [restarting, setRestarting] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [starting, setStarting] = useState(false);
   const [rollingBackId, setRollingBackId] = useState<string | null>(null);
   const [deletingProject, setDeletingProject] = useState(false);
+
+  // Settings states
+  const [settingName, setSettingName] = useState("");
+  const [settingFramework, setSettingFramework] = useState("nextjs");
+  const [settingAppType, setSettingAppType] = useState("BACKEND");
+  const [settingBranch, setSettingBranch] = useState("main");
+  const [settingRuntimeVersion, setSettingRuntimeVersion] = useState("node:20");
+  const [settingBuildCmd, setSettingBuildCmd] = useState("");
+  const [settingInstallCmd, setSettingInstallCmd] = useState("");
+  const [settingStartCmd, setSettingStartCmd] = useState("");
+  const [settingOutputDir, setSettingOutputDir] = useState("");
+  const [settingRootDir, setSettingRootDir] = useState("");
+  const [settingCpuLimit, setSettingCpuLimit] = useState(0.5);
+  const [settingMemoryLimitMb, setSettingMemoryLimitMb] = useState(512);
+  const [savingSettings, setSavingSettings] = useState(false);
 
   const [liveLogs, setLiveLogs] = useState<string>("");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -155,6 +190,18 @@ export default function ProjectDashboard({
       const res = await api.get(`/projects/${resolvedParams.id}`);
       const proj: Project = res.data;
       setProject(proj);
+      setSettingName(proj.name || "");
+      setSettingFramework(proj.framework || "nextjs");
+      setSettingAppType(proj.appType || "BACKEND");
+      setSettingBranch(proj.branch || "main");
+      setSettingRuntimeVersion(proj.runtimeVersion || "node:20");
+      setSettingBuildCmd(proj.buildCommand || "");
+      setSettingInstallCmd(proj.installCommand || "");
+      setSettingStartCmd(proj.startCommand || "");
+      setSettingOutputDir(proj.outputDirectory || "");
+      setSettingRootDir(proj.rootDirectory || "");
+      setSettingCpuLimit(proj.cpuLimit || 0.5);
+      setSettingMemoryLimitMb(proj.memoryLimitMb || 512);
       const latest = proj?.deployments?.[0];
       if (latest?.buildLogs) {
         setLiveLogs(latest.buildLogs);
@@ -262,12 +309,12 @@ export default function ProjectDashboard({
   };
 
   const handleRestart = async () => {
-    if (!latestDeploymentId || restarting) return;
+    if (!project || restarting) return;
     setRestarting(true);
     setActionMsg("");
     try {
-      await api.post(`/deployments/${latestDeploymentId}/restart`);
-      setActionMsg("Container restarted.");
+      await api.post(`/projects/${project.id}/restart`);
+      setActionMsg("Container restart initiated.");
       await fetchProject();
     } catch (err: unknown) {
       const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
@@ -275,6 +322,72 @@ export default function ProjectDashboard({
       setError(msg || "Failed to restart container.");
     } finally {
       setRestarting(false);
+    }
+  };
+
+  const handleStop = async () => {
+    if (!project || stopping) return;
+    setStopping(true);
+    setActionMsg("");
+    try {
+      await api.post(`/projects/${project.id}/stop`);
+      setActionMsg("Application stopped.");
+      await fetchProject();
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      setError(msg || "Failed to stop application.");
+    } finally {
+      setStopping(false);
+    }
+  };
+
+  const handleStart = async () => {
+    if (!project || starting) return;
+    setStarting(true);
+    setActionMsg("");
+    try {
+      await api.post(`/projects/${project.id}/start`);
+      setActionMsg("Application starting...");
+      await fetchProject();
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      setError(msg || "Failed to start application.");
+    } finally {
+      setStarting(false);
+    }
+  };
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!project || savingSettings) return;
+    setSavingSettings(true);
+    setError("");
+    setActionMsg("");
+    try {
+      await api.patch(`/projects/${project.id}`, {
+        name: settingName.trim(),
+        framework: settingFramework,
+        appType: settingAppType,
+        branch: settingBranch.trim() || "main",
+        runtimeVersion: settingRuntimeVersion,
+        buildCommand: settingBuildCmd,
+        installCommand: settingInstallCmd,
+        startCommand: settingStartCmd,
+        outputDirectory: settingOutputDir,
+        rootDirectory: settingRootDir,
+        cpuLimit: Number(settingCpuLimit),
+        memoryLimitMb: Number(settingMemoryLimitMb),
+      });
+      setActionMsg("Application settings saved successfully.");
+      await fetchProject();
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      setError(msg || "Failed to save application settings.");
+    } finally {
+      setSavingSettings(false);
     }
   };
 
@@ -445,26 +558,48 @@ export default function ProjectDashboard({
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-              <button
-                type="button"
-                onClick={handleRedeploy}
-                disabled={redeploying}
-                className="h-9 px-3.5 rounded-md semay-btn-primary inline-flex items-center gap-2 text-xs font-semibold cursor-pointer disabled:opacity-50"
-              >
-                <RotateCw className={`w-3.5 h-3.5 ${redeploying ? "animate-spin" : ""}`} />
-                <span>{redeploying ? "Deploying..." : "Redeploy"}</span>
-              </button>
-
-              {latestDeploymentId && (
+              {project.status === "STOPPED" ? (
                 <button
                   type="button"
-                  onClick={handleRestart}
-                  disabled={restarting}
-                  className="h-9 px-3.5 rounded-md semay-btn-secondary inline-flex items-center gap-2 text-xs font-mono cursor-pointer disabled:opacity-50"
+                  onClick={handleStart}
+                  disabled={starting}
+                  className="h-9 px-3.5 rounded-md semay-btn-primary inline-flex items-center gap-2 text-xs font-semibold cursor-pointer disabled:opacity-50"
                 >
                   <Power className="w-3.5 h-3.5" />
-                  <span>{restarting ? "Restarting..." : "Restart"}</span>
+                  <span>{starting ? "Starting..." : "Start Application"}</span>
                 </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleRedeploy}
+                    disabled={redeploying}
+                    className="h-9 px-3.5 rounded-md semay-btn-primary inline-flex items-center gap-2 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    <RotateCw className={`w-3.5 h-3.5 ${redeploying ? "animate-spin" : ""}`} />
+                    <span>{redeploying ? "Deploying..." : "Redeploy"}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleRestart}
+                    disabled={restarting}
+                    className="h-9 px-3.5 rounded-md semay-btn-secondary inline-flex items-center gap-2 text-xs font-mono cursor-pointer disabled:opacity-50"
+                  >
+                    <RotateCw className={`w-3.5 h-3.5 ${restarting ? "animate-spin" : ""}`} />
+                    <span>{restarting ? "Restarting..." : "Restart"}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleStop}
+                    disabled={stopping}
+                    className="h-9 px-3.5 rounded-md border border-amber-500/30 bg-amber-500/10 text-amber-400 hover:bg-amber-500/20 inline-flex items-center gap-1.5 text-xs font-mono cursor-pointer disabled:opacity-50"
+                  >
+                    <Power className="w-3.5 h-3.5" />
+                    <span>{stopping ? "Stopping..." : "Stop"}</span>
+                  </button>
+                </>
               )}
 
               <button
@@ -499,6 +634,7 @@ export default function ProjectDashboard({
                 { id: "deployments", label: "Deployments & Live Logs" },
                 { id: "env", label: "Environment & Service Linking" },
                 { id: "domains", label: "Custom Domains & SSL" },
+                { id: "settings", label: "Application Settings" },
               ] as const
             ).map((tab) => {
               const active = activeTab === tab.id;
@@ -899,6 +1035,226 @@ export default function ProjectDashboard({
                 )}
               </div>
             </div>
+          )}
+
+          {/* Tab 4: Application Settings */}
+          {activeTab === "settings" && (
+            <form onSubmit={handleSaveSettings} className="space-y-6 max-w-3xl">
+              <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-6">
+                <div>
+                  <h2 className="font-display text-sm font-semibold text-[var(--text-primary)] inline-flex items-center gap-2">
+                    <Settings className="w-4 h-4 text-[#10B981]" />
+                    <span>Application Configuration</span>
+                  </h2>
+                  <p className="text-xs text-[var(--text-muted)] mt-1">
+                    Manage service parameters, build commands, execution runtime, and compute resources.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="space-y-1.5">
+                    <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                      Service Name
+                    </label>
+                    <input
+                      type="text"
+                      value={settingName}
+                      onChange={(e) => setSettingName(e.target.value)}
+                      required
+                      className="w-full h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                      Deployment Branch
+                    </label>
+                    <input
+                      type="text"
+                      value={settingBranch}
+                      onChange={(e) => setSettingBranch(e.target.value)}
+                      placeholder="main"
+                      className="w-full h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="space-y-1.5">
+                    <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                      Framework Preset
+                    </label>
+                    <select
+                      value={settingFramework}
+                      onChange={(e) => setSettingFramework(e.target.value)}
+                      className="w-full h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+                    >
+                      <option value="nextjs">Next.js</option>
+                      <option value="react">React (Vite/CRA)</option>
+                      <option value="vue">Vue.js</option>
+                      <option value="angular">Angular</option>
+                      <option value="nodejs">Node.js (Generic)</option>
+                      <option value="express">Express.js</option>
+                      <option value="nestjs">NestJS</option>
+                      <option value="fastapi">FastAPI (Python)</option>
+                      <option value="django">Django (Python)</option>
+                      <option value="python">Python (Script)</option>
+                      <option value="static">Static Website (HTML/CSS)</option>
+                      <option value="docker">Custom Dockerfile</option>
+                    </select>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                      Runtime Architecture
+                    </label>
+                    <select
+                      value={settingAppType}
+                      onChange={(e) => setSettingAppType(e.target.value)}
+                      className="w-full h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+                    >
+                      <option value="BACKEND">BACKEND (Node, APIs, Python)</option>
+                      <option value="FRONTEND_STATIC">FRONTEND_STATIC (Nginx SPA)</option>
+                      <option value="FULLSTACK_SSR">FULLSTACK_SSR (Next.js SSR)</option>
+                      <option value="DOCKER">DOCKER (Custom Dockerfile)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                    Runtime Version
+                  </label>
+                  <select
+                    value={settingRuntimeVersion}
+                    onChange={(e) => setSettingRuntimeVersion(e.target.value)}
+                    className="w-full h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+                  >
+                    <option value="node:20">Node.js 20 (LTS)</option>
+                    <option value="node:22">Node.js 22 (Current)</option>
+                    <option value="node:18">Node.js 18</option>
+                    <option value="python:3.11">Python 3.11</option>
+                    <option value="python:3.12">Python 3.12</option>
+                    <option value="python:3.10">Python 3.10</option>
+                  </select>
+                </div>
+
+                <div className="border-t border-[var(--border-hairline)] pt-4 space-y-4">
+                  <h3 className="font-mono text-xs uppercase tracking-wider text-[var(--text-primary)]">
+                    Build &amp; Execution Commands
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div className="space-y-1">
+                      <label className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                        Install Command
+                      </label>
+                      <input
+                        type="text"
+                        value={settingInstallCmd}
+                        onChange={(e) => setSettingInstallCmd(e.target.value)}
+                        placeholder="npm install"
+                        className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                        Build Command
+                      </label>
+                      <input
+                        type="text"
+                        value={settingBuildCmd}
+                        onChange={(e) => setSettingBuildCmd(e.target.value)}
+                        placeholder="npm run build"
+                        className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                        Start Command
+                      </label>
+                      <input
+                        type="text"
+                        value={settingStartCmd}
+                        onChange={(e) => setSettingStartCmd(e.target.value)}
+                        placeholder="npm start or uvicorn main:app"
+                        className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                        Output Directory
+                      </label>
+                      <input
+                        type="text"
+                        value={settingOutputDir}
+                        onChange={(e) => setSettingOutputDir(e.target.value)}
+                        placeholder="dist or .next"
+                        className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                      />
+                    </div>
+                    <div className="space-y-1 sm:col-span-2">
+                      <label className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                        Root Directory
+                      </label>
+                      <input
+                        type="text"
+                        value={settingRootDir}
+                        onChange={(e) => setSettingRootDir(e.target.value)}
+                        placeholder="./"
+                        className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="border-t border-[var(--border-hairline)] pt-4 space-y-4">
+                  <h3 className="font-mono text-xs uppercase tracking-wider text-[var(--text-primary)] inline-flex items-center gap-1.5">
+                    <Cpu className="w-3.5 h-3.5 text-[#10B981]" />
+                    <span>Compute Resource Allocation</span>
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div className="space-y-1">
+                      <span className="text-[11px] font-mono text-[var(--text-muted)]">vCPU Limit:</span>
+                      <select
+                        value={settingCpuLimit}
+                        onChange={(e) => setSettingCpuLimit(parseFloat(e.target.value))}
+                        className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                      >
+                        <option value={0.25}>0.25 vCPU (Economy)</option>
+                        <option value={0.5}>0.5 vCPU (Standard)</option>
+                        <option value={1.0}>1.0 vCPU (Pro)</option>
+                        <option value={2.0}>2.0 vCPU (High Performance)</option>
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <span className="text-[11px] font-mono text-[var(--text-muted)]">Memory (RAM) Limit:</span>
+                      <select
+                        value={settingMemoryLimitMb}
+                        onChange={(e) => setSettingMemoryLimitMb(parseInt(e.target.value, 10))}
+                        className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                      >
+                        <option value={256}>256 MB RAM</option>
+                        <option value={512}>512 MB RAM (Standard)</option>
+                        <option value={1024}>1024 MB (1 GB) RAM</option>
+                        <option value={2048}>2048 MB (2 GB) RAM</option>
+                        <option value={4096}>4096 MB (4 GB) RAM</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="pt-2 border-t border-[var(--border-hairline)] flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={savingSettings}
+                    className="h-10 px-5 rounded-md semay-btn-primary inline-flex items-center gap-2 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>{savingSettings ? "Saving Settings..." : "Save Settings"}</span>
+                  </button>
+                </div>
+              </div>
+            </form>
           )}
         </div>
       )}
