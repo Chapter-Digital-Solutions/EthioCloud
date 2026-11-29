@@ -291,7 +291,7 @@ export class GithubService {
       return { success: true, message: 'Pong! Webhook configured successfully.' };
     }
 
-    if (event !== 'push') {
+    if (event !== 'push' && event !== 'pull_request') {
       this.logger.log(`Ignoring unsupported GitHub event: ${event}`);
       return { success: true, message: `Event ${event} ignored` };
     }
@@ -299,15 +299,6 @@ export class GithubService {
     const repoUrl = payload?.repository?.html_url || payload?.repository?.url;
     const repoFullName = payload?.repository?.full_name;
     const repoName = payload?.repository?.name;
-    const ref = payload?.ref || ''; // e.g., 'refs/heads/main'
-    const branch = ref.replace('refs/heads/', '');
-    const headCommit = payload?.head_commit || payload?.commits?.[0];
-
-    const commitHash = headCommit?.id?.substring(0, 8) || Math.random().toString(16).substring(2, 10);
-    const commitMessage = headCommit?.message || `GitHub push to ${branch}`;
-    const author = headCommit?.author?.name || payload?.pusher?.name || 'GitHub';
-
-    this.logger.log(`Received GitHub push event for repo ${repoFullName} on branch ${branch} (${commitHash})`);
 
     // Match project by repository URL, repository name, or project name
     const project = await this.prisma.project.findFirst({
@@ -344,17 +335,78 @@ export class GithubService {
       }
     }
 
-    // Trigger real automated deployment via pipeline
-    const deployment = await this.deploymentsService.triggerDeployment(project.id, {
-      branch,
-      commitHash,
-      commitMessage: `${commitMessage} (by ${author})`,
-    });
+    if (event === 'push') {
+      const ref = payload?.ref || ''; // e.g., 'refs/heads/main'
+      const branch = ref.replace('refs/heads/', '');
+      const headCommit = payload?.head_commit || payload?.commits?.[0];
 
-    return {
-      success: true,
-      message: `Automatic deployment queued for project '${project.name}' on branch '${branch}'`,
-      deploymentId: deployment.id,
-    };
+      const commitHash = headCommit?.id?.substring(0, 8) || Math.random().toString(16).substring(2, 10);
+      const commitMessage = headCommit?.message || `GitHub push to ${branch}`;
+      const author = headCommit?.author?.name || payload?.pusher?.name || 'GitHub';
+      const isProduction = branch === (project.branch || 'main');
+      const environment = isProduction ? 'PRODUCTION' : 'PREVIEW';
+
+      this.logger.log(
+        `Received GitHub push event for repo ${repoFullName} on branch ${branch} (${commitHash}) [${environment}]`,
+      );
+
+      const deployment = await this.deploymentsService.triggerDeployment(project.id, {
+        branch,
+        commitHash,
+        commitMessage: `${commitMessage} (by ${author})`,
+        environment,
+      });
+
+      return {
+        success: true,
+        message: `Automatic ${environment} deployment queued for project '${project.name}' on branch '${branch}'`,
+        deploymentId: deployment.id,
+      };
+    }
+
+    if (event === 'pull_request') {
+      const action = payload?.action;
+      const prNumber = payload?.pull_request?.number;
+      const prTitle = payload?.pull_request?.title || 'Pull Request Preview';
+      const branch = payload?.pull_request?.head?.ref || 'preview';
+      const headSha =
+        payload?.pull_request?.head?.sha?.substring(0, 8) || Math.random().toString(16).substring(2, 10);
+      const author = payload?.pull_request?.user?.login || 'GitHub PR';
+
+      if (action === 'closed') {
+        this.logger.log(`GitHub PR #${prNumber} closed for repo ${repoFullName}.`);
+        return {
+          success: true,
+          message: `PR #${prNumber} closed.`,
+        };
+      }
+
+      if (!['opened', 'synchronize', 'reopened'].includes(action)) {
+        return {
+          success: true,
+          message: `PR action '${action}' ignored.`,
+        };
+      }
+
+      this.logger.log(
+        `Received GitHub PR #${prNumber} (${action}) for repo ${repoFullName} branch ${branch} (${headSha})`,
+      );
+
+      const deployment = await this.deploymentsService.triggerDeployment(project.id, {
+        branch,
+        commitHash: headSha,
+        commitMessage: `PR #${prNumber}: ${prTitle} (by @${author})`,
+        environment: 'PREVIEW',
+        prNumber,
+      });
+
+      return {
+        success: true,
+        message: `Automatic PREVIEW deployment queued for PR #${prNumber} on project '${project.name}'`,
+        deploymentId: deployment.id,
+      };
+    }
+
+    return { success: true };
   }
 }
