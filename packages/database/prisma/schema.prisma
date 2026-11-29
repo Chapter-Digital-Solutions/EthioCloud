@@ -206,7 +206,10 @@ model DatabaseInstance {
   connectionString String    @map("connection_string") @db.Text
   containerId      String?   @map("container_id") @db.VarChar(128)
   volumeName       String?   @map("volume_name") @db.VarChar(150)
+  cpuLimit         Float     @default(0.5) @map("cpu_limit")
+  memoryLimitMb    Int       @default(512) @map("memory_limit_mb")
   storageUsedMb    Float     @default(0.0) @map("storage_used_mb")
+  ipWhitelist      String?   @default("0.0.0.0/0") @map("ip_whitelist") @db.Text
   lastBackupAt     DateTime? @map("last_backup_at")
 
   createdAt        DateTime  @default(now()) @map("created_at")
@@ -221,6 +224,8 @@ model DatabaseInstance {
 model DatabaseBackup {
   id         String           @id @default(uuid())
   databaseId String           @map("database_id")
+  name       String?          @db.VarChar(150)
+  status     String           @default("COMPLETED") @db.VarChar(50) // 'PENDING', 'COMPLETED', 'FAILED'
   storageKey String           @map("storage_key") @db.VarChar(255)
   sizeMb     Float            @default(0.0) @map("size_mb")
   createdAt  DateTime         @default(now()) @map("created_at")
