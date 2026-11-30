@@ -24,18 +24,29 @@ export class EmailService {
           rejectUnauthorized: process.env.NODE_ENV === 'production',
         },
       });
-      this.logger.log(`EmailService configured with SMTP (${host}:${port} as ${smtpUser})`);
+      this.logger.log(
+        `EmailService configured with SMTP (${host}:${port} as ${smtpUser})`,
+      );
     } else if (process.env.RESEND_API_KEY) {
       this.resend = new Resend(process.env.RESEND_API_KEY);
     } else {
-      this.logger.warn('Neither SMTP nor RESEND_API_KEY is set. EmailService will run in MOCK mode.');
+      this.logger.warn(
+        'Neither SMTP nor RESEND_API_KEY is set. EmailService will run in MOCK mode.',
+      );
     }
   }
 
-  private async sendEmail(to: string, subject: string, html: string, mockNote: string) {
+  private async sendEmail(
+    to: string,
+    subject: string,
+    html: string,
+    mockNote: string,
+  ) {
     if (this.transporter) {
       const fromEmail = process.env.EMAIL_FROM || process.env.SMTP_USER;
-      const from = fromEmail?.includes('<') ? fromEmail : `"Semay" <${fromEmail}>`;
+      const from = fromEmail?.includes('<')
+        ? fromEmail
+        : `"Semay" <${fromEmail}>`;
       await this.transporter.sendMail({ from, to, subject, html });
       this.logger.log(`Email sent to ${to} via SMTP (${subject})`);
       return;
@@ -56,7 +67,9 @@ export class EmailService {
       return;
     }
 
-    this.logger.log(`[MOCK EMAIL] To: ${to} | Subject: ${subject} | ${mockNote}`);
+    this.logger.log(
+      `[MOCK EMAIL] To: ${to} | Subject: ${subject} | ${mockNote}`,
+    );
   }
 
   async sendVerificationEmail(email: string, otp: string) {
@@ -99,7 +112,7 @@ export class EmailService {
     role: string,
     token: string,
   ) {
-    const acceptUrl = `${process.env.FRONTEND_URL || 'http://localhost:3000'}/settings?invite=${encodeURIComponent(token)}`;
+    const acceptUrl = `${process.env.FRONTEND_URL || 'http://localhost:3000'}/invite/accept?token=${encodeURIComponent(token)}`;
     const subject = `You are invited to join ${orgName} on Semay`;
     const html = `
       <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px;">

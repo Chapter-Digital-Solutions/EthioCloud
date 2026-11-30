@@ -29,6 +29,7 @@ model User {
   refreshTokens  RefreshToken[]
   subscription   Subscription?
   payments       PaymentTransaction[]
+  apiKeys        ApiKey[]
 
   @@map("users")
 }
@@ -99,6 +100,7 @@ model Organization {
   databases     DatabaseInstance[]
   buckets       StorageBucket[]
   subscriptions Subscription[]
+  apiKeys       ApiKey[]
 
   @@map("organizations")
 }
@@ -201,6 +203,7 @@ model Deployment {
   environment    String    @default("PRODUCTION") @db.VarChar(50) // 'PRODUCTION', 'PREVIEW'
   prNumber       Int?      @map("pr_number")
   buildLogs      String?   @map("build_logs") @db.Text
+  failureReason  String?   @map("failure_reason") @db.Text
   duration       Int?      // in seconds
   url            String?   @db.VarChar(255)
   containerId    String?   @map("container_id") @db.VarChar(128)
@@ -372,4 +375,23 @@ model PaymentTransaction {
 
   @@index([userId, createdAt])
   @@map("payment_transactions")
+}
+
+model ApiKey {
+  id              String       @id @default(uuid())
+  organizationId  String       @map("organization_id")
+  createdByUserId String       @map("created_by_user_id")
+  name            String       @db.VarChar(120)
+  keyPrefix       String       @map("key_prefix") @db.VarChar(32)
+  keyHash         String       @unique @map("key_hash") @db.VarChar(128)
+  scopes          String[]     @default([])
+  lastUsedAt      DateTime?    @map("last_used_at")
+  revokedAt       DateTime?    @map("revoked_at")
+  createdAt       DateTime     @default(now()) @map("created_at")
+
+  organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy       User         @relation(fields: [createdByUserId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, createdAt])
+  @@map("api_keys")
 }

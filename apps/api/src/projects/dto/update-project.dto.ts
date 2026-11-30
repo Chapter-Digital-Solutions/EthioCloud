@@ -11,7 +11,14 @@ export class UpdateProjectDto {
 
   @IsString()
   @IsOptional()
-  @IsIn(['BACKEND', 'FRONTEND_STATIC', 'FULLSTACK_SSR', 'DOCKER', 'WORKER', 'CRON_JOB'])
+  @IsIn([
+    'BACKEND',
+    'FRONTEND_STATIC',
+    'FULLSTACK_SSR',
+    'DOCKER',
+    'WORKER',
+    'CRON_JOB',
+  ])
   appType?: string;
 
   @IsString()

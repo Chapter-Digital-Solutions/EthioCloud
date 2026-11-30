@@ -91,7 +91,11 @@ export class DatabasesController {
     @Param('id') id: string,
     @Body() body: { ipWhitelist: string },
   ) {
-    return this.databasesService.updateAccess(req.user.id, id, body.ipWhitelist);
+    return this.databasesService.updateAccess(
+      req.user.id,
+      id,
+      body.ipWhitelist,
+    );
   }
 
   @Patch(':id/resources')
@@ -100,13 +104,26 @@ export class DatabasesController {
     @Param('id') id: string,
     @Body() body: { cpuLimit?: number; memoryLimitMb?: number },
   ) {
-    return this.databasesService.updateResources(req.user.id, id, body.cpuLimit, body.memoryLimitMb);
+    return this.databasesService.updateResources(
+      req.user.id,
+      id,
+      body.cpuLimit,
+      body.memoryLimitMb,
+    );
   }
 
   @Post(':id/attach')
   @RequireRole('OWNER', 'DEVELOPER')
-  attachToProject(@Request() req: any, @Param('id') id: string, @Body() dto: AttachDatabaseDto) {
-    return this.databasesService.attachToProject(req.user.id, id, dto.projectId);
+  attachToProject(
+    @Request() req: any,
+    @Param('id') id: string,
+    @Body() dto: AttachDatabaseDto,
+  ) {
+    return this.databasesService.attachToProject(
+      req.user.id,
+      id,
+      dto.projectId,
+    );
   }
 
   @Delete(':id')

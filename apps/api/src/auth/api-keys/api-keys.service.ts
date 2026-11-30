@@ -1,0 +1,117 @@
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import * as crypto from 'crypto';
+import { PrismaService } from '../../common/prisma/prisma.service';
+
+export const ALLOWED_API_SCOPES = [
+  'projects:read',
+  'projects:deploy',
+  'databases:read',
+  'storage:write',
+] as const;
+
+export type ApiKeyScope = (typeof ALLOWED_API_SCOPES)[number];
+
+@Injectable()
+export class ApiKeysService {
+  constructor(private readonly prisma: PrismaService) {}
+
+  static hashKey(rawKey: string): string {
+    return crypto.createHash('sha256').update(rawKey).digest('hex');
+  }
+
+  async createKey(
+    organizationId: string,
+    userId: string,
+    name: string,
+    scopes: string[],
+  ) {
+    const cleanName = name.trim();
+    if (!cleanName) {
+      throw new BadRequestException('API key name is required.');
+    }
+
+    const validScopes = Array.from(
+      new Set(
+        (scopes || []).filter((s) =>
+          (ALLOWED_API_SCOPES as readonly string[]).includes(s),
+        ),
+      ),
+    );
+    if (validScopes.length === 0) {
+      throw new BadRequestException(
+        `At least one valid scope is required (${ALLOWED_API_SCOPES.join(', ')}).`,
+      );
+    }
+
+    const randomHex = crypto.randomBytes(16).toString('hex'); // 32 hex chars
+    const rawKey = `smy_live_${randomHex}`;
+    const keyPrefix = rawKey.slice(0, 14);
+    const keyHash = ApiKeysService.hashKey(rawKey);
+
+    const record = await this.prisma.apiKey.create({
+      data: {
+        organizationId,
+        createdByUserId: userId,
+        name: cleanName,
+        keyPrefix,
+        keyHash,
+        scopes: validScopes,
+      },
+      select: {
+        id: true,
+        name: true,
+        keyPrefix: true,
+        scopes: true,
+        lastUsedAt: true,
+        createdAt: true,
+      },
+    });
+
+    return {
+      ...record,
+      rawKey,
+    };
+  }
+
+  async listKeys(organizationId: string) {
+    return this.prisma.apiKey.findMany({
+      where: {
+        organizationId,
+        revokedAt: null,
+      },
+      select: {
+        id: true,
+        name: true,
+        keyPrefix: true,
+        scopes: true,
+        lastUsedAt: true,
+        createdAt: true,
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+  }
+
+  async revokeKey(organizationId: string, keyId: string) {
+    const existing = await this.prisma.apiKey.findFirst({
+      where: {
+        id: keyId,
+        organizationId,
+        revokedAt: null,
+      },
+    });
+    if (!existing) {
+      throw new NotFoundException('API key not found.');
+    }
+
+    await this.prisma.apiKey.update({
+      where: { id: keyId },
+      data: { revokedAt: new Date() },
+    });
+
+    return { revoked: true, id: keyId };
+  }
+}

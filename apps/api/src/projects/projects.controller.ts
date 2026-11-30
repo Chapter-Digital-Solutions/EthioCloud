@@ -1,4 +1,15 @@
-import { Controller, Get, Post, Patch, Body, Param, Delete, UseGuards, Request } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Post,
+  Patch,
+  Body,
+  Param,
+  Delete,
+  Query,
+  UseGuards,
+  Request,
+} from '@nestjs/common';
 import { ProjectsService } from './projects.service';
 import { CreateProjectDto } from './dto/create-project.dto';
 import { UpdateProjectDto } from './dto/update-project.dto';
@@ -26,6 +37,20 @@ export class ProjectsController {
   @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
   getOverviewMetrics(@Request() req: any) {
     return this.projectsService.getOverviewMetrics(req.user.id);
+  }
+
+  @Get('metrics/summary')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  getMetricsSummary(
+    @Request() req: any,
+    @Query('range') range?: string,
+    @Query('projectId') projectId?: string,
+  ) {
+    return this.projectsService.getMetricsSummary(
+      req.user.id,
+      range,
+      projectId,
+    );
   }
 
   @Get(':id')
@@ -73,7 +98,13 @@ export class ProjectsController {
   addEnvVar(
     @Request() req: any,
     @Param('id') id: string,
-    @Body() body: { key: string; value: string; isSecret?: boolean; environment?: string },
+    @Body()
+    body: {
+      key: string;
+      value: string;
+      isSecret?: boolean;
+      environment?: string;
+    },
   ) {
     return this.projectsService.addOrUpdateEnvVar(
       req.user.id,
@@ -102,6 +133,10 @@ export class ProjectsController {
     @Param('id') id: string,
     @Body() body: { targetProjectId: string },
   ) {
-    return this.projectsService.linkBackendService(req.user.id, id, body.targetProjectId);
+    return this.projectsService.linkBackendService(
+      req.user.id,
+      id,
+      body.targetProjectId,
+    );
   }
 }

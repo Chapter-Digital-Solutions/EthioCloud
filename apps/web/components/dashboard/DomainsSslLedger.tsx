@@ -9,16 +9,17 @@ interface Props {
 }
 
 export function DomainsSslLedger({ domains, loading }: Props) {
+  const baseDomain = process.env.NEXT_PUBLIC_BASE_DOMAIN || "localhost";
   return (
-    <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 space-y-4">
+    <section className="border-t border-[var(--border-hairline)] pt-4 space-y-3">
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
-          <Globe className="w-4 h-4 text-[#10B981]" />
-          <h2 className="font-display text-sm font-bold text-[var(--text-primary)]">
+          <Globe className="w-4 h-4 text-[var(--text-muted)]" />
+          <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
             Domains &amp; Caddy TLS
           </h2>
         </div>
-        <span className="font-mono text-[10px] text-[var(--text-muted)]">
+        <span className="font-mono text-[11px] text-[var(--text-muted)]">
           {domains.length} configured
         </span>
       </div>
@@ -26,11 +27,11 @@ export function DomainsSslLedger({ domains, loading }: Props) {
       {loading ? (
         <div className="h-12 rounded bg-[var(--bg-elevated)] animate-pulse" />
       ) : domains.length === 0 ? (
-        <p className="font-mono text-xs text-[var(--text-muted)] py-4 text-center">
-          No custom domains configured. Apps receive an automatic *.semay.app route.
+        <p className="text-xs text-[var(--text-muted)] py-3">
+          No custom domains configured. Apps receive an automatic <span className="font-mono">*.{baseDomain}</span> route.
         </p>
       ) : (
-        <div className="divide-y divide-[var(--border-hairline)] border border-[var(--border-hairline)] rounded-md">
+        <div className="divide-y divide-[var(--border-hairline)] border-y border-[var(--border-hairline)]">
           {domains.map((dom) => (
             <div
               key={dom.id}

@@ -22,13 +22,16 @@ export class GithubService {
 
     if (oauthAccount && oauthAccount.accessToken) {
       try {
-        const response = await fetch('https://api.github.com/user/repos?sort=updated&per_page=100', {
-          headers: {
-            Authorization: `Bearer ${oauthAccount.accessToken}`,
-            'User-Agent': 'Semay-App',
-            Accept: 'application/vnd.github.v3+json',
+        const response = await fetch(
+          'https://api.github.com/user/repos?sort=updated&per_page=100',
+          {
+            headers: {
+              Authorization: `Bearer ${oauthAccount.accessToken}`,
+              'User-Agent': 'Semay-App',
+              Accept: 'application/vnd.github.v3+json',
+            },
           },
-        });
+        );
 
         if (response.ok) {
           const repos = await response.json();
@@ -48,10 +51,15 @@ export class GithubService {
             repositories: mappedRepos,
           };
         } else {
-          this.logger.warn(`GitHub API returned status ${response.status} for user ${userId}`);
+          this.logger.warn(
+            `GitHub API returned status ${response.status} for user ${userId}`,
+          );
         }
       } catch (error) {
-        this.logger.error(`Failed to fetch GitHub repos for user ${userId}`, error);
+        this.logger.error(
+          `Failed to fetch GitHub repos for user ${userId}`,
+          error,
+        );
       }
     }
 
@@ -75,14 +83,21 @@ export class GithubService {
     }
 
     try {
-      const cleanRepo = repoFullName.replace(/^https?:\/\/github\.com\//, '').replace(/\.git$/, '');
-      const response = await fetch(`https://api.github.com/repos/${cleanRepo}/branches?per_page=100`, { headers });
+      const cleanRepo = repoFullName
+        .replace(/^https?:\/\/github\.com\//, '')
+        .replace(/\.git$/, '');
+      const response = await fetch(
+        `https://api.github.com/repos/${cleanRepo}/branches?per_page=100`,
+        { headers },
+      );
       if (response.ok) {
         const branches = await response.json();
         return branches.map((b: any) => b.name);
       }
     } catch (err: any) {
-      this.logger.warn(`Failed to fetch branches for ${repoFullName}: ${err.message}`);
+      this.logger.warn(
+        `Failed to fetch branches for ${repoFullName}: ${err.message}`,
+      );
     }
 
     return ['main', 'master'];
@@ -102,10 +117,16 @@ export class GithubService {
     }
 
     try {
-      const cleanRepo = repoFullName.replace(/^https?:\/\/github\.com\//, '').replace(/\.git$/, '');
-      const response = await fetch(`https://api.github.com/repos/${cleanRepo}/contents`, { headers });
+      const cleanRepo = repoFullName
+        .replace(/^https?:\/\/github\.com\//, '')
+        .replace(/\.git$/, '');
+      const response = await fetch(
+        `https://api.github.com/repos/${cleanRepo}/contents`,
+        { headers },
+      );
       if (response.ok) {
-        const files: Array<{ name: string; type: string }> = await response.json();
+        const files: Array<{ name: string; type: string }> =
+          await response.json();
         const names = files.map((f) => f.name.toLowerCase());
 
         // 1. Next.js
@@ -165,7 +186,8 @@ export class GithubService {
           return {
             framework: 'django',
             appType: 'BACKEND',
-            buildCommand: 'if [ -f requirements.txt ]; then pip install -r requirements.txt; fi',
+            buildCommand:
+              'if [ -f requirements.txt ]; then pip install -r requirements.txt; fi',
             installCommand: 'pip install -r requirements.txt',
             startCommand: 'python manage.py runserver 0.0.0.0:3000',
             outputDirectory: '',
@@ -174,7 +196,11 @@ export class GithubService {
         }
 
         // 6. FastAPI / Python
-        if (names.includes('requirements.txt') || names.includes('main.py') || names.includes('app.py')) {
+        if (
+          names.includes('requirements.txt') ||
+          names.includes('main.py') ||
+          names.includes('app.py')
+        ) {
           return {
             framework: 'fastapi',
             appType: 'BACKEND',
@@ -189,12 +215,20 @@ export class GithubService {
         // 7. package.json inspection (Express, Vue, React, Node.js)
         if (names.includes('package.json')) {
           try {
-            const pkgRes = await fetch(`https://api.github.com/repos/${cleanRepo}/contents/package.json`, { headers });
+            const pkgRes = await fetch(
+              `https://api.github.com/repos/${cleanRepo}/contents/package.json`,
+              { headers },
+            );
             if (pkgRes.ok) {
               const pkgObj = await pkgRes.json();
-              const content = Buffer.from(pkgObj.content, 'base64').toString('utf8');
+              const content = Buffer.from(pkgObj.content, 'base64').toString(
+                'utf8',
+              );
               const pkg = JSON.parse(content);
-              const deps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
+              const deps = {
+                ...(pkg.dependencies || {}),
+                ...(pkg.devDependencies || {}),
+              };
 
               if (deps['@nestjs/core']) {
                 return {
@@ -246,7 +280,9 @@ export class GithubService {
                   appType: 'BACKEND',
                   buildCommand: pkg.scripts?.build ? 'npm run build' : '',
                   installCommand: 'npm install',
-                  startCommand: pkg.scripts?.start ? 'npm start' : 'node index.js',
+                  startCommand: pkg.scripts?.start
+                    ? 'npm start'
+                    : 'node index.js',
                   outputDirectory: '',
                   runtimeVersion: 'node:20',
                 };
@@ -279,7 +315,9 @@ export class GithubService {
         }
       }
     } catch (err: any) {
-      this.logger.warn(`Failed to inspect framework for ${repoFullName}: ${err.message}`);
+      this.logger.warn(
+        `Failed to inspect framework for ${repoFullName}: ${err.message}`,
+      );
     }
 
     return null;
@@ -287,8 +325,13 @@ export class GithubService {
 
   async handleWebhook(event: string, payload: any, signature?: string) {
     if (event === 'ping') {
-      this.logger.log(`Received GitHub ping for repository: ${payload?.repository?.full_name}`);
-      return { success: true, message: 'Pong! Webhook configured successfully.' };
+      this.logger.log(
+        `Received GitHub ping for repository: ${payload?.repository?.full_name}`,
+      );
+      return {
+        success: true,
+        message: 'Pong! Webhook configured successfully.',
+      };
     }
 
     if (event !== 'push' && event !== 'pull_request') {
@@ -305,14 +348,18 @@ export class GithubService {
       where: {
         OR: [
           repoUrl ? { repositoryUrl: repoUrl } : undefined,
-          repoFullName ? { repositoryUrl: { contains: repoFullName } } : undefined,
+          repoFullName
+            ? { repositoryUrl: { contains: repoFullName } }
+            : undefined,
           repoName ? { name: repoName } : undefined,
         ].filter(Boolean) as any,
       },
     });
 
     if (!project) {
-      this.logger.warn(`No matching Semay project found for repo ${repoFullName || repoUrl}`);
+      this.logger.warn(
+        `No matching Semay project found for repo ${repoFullName || repoUrl}`,
+      );
       return {
         success: false,
         message: 'No project connected to this repository on Semay.',
@@ -323,14 +370,22 @@ export class GithubService {
     const secret = project.webhookSecret || process.env.GITHUB_WEBHOOK_SECRET;
     if (secret) {
       if (!signature || !signature.startsWith('sha256=')) {
-        throw new ForbiddenException('Missing GitHub webhook signature (X-Hub-Signature-256).');
+        throw new ForbiddenException(
+          'Missing GitHub webhook signature (X-Hub-Signature-256).',
+        );
       }
       const expected =
         'sha256=' +
-        crypto.createHmac('sha256', secret).update(JSON.stringify(payload)).digest('hex');
+        crypto
+          .createHmac('sha256', secret)
+          .update(JSON.stringify(payload))
+          .digest('hex');
       const sigBuf = Buffer.from(signature);
       const expBuf = Buffer.from(expected);
-      if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+      if (
+        sigBuf.length !== expBuf.length ||
+        !crypto.timingSafeEqual(sigBuf, expBuf)
+      ) {
         throw new ForbiddenException('Invalid GitHub webhook signature.');
       }
     }
@@ -340,9 +395,12 @@ export class GithubService {
       const branch = ref.replace('refs/heads/', '');
       const headCommit = payload?.head_commit || payload?.commits?.[0];
 
-      const commitHash = headCommit?.id?.substring(0, 8) || Math.random().toString(16).substring(2, 10);
+      const commitHash =
+        headCommit?.id?.substring(0, 8) ||
+        Math.random().toString(16).substring(2, 10);
       const commitMessage = headCommit?.message || `GitHub push to ${branch}`;
-      const author = headCommit?.author?.name || payload?.pusher?.name || 'GitHub';
+      const author =
+        headCommit?.author?.name || payload?.pusher?.name || 'GitHub';
       const isProduction = branch === (project.branch || 'main');
       const environment = isProduction ? 'PRODUCTION' : 'PREVIEW';
 
@@ -350,12 +408,15 @@ export class GithubService {
         `Received GitHub push event for repo ${repoFullName} on branch ${branch} (${commitHash}) [${environment}]`,
       );
 
-      const deployment = await this.deploymentsService.triggerDeployment(project.id, {
-        branch,
-        commitHash,
-        commitMessage: `${commitMessage} (by ${author})`,
-        environment,
-      });
+      const deployment = await this.deploymentsService.triggerDeployment(
+        project.id,
+        {
+          branch,
+          commitHash,
+          commitMessage: `${commitMessage} (by ${author})`,
+          environment,
+        },
+      );
 
       return {
         success: true,
@@ -370,11 +431,14 @@ export class GithubService {
       const prTitle = payload?.pull_request?.title || 'Pull Request Preview';
       const branch = payload?.pull_request?.head?.ref || 'preview';
       const headSha =
-        payload?.pull_request?.head?.sha?.substring(0, 8) || Math.random().toString(16).substring(2, 10);
+        payload?.pull_request?.head?.sha?.substring(0, 8) ||
+        Math.random().toString(16).substring(2, 10);
       const author = payload?.pull_request?.user?.login || 'GitHub PR';
 
       if (action === 'closed') {
-        this.logger.log(`GitHub PR #${prNumber} closed for repo ${repoFullName}.`);
+        this.logger.log(
+          `GitHub PR #${prNumber} closed for repo ${repoFullName}.`,
+        );
         return {
           success: true,
           message: `PR #${prNumber} closed.`,
@@ -392,13 +456,16 @@ export class GithubService {
         `Received GitHub PR #${prNumber} (${action}) for repo ${repoFullName} branch ${branch} (${headSha})`,
       );
 
-      const deployment = await this.deploymentsService.triggerDeployment(project.id, {
-        branch,
-        commitHash: headSha,
-        commitMessage: `PR #${prNumber}: ${prTitle} (by @${author})`,
-        environment: 'PREVIEW',
-        prNumber,
-      });
+      const deployment = await this.deploymentsService.triggerDeployment(
+        project.id,
+        {
+          branch,
+          commitHash: headSha,
+          commitMessage: `PR #${prNumber}: ${prTitle} (by @${author})`,
+          environment: 'PREVIEW',
+          prNumber,
+        },
+      );
 
       return {
         success: true,

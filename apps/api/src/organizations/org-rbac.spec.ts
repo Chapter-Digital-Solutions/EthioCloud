@@ -25,9 +25,21 @@ describe('Organization RBAC (OWNER, DEVELOPER, VIEWER)', () => {
   let orgsService: OrganizationsService;
 
   const membersByKey: Record<string, any> = {
-    'org-1:owner-1': { organizationId: 'org-1', userId: 'owner-1', role: 'OWNER' },
-    'org-1:dev-1': { organizationId: 'org-1', userId: 'dev-1', role: 'DEVELOPER' },
-    'org-1:viewer-1': { organizationId: 'org-1', userId: 'viewer-1', role: 'VIEWER' },
+    'org-1:owner-1': {
+      organizationId: 'org-1',
+      userId: 'owner-1',
+      role: 'OWNER',
+    },
+    'org-1:dev-1': {
+      organizationId: 'org-1',
+      userId: 'dev-1',
+      role: 'DEVELOPER',
+    },
+    'org-1:viewer-1': {
+      organizationId: 'org-1',
+      userId: 'viewer-1',
+      role: 'VIEWER',
+    },
   };
   const invitations: Record<string, any> = {};
 
@@ -56,7 +68,9 @@ describe('Organization RBAC (OWNER, DEVELOPER, VIEWER)', () => {
       organization: {
         findUnique: jest.fn(({ where }) =>
           Promise.resolve(
-            where.id === 'org-1' ? { id: 'org-1', name: 'Acme Ethiopia' } : null,
+            where.id === 'org-1'
+              ? { id: 'org-1', name: 'Acme Ethiopia' }
+              : null,
           ),
         ),
       },
@@ -65,7 +79,10 @@ describe('Organization RBAC (OWNER, DEVELOPER, VIEWER)', () => {
       },
       organizationInvitation: {
         create: jest.fn(({ data }) => {
-          const row = { id: `inv-${Object.keys(invitations).length + 1}`, ...data };
+          const row = {
+            id: `inv-${Object.keys(invitations).length + 1}`,
+            ...data,
+          };
           invitations[data.token] = row;
           return Promise.resolve(row);
         }),
@@ -114,12 +131,23 @@ describe('Organization RBAC (OWNER, DEVELOPER, VIEWER)', () => {
     );
     expect(canInvite).toBe(true);
 
-    const invDev = await orgsService.inviteMember('org-1', 'newdev@semay.et', 'DEVELOPER');
-    const invViewer = await orgsService.inviteMember('org-1', 'viewer@semay.et', 'VIEWER');
+    const invDev = await orgsService.inviteMember(
+      'org-1',
+      'newdev@semay.et',
+      'DEVELOPER',
+    );
+    const invViewer = await orgsService.inviteMember(
+      'org-1',
+      'viewer@semay.et',
+      'VIEWER',
+    );
     expect(invDev.role).toBe('DEVELOPER');
     expect(invViewer.role).toBe('VIEWER');
 
-    const accepted = await orgsService.acceptInvitation('new-user-99', invDev.token);
+    const accepted = await orgsService.acceptInvitation(
+      'new-user-99',
+      invDev.token,
+    );
     expect(accepted.accepted).toBe(true);
     expect(accepted.member.role).toBe('DEVELOPER');
   });
@@ -157,7 +185,11 @@ describe('Organization RBAC (OWNER, DEVELOPER, VIEWER)', () => {
 
     await expect(
       guard.canActivate(
-        mockContext(DeploymentsController, 'triggerProjectDeployment', 'viewer-1'),
+        mockContext(
+          DeploymentsController,
+          'triggerProjectDeployment',
+          'viewer-1',
+        ),
       ),
     ).rejects.toThrow(ForbiddenException);
 

@@ -89,7 +89,9 @@ export class AdminService {
     status: 'ACTIVE' | 'SUSPENDED',
   ) {
     if (adminId === targetUserId && status === 'SUSPENDED') {
-      throw new BadRequestException('You cannot suspend your own admin account.');
+      throw new BadRequestException(
+        'You cannot suspend your own admin account.',
+      );
     }
 
     const user = await this.prisma.user.findUnique({

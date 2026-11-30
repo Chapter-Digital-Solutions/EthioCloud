@@ -11,7 +11,9 @@ describe('AppRunnerService Security Hardening', () => {
 
   it('generates isolated per-project bridge network names', () => {
     const runner = new AppRunnerService(mockProxy);
-    expect(runner.getProjectNetworkName('proj-123-ABC')).toBe('semay-net-proj-123-abc');
+    expect(runner.getProjectNetworkName('proj-123-ABC')).toBe(
+      'semay-net-proj-123-abc',
+    );
   });
 
   it('generates non-root Dockerfile with USER 1000:1000', () => {

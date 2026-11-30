@@ -7,13 +7,19 @@ export class GoogleStrategy extends PassportStrategy(Strategy, 'google') {
   constructor() {
     super({
       clientID: process.env.GOOGLE_CLIENT_ID || 'placeholder-google-client-id',
-      clientSecret: process.env.GOOGLE_CLIENT_SECRET || 'placeholder-google-client-secret',
+      clientSecret:
+        process.env.GOOGLE_CLIENT_SECRET || 'placeholder-google-client-secret',
       callbackURL: `${process.env.API_URL || 'http://localhost:3001'}/api/v1/auth/google/callback`,
       scope: ['email', 'profile'],
     });
   }
 
-  async validate(accessToken: string, refreshToken: string, profile: any, done: VerifyCallback): Promise<any> {
+  async validate(
+    accessToken: string,
+    refreshToken: string,
+    profile: any,
+    done: VerifyCallback,
+  ): Promise<any> {
     const { name, emails, photos, id } = profile;
     const user = {
       email: emails[0].value,

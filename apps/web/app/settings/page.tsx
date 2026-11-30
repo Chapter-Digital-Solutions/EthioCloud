@@ -4,6 +4,8 @@ import { useEffect, useState, FormEvent } from "react";
 import { AlertCircle, CheckCircle2 } from "lucide-react";
 import { api } from "../../lib/api";
 import { ConsoleShell } from "../../components/console/ConsoleShell";
+import { PageContainer } from "../../components/console/PageContainer";
+import { PageHeader } from "../../components/console/PageHeader";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001/api/v1";
 
@@ -57,6 +59,30 @@ export default function SettingsPage() {
   const [newOrgName, setNewOrgName] = useState("");
   const [teamMsg, setTeamMsg] = useState("");
   const [teamErr, setTeamErr] = useState("");
+
+  const [deleteConfirm, setDeleteConfirm] = useState("");
+  const [deletingAccount, setDeletingAccount] = useState(false);
+  const [deleteErr, setDeleteErr] = useState("");
+
+  const handleDeleteAccount = async () => {
+    if (deleteConfirm !== "DELETE") {
+      setDeleteErr('Type "DELETE" to confirm account deletion.');
+      return;
+    }
+    setDeletingAccount(true);
+    setDeleteErr("");
+    try {
+      await api.delete("/auth/account");
+      localStorage.removeItem("semay_token");
+      localStorage.removeItem("semay_user");
+      localStorage.removeItem("semay_org_id");
+      localStorage.removeItem("semay_org_role");
+      window.location.assign("/register");
+    } catch (err: any) {
+      setDeleteErr(err?.message || "Failed to delete account.");
+      setDeletingAccount(false);
+    }
+  };
 
   const loadTeam = async () => {
     try {
@@ -286,28 +312,12 @@ export default function SettingsPage() {
 
   return (
     <ConsoleShell breadcrumb="Settings">
-      <div className="max-w-3xl space-y-8">
-        <section className="space-y-2 pb-6 border-b border-[var(--border-hairline)]">
-          <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-[#10B981]">
-            ACCOUNT &amp; SECURITY
-          </p>
-          <h1
-            className="font-display font-bold tracking-tight text-[var(--text-primary)]"
-            style={{
-              fontSize: "clamp(1.85rem, 3.2vw, 2.5rem)",
-              letterSpacing: "-0.03em",
-            }}
-          >
-            Account{" "}
-            <span className="font-serif italic font-normal text-[#10B981]">
-              Settings
-            </span>
-            .
-          </h1>
-          <p className="text-sm text-[var(--text-muted)]">
-            Manage your developer profile, password, and linked OAuth providers.
-          </p>
-        </section>
+      <PageContainer>
+        <div className="max-w-3xl space-y-8">
+          <PageHeader
+            title="Settings"
+            description="Manage your developer profile, password, OAuth providers, and workspace roles."
+          />
 
         {loading ? (
           <div className="space-y-4">
@@ -690,9 +700,45 @@ export default function SettingsPage() {
                 </form>
               </div>
             </section>
+
+            {/* Danger Zone: Delete Account */}
+            <section className="rounded-lg border border-red-500/30 bg-red-500/[0.03] p-5 space-y-4">
+              <div>
+                <h2 className="text-sm font-semibold text-red-400">Danger zone</h2>
+                <p className="text-xs text-[var(--text-muted)] mt-1">
+                  Permanently delete your Semay account, active sessions, and owned resources. This action cannot be undone.
+                </p>
+              </div>
+
+              {deleteErr && (
+                <div className="flex items-center gap-2 text-xs text-red-400 bg-red-500/10 border border-red-500/20 rounded-md px-3 py-2">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                  <span>{deleteErr}</span>
+                </div>
+              )}
+
+              <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                <input
+                  type="text"
+                  value={deleteConfirm}
+                  onChange={(e) => setDeleteConfirm(e.target.value)}
+                  placeholder='Type "DELETE" to confirm'
+                  className="sm:w-56 h-9 px-3 rounded-md border border-red-500/30 bg-[var(--bg-canvas)] text-xs font-mono text-[var(--text-primary)]"
+                />
+                <button
+                  type="button"
+                  disabled={deletingAccount || deleteConfirm !== "DELETE"}
+                  onClick={handleDeleteAccount}
+                  className="h-9 px-4 rounded-md bg-red-600 hover:bg-red-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  {deletingAccount ? "Deleting account..." : "Delete account"}
+                </button>
+              </div>
+            </section>
           </div>
         )}
-      </div>
+        </div>
+      </PageContainer>
     </ConsoleShell>
   );
 }

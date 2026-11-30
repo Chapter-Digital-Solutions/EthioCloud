@@ -11,7 +11,15 @@ export interface BuildJobData {
   prNumber?: number;
 }
 
-@Processor('builds', { concurrency: 2 })
+const BUILD_HARD_TIMEOUT_MS = Number(
+  process.env.BUILD_HARD_TIMEOUT_MS || 10 * 60 * 1000,
+);
+
+@Processor('builds', {
+  concurrency: 2,
+  lockDuration: 120_000,
+  stalledInterval: 30_000,
+})
 export class DeploymentsProcessor extends WorkerHost {
   constructor(private readonly deploymentsService: DeploymentsService) {
     super();
@@ -19,6 +27,34 @@ export class DeploymentsProcessor extends WorkerHost {
 
   async process(job: Job<BuildJobData>): Promise<void> {
     const { projectId, deploymentId, branch, gitToken } = job.data;
-    await this.deploymentsService.executeBuildJob(projectId, deploymentId, branch, gitToken);
+    const controller = new AbortController();
+
+    let timeoutHandle: NodeJS.Timeout | undefined;
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timeoutHandle = setTimeout(() => {
+        controller.abort();
+        reject(new Error('Build interrupted or timed out after 10 minutes'));
+      }, BUILD_HARD_TIMEOUT_MS);
+    });
+
+    try {
+      await Promise.race([
+        this.deploymentsService.executeBuildJob(
+          projectId,
+          deploymentId,
+          branch,
+          gitToken,
+          controller.signal,
+        ),
+        timeoutPromise,
+      ]);
+    } catch (err: any) {
+      if (err?.message?.includes('timed out after 10 minutes')) {
+        await this.deploymentsService.markBuildTimedOut(deploymentId);
+      }
+      throw err;
+    } finally {
+      if (timeoutHandle) clearTimeout(timeoutHandle);
+    }
   }
 }

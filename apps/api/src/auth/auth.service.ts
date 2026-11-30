@@ -1,4 +1,11 @@
-import { Injectable, UnauthorizedException, ConflictException, NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
+import {
+  Injectable,
+  UnauthorizedException,
+  ConflictException,
+  NotFoundException,
+  BadRequestException,
+  ForbiddenException,
+} from '@nestjs/common';
 import { UsersService } from '../users/users.service';
 import { JwtService } from '@nestjs/jwt';
 import * as argon2 from 'argon2';
@@ -14,7 +21,7 @@ export class AuthService {
     private usersService: UsersService,
     private jwtService: JwtService,
     private prisma: PrismaService,
-    private emailService: EmailService
+    private emailService: EmailService,
   ) {}
 
   private hashRefreshToken(token: string): string {
@@ -120,7 +127,10 @@ export class AuthService {
   async logout(refreshToken?: string, userId?: string) {
     if (refreshToken) {
       await this.prisma.refreshToken.updateMany({
-        where: { tokenHash: this.hashRefreshToken(refreshToken), revokedAt: null },
+        where: {
+          tokenHash: this.hashRefreshToken(refreshToken),
+          revokedAt: null,
+        },
         data: { revokedAt: new Date() },
       });
     } else if (userId) {
@@ -132,8 +142,42 @@ export class AuthService {
     return { message: 'Logged out successfully.' };
   }
 
+  private async assertSignupAllowed(email: string) {
+    const signupMode = (process.env.SIGNUP_MODE || 'open').toLowerCase();
+    if (signupMode !== 'invite' && signupMode !== 'allowlist') return;
+
+    const normalizedEmail = email.trim().toLowerCase();
+    const allowlist = (process.env.ALLOWED_SIGNUP_EMAILS || '')
+      .split(',')
+      .map((e) => e.trim().toLowerCase())
+      .filter(Boolean);
+    const isAllowlisted = allowlist.includes(normalizedEmail);
+
+    let hasInvite = false;
+    if (signupMode === 'invite' && !isAllowlisted) {
+      const invite = await this.prisma.organizationInvitation.findFirst({
+        where: {
+          email: normalizedEmail,
+          acceptedAt: null,
+          expiresAt: { gt: new Date() },
+        },
+      });
+      hasInvite = Boolean(invite);
+    }
+
+    if (!isAllowlisted && !hasInvite) {
+      throw new ForbiddenException(
+        'Registration is currently invite-only. Request an invitation or ask an administrator to allowlist your email.',
+      );
+    }
+  }
+
   async register(registerDto: RegisterDto) {
-    const existingUser = await this.usersService.user({ email: registerDto.email });
+    await this.assertSignupAllowed(registerDto.email);
+
+    const existingUser = await this.usersService.user({
+      email: registerDto.email,
+    });
     if (existingUser) {
       throw new ConflictException('User with this email already exists');
     }
@@ -190,7 +234,9 @@ export class AuthService {
       await this.prisma.verificationToken.delete({
         where: { id: verificationToken.id },
       });
-      throw new BadRequestException('Verification code has expired. Please request a new one.');
+      throw new BadRequestException(
+        'Verification code has expired. Please request a new one.',
+      );
     }
 
     const user = await this.prisma.user.update({
@@ -244,10 +290,15 @@ export class AuthService {
 
     // If passwordHash is null, they must use OAuth
     if (!user.passwordHash) {
-      throw new UnauthorizedException('Please log in using your Google or GitHub account');
+      throw new UnauthorizedException(
+        'Please log in using your Google or GitHub account',
+      );
     }
 
-    const isPasswordValid = await argon2.verify(user.passwordHash, loginDto.password);
+    const isPasswordValid = await argon2.verify(
+      user.passwordHash,
+      loginDto.password,
+    );
     if (!isPasswordValid) {
       throw new UnauthorizedException('Invalid credentials');
     }
@@ -257,18 +308,22 @@ export class AuthService {
     }
 
     if (!user.emailVerified) {
-      throw new ForbiddenException('Please verify your email address before logging in.');
+      throw new ForbiddenException(
+        'Please verify your email address before logging in.',
+      );
     }
 
     return this.issueSession(user);
   }
 
   async validateOAuthUser(oauthUser: any, provider: string) {
-    const { email, firstName, lastName, avatarUrl, providerId, accessToken } = oauthUser;
+    const { email, firstName, lastName, avatarUrl, providerId, accessToken } =
+      oauthUser;
 
     let user = await this.usersService.user({ email });
 
     if (!user) {
+      await this.assertSignupAllowed(email);
       user = await this.usersService.createUser({
         email,
         firstName,
@@ -359,7 +414,11 @@ export class AuthService {
     await this.emailService.sendPasswordResetEmail(email, otp);
   }
 
-  async resetPassword(codeOrToken: string, newPassword: string, email?: string) {
+  async resetPassword(
+    codeOrToken: string,
+    newPassword: string,
+    email?: string,
+  ) {
     const cleanCode = (codeOrToken || '').trim();
     const resetToken = email
       ? await this.prisma.passwordResetToken.findFirst({
@@ -370,12 +429,18 @@ export class AuthService {
         });
 
     if (!resetToken) {
-      throw new NotFoundException('Reset code is invalid or has already been used.');
+      throw new NotFoundException(
+        'Reset code is invalid or has already been used.',
+      );
     }
 
     if (new Date() > resetToken.expiresAt) {
-      await this.prisma.passwordResetToken.delete({ where: { id: resetToken.id } });
-      throw new BadRequestException('Reset code has expired. Please request a new one.');
+      await this.prisma.passwordResetToken.delete({
+        where: { id: resetToken.id },
+      });
+      throw new BadRequestException(
+        'Reset code has expired. Please request a new one.',
+      );
     }
 
     const hashedPassword = await argon2.hash(newPassword);
@@ -386,7 +451,9 @@ export class AuthService {
     });
 
     // Delete token so it can't be reused
-    await this.prisma.passwordResetToken.deleteMany({ where: { email: resetToken.email } });
+    await this.prisma.passwordResetToken.deleteMany({
+      where: { email: resetToken.email },
+    });
 
     return { message: 'Password reset successful. You can now log in.' };
   }
@@ -417,7 +484,11 @@ export class AuthService {
     return safeUser;
   }
 
-  async changePassword(userId: string, newPassword: string, currentPassword?: string) {
+  async changePassword(
+    userId: string,
+    newPassword: string,
+    currentPassword?: string,
+  ) {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user) throw new NotFoundException('User not found');
 
@@ -459,5 +530,17 @@ export class AuthService {
     });
 
     return { message: `${upper} account unlinked.` };
+  }
+
+  async deleteAccount(userId: string) {
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user) throw new NotFoundException('User not found');
+
+    await this.prisma.$transaction([
+      this.prisma.refreshToken.deleteMany({ where: { userId } }),
+      this.prisma.user.delete({ where: { id: userId } }),
+    ]);
+
+    return { message: 'Account deleted successfully.' };
   }
 }

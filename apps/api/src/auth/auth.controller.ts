@@ -1,5 +1,27 @@
-import { Controller, Post, Patch, Delete, Body, HttpCode, HttpStatus, Get, Request, UseGuards, Query, Res, Param, BadRequestException } from '@nestjs/common';
-import { IsEmail, IsNotEmpty, IsOptional, IsString, Matches, MinLength } from 'class-validator';
+import {
+  Controller,
+  Post,
+  Patch,
+  Delete,
+  Body,
+  HttpCode,
+  HttpStatus,
+  Get,
+  Request,
+  UseGuards,
+  Query,
+  Res,
+  Param,
+  BadRequestException,
+} from '@nestjs/common';
+import {
+  IsEmail,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  Matches,
+  MinLength,
+} from 'class-validator';
 import * as crypto from 'crypto';
 import { AuthService } from './auth.service';
 import { RegisterDto } from './dto/register.dto';
@@ -67,7 +89,10 @@ class ChangePasswordDto {
 
 @Controller('auth')
 export class AuthController {
-  private readonly oauthCodes = new Map<string, { data: any; expiresAt: number }>();
+  private readonly oauthCodes = new Map<
+    string,
+    { data: any; expiresAt: number }
+  >();
 
   constructor(private authService: AuthService) {}
 
@@ -124,7 +149,8 @@ export class AuthController {
     await this.authService.resendVerificationEmail(dto.email);
     return {
       success: true,
-      message: 'If that email is registered and unverified, a new link has been sent.',
+      message:
+        'If that email is registered and unverified, a new link has been sent.',
       timestamp: new Date().toISOString(),
     };
   }
@@ -137,8 +163,14 @@ export class AuthController {
       secure: isProd,
       path: '/',
     };
-    res.cookie('access_token', accessToken, { ...baseOpts, maxAge: 24 * 60 * 60 * 1000 });
-    res.cookie('refresh_token', refreshToken, { ...baseOpts, maxAge: 7 * 24 * 60 * 60 * 1000 });
+    res.cookie('access_token', accessToken, {
+      ...baseOpts,
+      maxAge: 24 * 60 * 60 * 1000,
+    });
+    res.cookie('refresh_token', refreshToken, {
+      ...baseOpts,
+      maxAge: 7 * 24 * 60 * 60 * 1000,
+    });
   }
 
   private clearAuthCookies(res: any) {
@@ -156,7 +188,10 @@ export class AuthController {
   @UseGuards(AuthRateLimitGuard)
   @HttpCode(HttpStatus.OK)
   @Post('login')
-  async login(@Body() loginDto: LoginDto, @Res({ passthrough: true }) res: any) {
+  async login(
+    @Body() loginDto: LoginDto,
+    @Res({ passthrough: true }) res: any,
+  ) {
     const data = await this.authService.login(loginDto);
     this.setAuthCookies(res, data.access_token, data.refresh_token);
     return {
@@ -169,7 +204,11 @@ export class AuthController {
 
   @HttpCode(HttpStatus.OK)
   @Post('refresh')
-  async refresh(@Request() req: any, @Body() dto: RefreshTokenDto, @Res({ passthrough: true }) res: any) {
+  async refresh(
+    @Request() req: any,
+    @Body() dto: RefreshTokenDto,
+    @Res({ passthrough: true }) res: any,
+  ) {
     const token = req?.cookies?.refresh_token || dto?.refreshToken;
     if (!token) {
       throw new BadRequestException('Refresh token is required.');
@@ -186,7 +225,11 @@ export class AuthController {
 
   @HttpCode(HttpStatus.OK)
   @Post('logout')
-  async logout(@Request() req: any, @Body() dto: LogoutDto, @Res({ passthrough: true }) res: any) {
+  async logout(
+    @Request() req: any,
+    @Body() dto: LogoutDto,
+    @Res({ passthrough: true }) res: any,
+  ) {
     const token = req?.cookies?.refresh_token || dto?.refreshToken;
     const result = await this.authService.logout(token);
     this.clearAuthCookies(res);
@@ -211,7 +254,11 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   @Patch('profile')
   async updateProfile(@Request() req: any, @Body() dto: UpdateProfileDto) {
-    const data = await this.authService.updateProfile(req.user.id, dto.firstName, dto.lastName);
+    const data = await this.authService.updateProfile(
+      req.user.id,
+      dto.firstName,
+      dto.lastName,
+    );
     return {
       success: true,
       message: 'Profile updated',
@@ -237,9 +284,29 @@ export class AuthController {
   }
 
   @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard)
   @Delete('oauth/:provider')
   async unlinkOAuth(@Request() req: any, @Param('provider') provider: string) {
-    const result = await this.authService.unlinkOAuthProvider(req.user.id, provider);
+    const result = await this.authService.unlinkOAuthProvider(
+      req.user.id,
+      provider,
+    );
+    return {
+      success: true,
+      message: result.message,
+      timestamp: new Date().toISOString(),
+    };
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Delete('account')
+  async deleteAccount(
+    @Request() req: any,
+    @Res({ passthrough: true }) res: any,
+  ) {
+    const result = await this.authService.deleteAccount(req.user.id);
+    res.clearCookie('access_token', { path: '/' });
+    res.clearCookie('refresh_token', { path: '/' });
     return {
       success: true,
       message: result.message,
@@ -265,7 +332,11 @@ export class AuthController {
   @Post('reset-password')
   async resetPassword(@Body() dto: ResetPasswordDto) {
     const code = dto.otp || dto.token || '';
-    const result = await this.authService.resetPassword(code, dto.newPassword, dto.email);
+    const result = await this.authService.resetPassword(
+      code,
+      dto.newPassword,
+      dto.email,
+    );
     return {
       success: true,
       message: result.message,
@@ -301,7 +372,10 @@ export class AuthController {
 
   @HttpCode(HttpStatus.OK)
   @Post('oauth/exchange')
-  async exchangeOAuthCode(@Body() dto: OAuthExchangeDto, @Res({ passthrough: true }) res: any) {
+  async exchangeOAuthCode(
+    @Body() dto: OAuthExchangeDto,
+    @Res({ passthrough: true }) res: any,
+  ) {
     const entry = this.oauthCodes.get(dto.code);
     this.oauthCodes.delete(dto.code);
     if (!entry || entry.expiresAt < Date.now()) {

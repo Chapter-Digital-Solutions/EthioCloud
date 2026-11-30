@@ -39,6 +39,7 @@ interface Deployment {
   prNumber?: number | null;
   url: string | null;
   buildLogs: string | null;
+  failureReason?: string | null;
   duration: number | null;
   createdAt: string;
 }
@@ -911,6 +912,12 @@ export default function ProjectDashboard({
                                 {dep.commitMessage || "Deployment"}
                               </span>
                             </div>
+
+                            {(dep.status === "ERROR" || dep.status === "FAILED") && dep.failureReason && (
+                              <p className="font-mono text-[11px] text-rose-400 bg-rose-500/10 border border-rose-500/25 rounded px-2.5 py-1 inline-block">
+                                {dep.failureReason}
+                              </p>
+                            )}
 
                             <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-[var(--text-muted)]">
                               <span className="inline-flex items-center gap-1">

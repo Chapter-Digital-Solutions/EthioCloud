@@ -13,7 +13,12 @@ import { DeploymentsGateway } from './deployments.gateway';
     }),
   ],
   controllers: [DeploymentsController],
-  providers: [DeploymentsService, AppRunnerService, DeploymentsProcessor, DeploymentsGateway],
+  providers: [
+    DeploymentsService,
+    AppRunnerService,
+    DeploymentsProcessor,
+    DeploymentsGateway,
+  ],
   exports: [DeploymentsService, AppRunnerService],
 })
 export class DeploymentsModule {}

@@ -72,7 +72,11 @@ export class OrgRoleGuard implements CanActivate {
         throw new ForbiddenException('User account not found.');
       }
 
-      const baseSlug = (user.firstName || user.email.split('@')[0] || 'workspace')
+      const baseSlug = (
+        user.firstName ||
+        user.email.split('@')[0] ||
+        'workspace'
+      )
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, '-');
       const org = await this.prisma.organization.create({
