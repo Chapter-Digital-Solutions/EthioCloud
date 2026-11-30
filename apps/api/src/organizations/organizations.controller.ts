@@ -73,6 +73,12 @@ export class OrganizationsController {
     return this.orgsService.inviteMember(id, dto.email, dto.role);
   }
 
+  @Delete(':id/invitations/:inviteId')
+  @RequireRole('OWNER')
+  revokeInvite(@Param('id') id: string, @Param('inviteId') inviteId: string) {
+    return this.orgsService.revokeInvitation(id, inviteId);
+  }
+
   @Patch(':id/members/:memberId/role')
   @RequireRole('OWNER')
   updateRole(
@@ -85,10 +91,7 @@ export class OrganizationsController {
 
   @Delete(':id/members/:memberId')
   @RequireRole('OWNER')
-  removeMember(
-    @Param('id') id: string,
-    @Param('memberId') memberId: string,
-  ) {
+  removeMember(@Param('id') id: string, @Param('memberId') memberId: string) {
     return this.orgsService.removeMember(id, memberId);
   }
 }

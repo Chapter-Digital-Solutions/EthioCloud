@@ -20,6 +20,10 @@ import {
   Server
 } from "lucide-react";
 import { useOrgRole } from "../../hooks/useOrgRole";
+import { PageContainer } from "../../components/console/PageContainer";
+import { PageHeader } from "../../components/console/PageHeader";
+import { StatCard } from "../../components/console/StatCard";
+import { EmptyState } from "../../components/console/EmptyState";
 
 interface StorageBucket {
   id: string;
@@ -135,99 +139,53 @@ export default function StorageList() {
   }
 
   return (
-    <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] font-sans py-8 px-4 sm:px-6 lg:px-8 antialiased">
-      <div className="max-w-7xl mx-auto space-y-6">
-        {/* Top Header */}
-        <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-4 pb-6 border-b border-[var(--border-hairline)]">
-          <div className="flex items-center gap-4">
-            <Link
-              href="/dashboard"
-              className="p-2 rounded-md bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-white transition"
-              title="Back to Dashboard"
-            >
-              <ArrowLeft className="w-4 h-4" />
-            </Link>
-            <div>
-              <div className="flex items-center gap-3">
-                <h1 className="text-2xl font-bold text-white tracking-tight flex items-center gap-2.5">
-                  <HardDrive className="w-6 h-6 text-[#10B981]" />
-                  Cloud Object Storage
-                </h1>
-                <span className="bg-blue-600/10 border border-blue-500/20 text-[#10B981] text-[10px] font-bold px-2 py-0.5 rounded-full uppercase">
-                  S3 API Compatible
-                </span>
-                <span className="bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-[10px] font-bold px-2 py-0.5 rounded-full flex items-center gap-1">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                  MinIO Cluster Online
-                </span>
-              </div>
-              <p className="text-xs text-[var(--text-muted)] mt-1">
-                Store, serve, and distribute static assets, user uploads, datasets, and backups across Ethiopian edge zones.
-              </p>
-            </div>
-          </div>
-
-          {canMutate && (
-            <div className="flex items-center gap-3">
-              <button
-                onClick={() => setShowCreateModal(true)}
-                className="flex items-center gap-2 semay-btn-primary font-semibold text-xs px-4 py-2.5 rounded-md shadow-lg shadow-blue-600/30 transition cursor-pointer"
-              >
-                <Plus className="w-4 h-4" />
-                <span>Create Storage Bucket</span>
-              </button>
-            </div>
-          )}
-        </div>
-
-        {/* 4 Stat Cards */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-md p-4 ">
-            <p className="text-[10px] uppercase font-bold text-[var(--text-muted)] tracking-wider">Total Buckets</p>
-            <p className="text-2xl font-black text-white mt-1">{buckets.length}</p>
-            <p className="text-[11px] text-[var(--text-muted)] mt-1">Active storage namespaces</p>
-          </div>
-
-          <div className="bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-md p-4 ">
-            <p className="text-[10px] uppercase font-bold text-[var(--text-muted)] tracking-wider">Allocated Capacity</p>
-            <p className="text-2xl font-black text-[#10B981] mt-1">{totalAllocatedGb} GB</p>
-            <p className="text-[11px] text-[var(--text-muted)] mt-1">Total provisioned volume</p>
-          </div>
-
-          <div className="bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-md p-4 ">
-            <p className="text-[10px] uppercase font-bold text-[var(--text-muted)] tracking-wider">Data Stored</p>
-            <p className="text-2xl font-black text-emerald-400 mt-1">{totalUsedMb} MB</p>
-            <p className="text-[11px] text-[var(--text-muted)] mt-1">Live customer object files</p>
-          </div>
-
-          <div className="bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-md p-4 ">
-            <p className="text-[10px] uppercase font-bold text-[var(--text-muted)] tracking-wider">Primary Region</p>
-            <p className="text-2xl font-black text-amber-400 mt-1">Addis Ababa 🇪🇹</p>
-            <p className="text-[11px] text-[var(--text-muted)] mt-1">Node ET-ADD-1 (0ms Latency)</p>
-          </div>
-        </div>
-
-        {/* Buckets List */}
-        {buckets.length === 0 ? (
-          <div className="bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-md p-12 text-center space-y-4 ">
-            <div className="w-14 h-14 rounded-md bg-blue-600/10 border border-blue-500/20 text-[#10B981] flex items-center justify-center mx-auto">
-              <HardDrive className="w-7 h-7" />
-            </div>
-            <div className="max-w-md mx-auto">
-              <h3 className="text-base font-bold text-white">No storage buckets created yet</h3>
-              <p className="text-xs text-[var(--text-muted)] mt-1 leading-relaxed">
-                Create your first S3-compatible bucket to start uploading images, media assets, documents, and production data.
-              </p>
-            </div>
+    <PageContainer>
+      <PageHeader
+        title="Storage"
+        description="S3-compatible MinIO buckets for static assets, uploads, and database backups."
+        action={
+          canMutate ? (
             <button
+              type="button"
               onClick={() => setShowCreateModal(true)}
-              className="inline-flex items-center gap-2 semay-btn-primary font-semibold text-xs px-5 py-2.5 rounded-md shadow-lg shadow-blue-600/30 transition cursor-pointer"
+              className="h-9 px-3.5 rounded-md semay-btn-primary text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
             >
-              <Plus className="w-4 h-4" />
-              <span>Create First Bucket</span>
+              <Plus className="w-3.5 h-3.5" />
+              <span>Create bucket</span>
             </button>
-          </div>
-        ) : (
+          ) : undefined
+        }
+      />
+
+      {/* 3 Real Stat Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 border border-[var(--border-hairline)] rounded-md bg-[var(--bg-surface)] divide-y sm:divide-y-0 sm:divide-x divide-[var(--border-hairline)]">
+        <StatCard label="Total buckets" value={buckets.length} />
+        <StatCard label="Allocated capacity" value={`${totalAllocatedGb} GB`} />
+        <StatCard label="Data stored" value={`${totalUsedMb} MB`} />
+      </div>
+
+      {/* Buckets List */}
+      {buckets.length === 0 ? (
+        <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)]">
+          <EmptyState
+            icon={<HardDrive className="w-5 h-5" />}
+            title="No storage buckets yet"
+            description="Create your first S3-compatible bucket to store images, assets, documents, and backups."
+            action={
+              canMutate ? (
+                <button
+                  type="button"
+                  onClick={() => setShowCreateModal(true)}
+                  className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-md semay-btn-primary text-xs font-semibold cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Create bucket</span>
+                </button>
+              ) : undefined
+            }
+          />
+        </div>
+      ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             {buckets.map((b) => {
               const usedPercent = Math.min(100, Math.round(((b.usedMb || 0) / b.sizeMb) * 100));
@@ -245,7 +203,7 @@ export default function StorageList() {
                         <div>
                           <Link
                             href={`/storage/${b.id}`}
-                            className="font-bold text-white text-sm hover:text-[#10B981] transition"
+                            className="font-semibold text-[var(--text-primary)] text-sm hover:text-[#0EA5E9] transition"
                           >
                             {b.name}
                           </Link>
@@ -304,7 +262,7 @@ export default function StorageList() {
                   <div className="flex items-center gap-2 pt-2 border-t border-[var(--border-hairline)]">
                     <Link
                       href={`/storage/${b.id}`}
-                      className="flex-1 flex items-center justify-center gap-1.5 py-2 rounded-md bg-blue-600/15 hover:bg-blue-600/30 border border-[#10B981]/30 text-[#10B981] hover:text-blue-300 font-semibold text-xs transition"
+                      className="flex-1 flex items-center justify-center gap-1.5 py-2 rounded-md semay-btn-secondary font-semibold text-xs transition"
                     >
                       <FolderOpen className="w-3.5 h-3.5" />
                       <span>Manage Files</span>
@@ -336,12 +294,12 @@ export default function StorageList() {
               </button>
 
               <div className="flex items-center gap-3 mb-4">
-                <div className="w-9 h-9 rounded-md bg-blue-600/20 border border-[#10B981]/30 text-[#10B981] flex items-center justify-center">
+                <div className="w-9 h-9 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-primary)] flex items-center justify-center">
                   <HardDrive className="w-4 h-4" />
                 </div>
                 <div>
-                  <h3 className="text-base font-bold text-white">Create S3 Storage Bucket</h3>
-                  <p className="text-xs text-[var(--text-muted)]">Deploy high-availability object storage in Addis Ababa</p>
+                  <h3 className="text-base font-semibold text-[var(--text-primary)]">Create S3 Storage Bucket</h3>
+                  <p className="text-xs text-[var(--text-muted)]">Provision S3-compatible object storage for your workspace</p>
                 </div>
               </div>
 
@@ -375,42 +333,42 @@ export default function StorageList() {
                     <button
                       type="button"
                       onClick={() => setTier("STARTER_1GB")}
-                      className={`p-3 rounded-md border text-left transition ${
+                      className={`p-3 rounded-md border text-left transition cursor-pointer ${
                         tier === "STARTER_1GB"
-                          ? "bg-blue-600/20 border-blue-500 text-white"
+                          ? "bg-[#0EA5E9]/10 border-[#0EA5E9] text-[var(--text-primary)]"
                           : "bg-[var(--bg-surface)] border-[var(--border-hairline)] text-[var(--text-muted)] hover:border-[var(--border-strong)]"
                       }`}
                     >
-                      <p className="font-bold text-xs text-white">Starter</p>
-                      <p className="text-[11px] text-[#10B981] font-semibold">1 GB</p>
+                      <p className="font-semibold text-xs text-[var(--text-primary)]">Starter</p>
+                      <p className="text-[11px] text-[var(--text-muted)] font-medium">1 GB</p>
                       <p className="text-[10px] text-[var(--text-muted)]">Free forever</p>
                     </button>
 
                     <button
                       type="button"
                       onClick={() => setTier("PRO_20GB")}
-                      className={`p-3 rounded-md border text-left transition ${
+                      className={`p-3 rounded-md border text-left transition cursor-pointer ${
                         tier === "PRO_20GB"
-                          ? "bg-blue-600/20 border-blue-500 text-white"
+                          ? "bg-[#0EA5E9]/10 border-[#0EA5E9] text-[var(--text-primary)]"
                           : "bg-[var(--bg-surface)] border-[var(--border-hairline)] text-[var(--text-muted)] hover:border-[var(--border-strong)]"
                       }`}
                     >
-                      <p className="font-bold text-xs text-white">Pro</p>
-                      <p className="text-[11px] text-emerald-400 font-semibold">20 GB</p>
+                      <p className="font-semibold text-xs text-[var(--text-primary)]">Pro</p>
+                      <p className="text-[11px] text-[var(--text-muted)] font-medium">20 GB</p>
                       <p className="text-[10px] text-[var(--text-muted)]">500 ETB / mo</p>
                     </button>
 
                     <button
                       type="button"
                       onClick={() => setTier("SCALE_100GB")}
-                      className={`p-3 rounded-md border text-left transition ${
+                      className={`p-3 rounded-md border text-left transition cursor-pointer ${
                         tier === "SCALE_100GB"
-                          ? "bg-blue-600/20 border-blue-500 text-white"
+                          ? "bg-[#0EA5E9]/10 border-[#0EA5E9] text-[var(--text-primary)]"
                           : "bg-[var(--bg-surface)] border-[var(--border-hairline)] text-[var(--text-muted)] hover:border-[var(--border-strong)]"
                       }`}
                     >
-                      <p className="font-bold text-xs text-white">Scale</p>
-                      <p className="text-[11px] text-[#10B981] font-semibold">100 GB</p>
+                      <p className="font-semibold text-xs text-[var(--text-primary)]">Scale</p>
+                      <p className="text-[11px] text-[var(--text-muted)] font-medium">100 GB</p>
                       <p className="text-[10px] text-[var(--text-muted)]">2,000 ETB / mo</p>
                     </button>
                   </div>
@@ -422,15 +380,15 @@ export default function StorageList() {
                     <button
                       type="button"
                       onClick={() => setIsPublic(true)}
-                      className={`p-2.5 rounded-md border flex items-center gap-2 transition ${
+                      className={`p-2.5 rounded-md border flex items-center gap-2 transition cursor-pointer ${
                         isPublic
-                          ? "bg-emerald-500/20 border-emerald-500 text-white"
+                          ? "bg-[#0EA5E9]/10 border-[#0EA5E9] text-[var(--text-primary)]"
                           : "bg-[var(--bg-surface)] border-[var(--border-hairline)] text-[var(--text-muted)]"
                       }`}
                     >
-                      <Globe className="w-4 h-4 text-emerald-400" />
+                      <Globe className="w-4 h-4 text-[var(--text-muted)]" />
                       <div className="text-left">
-                        <p className="font-bold text-xs text-white">Public CDN</p>
+                        <p className="font-semibold text-xs text-[var(--text-primary)]">Public CDN</p>
                         <p className="text-[10px] text-[var(--text-muted)]">Fast direct downloads</p>
                       </div>
                     </button>
@@ -438,15 +396,15 @@ export default function StorageList() {
                     <button
                       type="button"
                       onClick={() => setIsPublic(false)}
-                      className={`p-2.5 rounded-md border flex items-center gap-2 transition ${
+                      className={`p-2.5 rounded-md border flex items-center gap-2 transition cursor-pointer ${
                         !isPublic
-                          ? "bg-blue-600/20 border-blue-500 text-white"
+                          ? "bg-[#0EA5E9]/10 border-[#0EA5E9] text-[var(--text-primary)]"
                           : "bg-[var(--bg-surface)] border-[var(--border-hairline)] text-[var(--text-muted)]"
                       }`}
                     >
-                      <Lock className="w-4 h-4 text-[#10B981]" />
+                      <Lock className="w-4 h-4 text-[var(--text-muted)]" />
                       <div className="text-left">
-                        <p className="font-bold text-xs text-white">Private S3</p>
+                        <p className="font-semibold text-xs text-[var(--text-primary)]">Private S3</p>
                         <p className="text-[10px] text-[var(--text-muted)]">Signed URL access only</p>
                       </div>
                     </button>
@@ -473,7 +431,6 @@ export default function StorageList() {
             </div>
           </div>
         )}
-      </div>
-    </div>
+    </PageContainer>
   );
 }

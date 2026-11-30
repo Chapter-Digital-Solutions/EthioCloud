@@ -213,7 +213,9 @@ export class OrganizationsService {
         token,
       );
     } catch (err: any) {
-      this.logger.warn(`Could not send invite email to ${cleanEmail}: ${err.message}`);
+      this.logger.warn(
+        `Could not send invite email to ${cleanEmail}: ${err.message}`,
+      );
     }
 
     return invitation;
@@ -225,7 +227,11 @@ export class OrganizationsService {
       include: { organization: true },
     });
 
-    if (!invitation || invitation.acceptedAt || invitation.expiresAt < new Date()) {
+    if (
+      !invitation ||
+      invitation.acceptedAt ||
+      invitation.expiresAt < new Date()
+    ) {
       throw new BadRequestException('Invitation token is invalid or expired.');
     }
 
@@ -300,5 +306,18 @@ export class OrganizationsService {
       where: { id: memberId },
     });
     return { removed: true };
+  }
+
+  async revokeInvitation(orgId: string, inviteId: string) {
+    const invite = await this.prisma.organizationInvitation.findFirst({
+      where: { id: inviteId, organizationId: orgId, acceptedAt: null },
+    });
+    if (!invite) {
+      throw new NotFoundException('Pending invitation not found.');
+    }
+    await this.prisma.organizationInvitation.delete({
+      where: { id: inviteId },
+    });
+    return { revoked: true };
   }
 }

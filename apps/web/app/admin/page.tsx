@@ -1,8 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Shield, Users, Boxes, Database, HardDrive, AlertCircle } from "lucide-react";
+import { Shield, AlertCircle } from "lucide-react";
 import { ConsoleShell } from "../../components/console/ConsoleShell";
+import { PageContainer } from "../../components/console/PageContainer";
+import { PageHeader } from "../../components/console/PageHeader";
+import { StatCard } from "../../components/console/StatCard";
 import { api } from "../../lib/api";
 
 interface AdminOverview {
@@ -76,93 +79,53 @@ export default function AdminPage() {
 
   return (
     <ConsoleShell breadcrumb="Platform Admin">
-      <div className="space-y-8">
-        <section className="space-y-2 pb-6 border-b border-[var(--border-hairline)]">
-          <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-[#10B981]">
-            PLATFORM OPERATIONS
-          </p>
-          <h1
-            className="font-display font-bold tracking-tight text-[var(--text-primary)]"
-            style={{ fontSize: "clamp(1.75rem, 3vw, 2.35rem)", letterSpacing: "-0.03em" }}
-          >
-            Admin <span className="font-serif italic font-normal text-[#10B981]">Control</span> Plane.
-          </h1>
-          <p className="text-sm text-[var(--text-muted)]">
-            Monitor cluster usage, revenue, and manage user account access.
-          </p>
-        </section>
+      <PageContainer>
+        <div className="space-y-6">
+          <PageHeader
+            title="Platform Admin"
+            description="Monitor cluster usage, revenue, and manage user account access."
+          />
 
-        {errorMsg && (
-          <div className="flex items-center gap-2 rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs font-mono text-rose-400">
-            <AlertCircle className="w-4 h-4 shrink-0" />
-            <span>{errorMsg}</span>
-          </div>
-        )}
+          {errorMsg && (
+            <div className="flex items-center gap-2 rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-400">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
 
-        {overview && (
-          <section className="grid grid-cols-2 md:grid-cols-4 gap-3">
-            <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4">
-              <div className="flex items-center justify-between text-[var(--text-muted)]">
-                <span className="font-mono text-[10px] uppercase tracking-wider">Users</span>
-                <Users className="w-3.5 h-3.5 text-[#10B981]" />
+          {overview && (
+            <section className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              <StatCard
+                label="Users"
+                value={overview.users.total}
+                sublabel={`${overview.users.active} active · ${overview.users.suspended} suspended`}
+              />
+              <StatCard
+                label="Projects"
+                value={overview.projects.total}
+                sublabel={`${overview.deployments.ready} ready · ${overview.deployments.failed} failed`}
+              />
+              <StatCard
+                label="Infrastructure"
+                value={overview.databases + overview.buckets}
+                sublabel={`${overview.databases} DBs · ${overview.buckets} buckets`}
+              />
+              <StatCard
+                label="ETB Revenue"
+                value={`${overview.revenueEtb.toLocaleString()} ETB`}
+                sublabel="Verified Chapa settlements"
+              />
+            </section>
+          )}
+
+          <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden">
+            <div className="px-6 py-4 border-b border-[var(--border-hairline)] flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Shield className="w-4 h-4 text-[var(--text-muted)]" />
+                <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
+                  Registered Accounts
+                </h2>
               </div>
-              <p className="font-mono text-2xl font-bold text-[var(--text-primary)] mt-1">
-                {overview.users.total}
-              </p>
-              <p className="font-mono text-[10px] text-[var(--text-muted)] mt-1">
-                {overview.users.active} active · {overview.users.suspended} suspended
-              </p>
-            </div>
-
-            <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4">
-              <div className="flex items-center justify-between text-[var(--text-muted)]">
-                <span className="font-mono text-[10px] uppercase tracking-wider">Projects</span>
-                <Boxes className="w-3.5 h-3.5 text-[#10B981]" />
-              </div>
-              <p className="font-mono text-2xl font-bold text-[var(--text-primary)] mt-1">
-                {overview.projects.total}
-              </p>
-              <p className="font-mono text-[10px] text-[var(--text-muted)] mt-1">
-                {overview.deployments.ready} ready · {overview.deployments.failed} failed
-              </p>
-            </div>
-
-            <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4">
-              <div className="flex items-center justify-between text-[var(--text-muted)]">
-                <span className="font-mono text-[10px] uppercase tracking-wider">Infra</span>
-                <Database className="w-3.5 h-3.5 text-[#10B981]" />
-              </div>
-              <p className="font-mono text-2xl font-bold text-[var(--text-primary)] mt-1">
-                {overview.databases + overview.buckets}
-              </p>
-              <p className="font-mono text-[10px] text-[var(--text-muted)] mt-1">
-                {overview.databases} DBs · {overview.buckets} buckets
-              </p>
-            </div>
-
-            <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4">
-              <div className="flex items-center justify-between text-[var(--text-muted)]">
-                <span className="font-mono text-[10px] uppercase tracking-wider">ETB Revenue</span>
-                <HardDrive className="w-3.5 h-3.5 text-[#10B981]" />
-              </div>
-              <p className="font-mono text-2xl font-bold text-[#10B981] mt-1">
-                {overview.revenueEtb.toLocaleString()} ETB
-              </p>
-              <p className="font-mono text-[10px] text-[var(--text-muted)] mt-1">
-                Verified Chapa settlements
-              </p>
-            </div>
-          </section>
-        )}
-
-        <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden">
-          <div className="px-6 py-4 border-b border-[var(--border-hairline)] flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Shield className="w-4 h-4 text-[#10B981]" />
-              <h2 className="font-display text-sm font-bold text-[var(--text-primary)]">
-                Registered Accounts
-              </h2>
-            </div>
             <span className="font-mono text-[11px] text-[var(--text-muted)]">
               {users.length} accounts
             </span>
@@ -233,7 +196,8 @@ export default function AdminPage() {
             </div>
           )}
         </section>
-      </div>
+        </div>
+      </PageContainer>
     </ConsoleShell>
   );
 }

@@ -44,8 +44,14 @@ export class DatabasesService {
       endpoint,
       region: 'us-east-1',
       credentials: {
-        accessKeyId: process.env.MINIO_ACCESS_KEY || process.env.MINIO_ROOT_USER || 'admin',
-        secretAccessKey: process.env.MINIO_SECRET_KEY || process.env.MINIO_ROOT_PASSWORD || 'password',
+        accessKeyId:
+          process.env.MINIO_ACCESS_KEY ||
+          process.env.MINIO_ROOT_USER ||
+          'admin',
+        secretAccessKey:
+          process.env.MINIO_SECRET_KEY ||
+          process.env.MINIO_ROOT_PASSWORD ||
+          'password',
       },
       forcePathStyle: true,
     });
@@ -61,7 +67,10 @@ export class DatabasesService {
       child.on('error', reject);
       child.on('close', (code) => {
         if (code === 0) resolve(out.trim());
-        else reject(new Error(err.trim() || `Docker command exited with code ${code}`));
+        else
+          reject(
+            new Error(err.trim() || `Docker command exited with code ${code}`),
+          );
       });
     });
   }
@@ -76,14 +85,20 @@ export class DatabasesService {
       child.on('error', reject);
       child.on('close', (code) => {
         if (code === 0) resolve(Buffer.concat(chunks));
-        else reject(new Error(err.trim() || `Docker command exited with code ${code}`));
+        else
+          reject(
+            new Error(err.trim() || `Docker command exited with code ${code}`),
+          );
       });
     });
   }
 
   private execDockerWithInput(command: string, input: Buffer): Promise<string> {
     return new Promise((resolve, reject) => {
-      const child = spawn(command, { shell: true, stdio: ['pipe', 'pipe', 'pipe'] });
+      const child = spawn(command, {
+        shell: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
       let out = '';
       let err = '';
       child.stdout?.on('data', (d) => (out += d.toString()));
@@ -91,7 +106,10 @@ export class DatabasesService {
       child.on('error', reject);
       child.on('close', (code) => {
         if (code === 0) resolve(out.trim());
-        else reject(new Error(err.trim() || `Docker command exited with code ${code}`));
+        else
+          reject(
+            new Error(err.trim() || `Docker command exited with code ${code}`),
+          );
       });
       child.stdin?.write(input);
       child.stdin?.end();
@@ -182,7 +200,9 @@ export class DatabasesService {
       cpuLimit,
       memoryLimitMb,
     }).catch((err) => {
-      this.logger.error(`Database provisioning failed for ${instance.id}: ${err.message}`);
+      this.logger.error(
+        `Database provisioning failed for ${instance.id}: ${err.message}`,
+      );
     });
 
     return {
@@ -207,8 +227,8 @@ export class DatabasesService {
     },
   ) {
     try {
-      await this.execDocker(`docker network inspect ${DOCKER_NETWORK}`).catch(() =>
-        this.execDocker(`docker network create ${DOCKER_NETWORK}`),
+      await this.execDocker(`docker network inspect ${DOCKER_NETWORK}`).catch(
+        () => this.execDocker(`docker network create ${DOCKER_NETWORK}`),
       );
       await this.execDocker(`docker volume create ${opts.volumeName}`);
 
@@ -231,7 +251,9 @@ export class DatabasesService {
           status: 'ACTIVE',
         },
       });
-      this.logger.log(`Provisioned real ${type} container ${containerId.slice(0, 12)} on port ${opts.hostPort} (${opts.cpuLimit} vCPU / ${opts.memoryLimitMb}MB)`);
+      this.logger.log(
+        `Provisioned real ${type} container ${containerId.slice(0, 12)} on port ${opts.hostPort} (${opts.cpuLimit} vCPU / ${opts.memoryLimitMb}MB)`,
+      );
     } catch (err: any) {
       await this.prisma.databaseInstance.update({
         where: { id: instanceId },
@@ -268,13 +290,19 @@ export class DatabasesService {
     return this.decryptInstance(db);
   }
 
-  async controlContainer(userId: string, id: string, action: 'start' | 'stop' | 'restart') {
+  async controlContainer(
+    userId: string,
+    id: string,
+    action: 'start' | 'stop' | 'restart',
+  ) {
     const db = await this.prisma.databaseInstance.findFirst({
       where: { id, ownerId: userId },
     });
     if (!db) throw new NotFoundException('Database instance not found');
     if (!db.containerId) {
-      throw new BadRequestException('No Docker container attached to this database.');
+      throw new BadRequestException(
+        'No Docker container attached to this database.',
+      );
     }
 
     await this.execDocker(`docker ${action} ${db.containerId}`);
@@ -294,7 +322,9 @@ export class DatabasesService {
     });
     if (!rawDb) throw new NotFoundException('Database instance not found');
     if (!rawDb.containerId) {
-      throw new BadRequestException('Cannot back up a database without a running container.');
+      throw new BadRequestException(
+        'Cannot back up a database without a running container.',
+      );
     }
 
     const password = this.encryption.decrypt(rawDb.password);
@@ -374,7 +404,9 @@ export class DatabasesService {
       await this.execDocker(`docker network inspect ${projectNet}`).catch(() =>
         this.execDocker(`docker network create --driver bridge ${projectNet}`),
       );
-      await this.execDocker(`docker network connect ${projectNet} ${db.containerId}`).catch(() => {});
+      await this.execDocker(
+        `docker network connect ${projectNet} ${db.containerId}`,
+      ).catch(() => {});
     }
 
     await this.prisma.environmentVariable.upsert({
@@ -448,7 +480,9 @@ export class DatabasesService {
     });
     if (!rawDb) throw new NotFoundException('Database instance not found');
     if (!rawDb.containerId) {
-      throw new BadRequestException('Cannot restore to a database without an active container.');
+      throw new BadRequestException(
+        'Cannot restore to a database without an active container.',
+      );
     }
 
     const backup = await this.prisma.databaseBackup.findFirst({
@@ -544,7 +578,12 @@ export class DatabasesService {
     return this.decryptInstance(updated);
   }
 
-  async updateResources(userId: string, id: string, cpuLimit?: number, memoryLimitMb?: number) {
+  async updateResources(
+    userId: string,
+    id: string,
+    cpuLimit?: number,
+    memoryLimitMb?: number,
+  ) {
     const db = await this.prisma.databaseInstance.findFirst({
       where: { id, ownerId: userId },
     });
@@ -554,7 +593,9 @@ export class DatabasesService {
     const mem = memoryLimitMb ? Number(memoryLimitMb) : db.memoryLimitMb || 512;
 
     if (db.containerId) {
-      await this.execDocker(`docker update --cpus=${cpu} --memory=${mem}m ${db.containerId}`).catch(() => {});
+      await this.execDocker(
+        `docker update --cpus=${cpu} --memory=${mem}m ${db.containerId}`,
+      ).catch(() => {});
     }
 
     const updated = await this.prisma.databaseInstance.update({
@@ -574,10 +615,15 @@ export class DatabasesService {
       await this.execDocker(`docker rm -f ${db.containerId}`).catch(() => {});
     }
     if (db.volumeName) {
-      await this.execDocker(`docker volume rm ${db.volumeName}`).catch(() => {});
+      await this.execDocker(`docker volume rm ${db.volumeName}`).catch(
+        () => {},
+      );
     }
 
     await this.prisma.databaseInstance.delete({ where: { id } });
-    return { success: true, message: 'Database container and volume removed successfully' };
+    return {
+      success: true,
+      message: 'Database container and volume removed successfully',
+    };
   }
 }

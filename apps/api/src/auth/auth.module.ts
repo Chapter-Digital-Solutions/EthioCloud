@@ -4,6 +4,8 @@ import { UsersModule } from '../users/users.module';
 import { PassportModule } from '@nestjs/passport';
 import { JwtModule } from '@nestjs/jwt';
 import { AuthController } from './auth.controller';
+import { ApiKeysController } from './api-keys/api-keys.controller';
+import { ApiKeysService } from './api-keys/api-keys.service';
 import { JwtStrategy } from './strategies/jwt.strategy';
 import { GoogleStrategy } from './strategies/google.strategy';
 import { GithubStrategy } from './strategies/github.strategy';
@@ -15,12 +17,20 @@ import { GithubStrategy } from './strategies/github.strategy';
     JwtModule.registerAsync({
       useFactory: () => ({
         secret: process.env.JWT_SECRET || 'semay-super-secret-key-2026',
-        signOptions: { expiresIn: (process.env.JWT_ACCESS_EXPIRES_IN || '15m') as any },
+        signOptions: {
+          expiresIn: (process.env.JWT_ACCESS_EXPIRES_IN || '15m') as any,
+        },
       }),
     }),
   ],
-  providers: [AuthService, JwtStrategy, GoogleStrategy, GithubStrategy],
-  controllers: [AuthController],
-  exports: [AuthService],
+  providers: [
+    AuthService,
+    ApiKeysService,
+    JwtStrategy,
+    GoogleStrategy,
+    GithubStrategy,
+  ],
+  controllers: [AuthController, ApiKeysController],
+  exports: [AuthService, ApiKeysService],
 })
 export class AuthModule {}

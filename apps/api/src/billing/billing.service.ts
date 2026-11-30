@@ -128,7 +128,9 @@ export class BillingService implements OnModuleInit {
       (sub.status !== 'ACTIVE' ||
         (sub.currentPeriodEnd && sub.currentPeriodEnd.getTime() < Date.now()))
     ) {
-      const freePlan = await this.prisma.plan.findUnique({ where: { id: 'free' } });
+      const freePlan = await this.prisma.plan.findUnique({
+        where: { id: 'free' },
+      });
       if (freePlan) {
         return { ...sub, plan: freePlan, effectivePlanId: 'free' };
       }
@@ -139,21 +141,25 @@ export class BillingService implements OnModuleInit {
 
   async getSubscriptionSummary(userId: string) {
     const sub = await this.getOrCreateSubscription(userId);
-    const [projectsCount, databasesCount, buckets, payments] = await Promise.all([
-      this.prisma.project.count({ where: { ownerId: userId } }),
-      this.prisma.databaseInstance.count({ where: { ownerId: userId } }),
-      this.prisma.storageBucket.findMany({
-        where: { ownerId: userId },
-        select: { sizeMb: true, usedMb: true },
-      }),
-      this.prisma.paymentTransaction.findMany({
-        where: { userId },
-        orderBy: { createdAt: 'desc' },
-        take: 10,
-      }),
-    ]);
+    const [projectsCount, databasesCount, buckets, payments] =
+      await Promise.all([
+        this.prisma.project.count({ where: { ownerId: userId } }),
+        this.prisma.databaseInstance.count({ where: { ownerId: userId } }),
+        this.prisma.storageBucket.findMany({
+          where: { ownerId: userId },
+          select: { sizeMb: true, usedMb: true },
+        }),
+        this.prisma.paymentTransaction.findMany({
+          where: { userId },
+          orderBy: { createdAt: 'desc' },
+          take: 10,
+        }),
+      ]);
 
-    const allocatedStorageMb = buckets.reduce((sum, b) => sum + (b.sizeMb || 0), 0);
+    const allocatedStorageMb = buckets.reduce(
+      (sum, b) => sum + (b.sizeMb || 0),
+      0,
+    );
     const usedStorageMb = buckets.reduce((sum, b) => sum + (b.usedMb || 0), 0);
 
     return {
@@ -251,7 +257,10 @@ export class BillingService implements OnModuleInit {
       select: { sizeMb: true },
     });
 
-    const currentAllocatedMb = buckets.reduce((sum, b) => sum + (b.sizeMb || 0), 0);
+    const currentAllocatedMb = buckets.reduce(
+      (sum, b) => sum + (b.sizeMb || 0),
+      0,
+    );
     if (
       plan.maxStorageMb >= 0 &&
       currentAllocatedMb + additionalMb > plan.maxStorageMb
@@ -272,7 +281,10 @@ export class BillingService implements OnModuleInit {
     });
 
     const currentUsedMb = buckets.reduce((sum, b) => sum + (b.usedMb || 0), 0);
-    if (plan.maxStorageMb >= 0 && currentUsedMb + fileSizeMb > plan.maxStorageMb) {
+    if (
+      plan.maxStorageMb >= 0 &&
+      currentUsedMb + fileSizeMb > plan.maxStorageMb
+    ) {
       throw new ForbiddenException(
         `Storage upload quota exceeded for your ${plan.name} plan (${(currentUsedMb + fileSizeMb).toFixed(2)} MB > ${plan.maxStorageMb} MB). Upgrade your plan for more storage.`,
       );
@@ -280,7 +292,11 @@ export class BillingService implements OnModuleInit {
   }
 
   async initiateCheckout(userId: string, dto: CreateCheckoutDto) {
-    const targetPlanId = (dto.planId || dto.planTier?.toLowerCase() || '').trim();
+    const targetPlanId = (
+      dto.planId ||
+      dto.planTier?.toLowerCase() ||
+      ''
+    ).trim();
     if (!targetPlanId) {
       throw new BadRequestException('planId or planTier is required.');
     }
@@ -336,28 +352,35 @@ export class BillingService implements OnModuleInit {
     let isSandbox = true;
 
     if (chapaSecret && chapaSecret !== 'sandbox-mock') {
-      const response = await fetch('https://api.chapa.co/v1/transaction/initialize', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${chapaSecret}`,
-          'Content-Type': 'application/json',
+      const response = await fetch(
+        'https://api.chapa.co/v1/transaction/initialize',
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${chapaSecret}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            amount: String(plan.priceEtb),
+            currency: 'ETB',
+            email: user.email,
+            first_name: user.firstName,
+            last_name: user.lastName,
+            tx_ref: txRef,
+            callback_url: `${apiUrl}/api/v1/billing/webhooks/chapa`,
+            return_url: `${frontendUrl}/billing?tx_ref=${txRef}`,
+            'customization[title]': `Semay ${plan.name} Plan`,
+            'customization[description]': `Monthly subscription for Semay ${plan.name}`,
+          }),
         },
-        body: JSON.stringify({
-          amount: String(plan.priceEtb),
-          currency: 'ETB',
-          email: user.email,
-          first_name: user.firstName,
-          last_name: user.lastName,
-          tx_ref: txRef,
-          callback_url: `${apiUrl}/api/v1/billing/webhooks/chapa`,
-          return_url: `${frontendUrl}/billing?tx_ref=${txRef}`,
-          'customization[title]': `Semay ${plan.name} Plan`,
-          'customization[description]': `Monthly subscription for Semay ${plan.name}`,
-        }),
-      });
+      );
 
       const data: any = await response.json().catch(() => ({}));
-      if (!response.ok || data?.status !== 'success' || !data?.data?.checkout_url) {
+      if (
+        !response.ok ||
+        data?.status !== 'success' ||
+        !data?.data?.checkout_url
+      ) {
         throw new BadRequestException(
           data?.message || 'Failed to initialize Chapa checkout session.',
         );
@@ -518,7 +541,9 @@ export class BillingService implements OnModuleInit {
     });
 
     const periodStart = new Date();
-    const periodEnd = new Date(periodStart.getTime() + 30 * 24 * 60 * 60 * 1000);
+    const periodEnd = new Date(
+      periodStart.getTime() + 30 * 24 * 60 * 60 * 1000,
+    );
 
     await this.prisma.subscription.upsert({
       where: { userId: tx.userId },
@@ -551,8 +576,14 @@ export class BillingService implements OnModuleInit {
     }
 
     const chapaSecret = process.env.CHAPA_SECRET_KEY;
-    if (chapaSecret && !chapaSecret.startsWith('CHASECK_TEST') && chapaSecret !== 'sandbox-mock') {
-      throw new ForbiddenException('Sandbox simulation is disabled in live mode.');
+    if (
+      chapaSecret &&
+      !chapaSecret.startsWith('CHASECK_TEST') &&
+      chapaSecret !== 'sandbox-mock'
+    ) {
+      throw new ForbiddenException(
+        'Sandbox simulation is disabled in live mode.',
+      );
     }
 
     const payload = JSON.stringify({
@@ -595,7 +626,11 @@ export class BillingService implements OnModuleInit {
         },
       );
       const data: any = await response.json().catch(() => ({}));
-      if (response.ok && data?.status === 'success' && data?.data?.status === 'success') {
+      if (
+        response.ok &&
+        data?.status === 'success' &&
+        data?.data?.status === 'success'
+      ) {
         await this.markTransactionSucceeded(
           tx.id,
           data.data.reference || null,

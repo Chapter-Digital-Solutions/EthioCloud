@@ -49,10 +49,14 @@ export class DomainsService {
       .replace(/\/.*$/, '');
 
     if (!domain || !domain.includes('.')) {
-      throw new BadRequestException('Please enter a valid domain name (e.g. app.yourdomain.com).');
+      throw new BadRequestException(
+        'Please enter a valid domain name (e.g. app.yourdomain.com).',
+      );
     }
 
-    const existing = await this.prisma.customDomain.findUnique({ where: { domain } });
+    const existing = await this.prisma.customDomain.findUnique({
+      where: { domain },
+    });
     if (existing) {
       throw new ConflictException(`Domain '${domain}' is already registered.`);
     }
@@ -92,19 +96,30 @@ export class DomainsService {
     const expectedTarget = this.proxy.getSubdomainHost(record.project.name);
 
     // Allow .localhost / .local domains to verify directly in local dev
-    if (record.domain.endsWith('.localhost') || record.domain.endsWith('.local')) {
+    if (
+      record.domain.endsWith('.localhost') ||
+      record.domain.endsWith('.local')
+    ) {
       dnsVerified = true;
     } else {
       try {
         const cnames = await dns.promises.resolveCname(record.domain);
-        if (cnames.some((c) => c.toLowerCase().includes(expectedTarget) || c.toLowerCase().includes('semay'))) {
+        if (
+          cnames.some(
+            (c) =>
+              c.toLowerCase().includes(expectedTarget) ||
+              c.toLowerCase().includes('semay'),
+          )
+        ) {
           dnsVerified = true;
         }
       } catch {}
 
       if (!dnsVerified) {
         try {
-          const txtRecords = await dns.promises.resolveTxt(`_semay.${record.domain}`);
+          const txtRecords = await dns.promises.resolveTxt(
+            `_semay.${record.domain}`,
+          );
           const flat = txtRecords.flat();
           if (flat.includes(record.verificationToken)) {
             dnsVerified = true;
@@ -133,6 +148,38 @@ export class DomainsService {
         sslStatus: 'SECURED',
       },
     });
+  }
+
+  async setRedirect(
+    userId: string,
+    domainId: string,
+    targetDomain: string,
+    statusCode = 301,
+  ) {
+    const record = await this.prisma.customDomain.findFirst({
+      where: { id: domainId, project: { ownerId: userId } },
+    });
+    if (!record) throw new NotFoundException('Custom domain not found');
+
+    const cleanTarget = targetDomain.trim().toLowerCase().replace(/\/+$/, '');
+    if (!cleanTarget || cleanTarget === record.domain) {
+      throw new BadRequestException(
+        'Please provide a valid target domain different from the source domain.',
+      );
+    }
+
+    const registered = await this.proxy.registerRedirect(
+      record.domain,
+      cleanTarget,
+      statusCode,
+    );
+    return {
+      success: true,
+      domain: record.domain,
+      redirectTo: cleanTarget,
+      statusCode: statusCode === 302 ? 302 : 301,
+      proxySynced: registered,
+    };
   }
 
   async removeDomain(userId: string, domainId: string) {

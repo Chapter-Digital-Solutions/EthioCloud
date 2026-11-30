@@ -25,12 +25,12 @@ export function ResourceMetricsPanel({ metrics, loading }: Props) {
   ];
 
   return (
-    <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 space-y-5">
+    <section className="space-y-4">
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <Activity className="w-4 h-4 text-[#10B981]" />
-          <h2 className="font-display text-sm font-bold text-[var(--text-primary)]">
-            Resource Usage
+          <Activity className="w-4 h-4 text-[#0EA5E9]" />
+          <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
+            Resource usage
           </h2>
         </div>
 
@@ -42,7 +42,7 @@ export function ResourceMetricsPanel({ metrics, loading }: Props) {
               onClick={() => setWindowRange(range)}
               className={`px-2 py-0.5 rounded-xs cursor-pointer ${
                 windowRange === range
-                  ? "bg-[#10B981] text-black font-semibold"
+                  ? "bg-[#0EA5E9] text-white font-semibold"
                   : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
               }`}
             >
@@ -63,15 +63,15 @@ export function ResourceMetricsPanel({ metrics, loading }: Props) {
           <div className="space-y-3">
             {bars.map((bar) => (
               <div key={bar.label} className="space-y-1">
-                <div className="flex items-center justify-between font-mono text-xs">
+                <div className="flex items-center justify-between text-xs">
                   <span className="text-[var(--text-muted)]">{bar.label}</span>
-                  <span className="text-[var(--text-primary)] font-semibold">
-                    {bar.value > 0 ? `${bar.value}%` : "0% · Idle"}
+                  <span className="font-mono text-[var(--text-primary)] font-medium">
+                    {bar.value}%
                   </span>
                 </div>
                 <div className="h-1.5 rounded-full bg-[var(--bg-canvas)] overflow-hidden border border-[var(--border-hairline)]">
                   <div
-                    className="h-full bg-[#10B981] transition-all"
+                    className="h-full bg-[#0EA5E9] transition-all"
                     style={{ width: `${Math.min(100, Math.max(0, bar.value))}%` }}
                   />
                 </div>
@@ -80,12 +80,14 @@ export function ResourceMetricsPanel({ metrics, loading }: Props) {
           </div>
 
           <div className="pt-3 border-t border-[var(--border-hairline)] space-y-2">
-            <div className="flex items-center justify-between font-mono text-[10px] text-[var(--text-muted)]">
-              <span>DEPLOYMENT ACTIVITY ({windowRange.toUpperCase()})</span>
-              <span>{metrics?.monitoring.activeContainers ?? 0} active containers</span>
+            <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
+              <span>Deployment activity ({windowRange})</span>
+              <span className="font-mono text-[11px]">
+                {metrics?.monitoring.activeContainers ?? 0} active
+              </span>
             </div>
             {activity.length === 0 ? (
-              <p className="font-mono text-[11px] text-[var(--text-muted)] py-3 text-center">
+              <p className="text-xs text-[var(--text-muted)] py-3 text-center">
                 No telemetry recorded yet.
               </p>
             ) : (
@@ -98,8 +100,10 @@ export function ResourceMetricsPanel({ metrics, loading }: Props) {
                   >
                     <div className="w-full bg-[var(--bg-canvas)] rounded-xs h-12 flex items-end overflow-hidden">
                       <div
-                        className="w-full bg-[#10B981]/80 rounded-xs"
-                        style={{ height: `${Math.max(6, (pt.count / maxCount) * 100)}%` }}
+                        className="w-full bg-[#0EA5E9]/85 rounded-xs"
+                        style={{
+                          height: pt.count === 0 ? "0px" : `${(pt.count / maxCount) * 100}%`,
+                        }}
                       />
                     </div>
                     <span className="font-mono text-[9px] text-[var(--text-muted)]">

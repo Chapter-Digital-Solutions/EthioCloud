@@ -1,0 +1,54 @@
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  Post,
+  Request,
+  UseGuards,
+} from '@nestjs/common';
+import { ArrayNotEmpty, IsArray, IsNotEmpty, IsString } from 'class-validator';
+import { JwtAuthGuard } from '../guards/jwt-auth.guard';
+import { OrgRoleGuard, RequireRole } from '../guards/org-role.guard';
+import { ApiKeysService } from './api-keys.service';
+
+class CreateApiKeyDto {
+  @IsString()
+  @IsNotEmpty()
+  name: string;
+
+  @IsArray()
+  @ArrayNotEmpty()
+  @IsString({ each: true })
+  scopes: string[];
+}
+
+@UseGuards(JwtAuthGuard, OrgRoleGuard)
+@Controller('api-keys')
+export class ApiKeysController {
+  constructor(private readonly apiKeysService: ApiKeysService) {}
+
+  @Post()
+  @RequireRole('OWNER', 'DEVELOPER')
+  create(@Request() req: any, @Body() dto: CreateApiKeyDto) {
+    return this.apiKeysService.createKey(
+      req.organizationId,
+      req.user.id,
+      dto.name,
+      dto.scopes,
+    );
+  }
+
+  @Get()
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  list(@Request() req: any) {
+    return this.apiKeysService.listKeys(req.organizationId);
+  }
+
+  @Delete(':id')
+  @RequireRole('OWNER', 'DEVELOPER')
+  revoke(@Request() req: any, @Param('id') id: string) {
+    return this.apiKeysService.revokeKey(req.organizationId, id);
+  }
+}

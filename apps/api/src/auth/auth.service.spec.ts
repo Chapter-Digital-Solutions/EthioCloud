@@ -30,7 +30,10 @@ describe('AuthService', () => {
         );
       }),
       createUser: jest.fn((data) => {
-        const user = { id: `user-${Object.keys(usersByEmail).length + 1}`, ...data };
+        const user = {
+          id: `user-${Object.keys(usersByEmail).length + 1}`,
+          ...data,
+        };
         usersByEmail[data.email] = user;
         return Promise.resolve(user);
       }),
@@ -50,7 +53,9 @@ describe('AuthService', () => {
       },
       verificationToken: {
         deleteMany: jest.fn(({ where }) => {
-          verificationTokens = verificationTokens.filter((t) => t.email !== where.email);
+          verificationTokens = verificationTokens.filter(
+            (t) => t.email !== where.email,
+          );
           return Promise.resolve({ count: 1 });
         }),
         create: jest.fn(({ data }) => {
@@ -74,18 +79,26 @@ describe('AuthService', () => {
       },
       refreshToken: {
         create: jest.fn(({ data }) => {
-          const row = { id: `rt-${Object.keys(refreshTokensByHash).length + 1}`, revokedAt: null, ...data };
+          const row = {
+            id: `rt-${Object.keys(refreshTokensByHash).length + 1}`,
+            revokedAt: null,
+            ...data,
+          };
           refreshTokensByHash[data.tokenHash] = row;
           return Promise.resolve(row);
         }),
         findUnique: jest.fn(({ where }) => {
           const row = refreshTokensByHash[where.tokenHash];
           if (!row) return Promise.resolve(null);
-          const user = Object.values(usersByEmail).find((u) => u.id === row.userId);
+          const user = Object.values(usersByEmail).find(
+            (u) => u.id === row.userId,
+          );
           return Promise.resolve({ ...row, user });
         }),
         update: jest.fn(({ where, data }) => {
-          const row = Object.values(refreshTokensByHash).find((r) => r.id === where.id);
+          const row = Object.values(refreshTokensByHash).find(
+            (r) => r.id === where.id,
+          );
           if (row) Object.assign(row, data);
           return Promise.resolve(row);
         }),
@@ -163,12 +176,17 @@ describe('AuthService', () => {
     // Suspended user fails login
     usersByEmail['abebe@semay.et'].status = 'SUSPENDED';
     await expect(
-      service.login({ email: 'abebe@semay.et', password: 'StrongPassword123!' }),
+      service.login({
+        email: 'abebe@semay.et',
+        password: 'StrongPassword123!',
+      }),
     ).rejects.toThrow(ForbiddenException);
     usersByEmail['abebe@semay.et'].status = 'ACTIVE';
 
     // Refresh token rotation
-    const rotated = await service.refreshAccessToken(loginSession.refresh_token);
+    const rotated = await service.refreshAccessToken(
+      loginSession.refresh_token,
+    );
     expect(rotated.refresh_token).not.toBe(loginSession.refresh_token);
 
     // Reusing old refresh token fails

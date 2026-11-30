@@ -69,7 +69,10 @@ describe('BillingService (Plan Limits & Chapa Sandbox Webhook)', () => {
       },
       paymentTransaction: {
         create: jest.fn(({ data }) => {
-          const row = { id: `tx-${Object.keys(paymentRows).length + 1}`, ...data };
+          const row = {
+            id: `tx-${Object.keys(paymentRows).length + 1}`,
+            ...data,
+          };
           paymentRows[data.txRef] = row;
           return Promise.resolve(row);
         }),
@@ -138,7 +141,9 @@ describe('BillingService (Plan Limits & Chapa Sandbox Webhook)', () => {
     ).rejects.toThrow(ForbiddenException);
 
     // Managed databases: Free allows 1, blocks 2nd
-    await expect(service.assertCanCreateDatabase('user-1')).resolves.toBeUndefined();
+    await expect(
+      service.assertCanCreateDatabase('user-1'),
+    ).resolves.toBeUndefined();
     databaseCount = 1;
     await expect(service.assertCanCreateDatabase('user-1')).rejects.toThrow(
       ForbiddenException,
@@ -148,9 +153,9 @@ describe('BillingService (Plan Limits & Chapa Sandbox Webhook)', () => {
     await expect(
       service.assertCanAllocateStorage('user-1', 20480),
     ).rejects.toThrow(ForbiddenException);
-    await expect(
-      service.assertCanUploadFile('user-1', 1025),
-    ).rejects.toThrow(ForbiddenException);
+    await expect(service.assertCanUploadFile('user-1', 1025)).rejects.toThrow(
+      ForbiddenException,
+    );
   });
 
   it('rejects Chapa webhooks with invalid or missing HMAC signature', async () => {
@@ -217,7 +222,9 @@ describe('BillingService (Plan Limits & Chapa Sandbox Webhook)', () => {
     await expect(
       service.assertCanCreateProject('user-1', 2048, 1.0),
     ).resolves.toBeUndefined();
-    await expect(service.assertCanCreateDatabase('user-1')).resolves.toBeUndefined();
+    await expect(
+      service.assertCanCreateDatabase('user-1'),
+    ).resolves.toBeUndefined();
     await expect(
       service.assertCanAllocateStorage('user-1', 20480),
     ).resolves.toBeUndefined();

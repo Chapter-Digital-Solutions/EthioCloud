@@ -1,7 +1,16 @@
-import { Controller, Post, Get, Param, Body, UseGuards, Request } from '@nestjs/common';
+import {
+  Controller,
+  Post,
+  Get,
+  Param,
+  Body,
+  UseGuards,
+  Request,
+} from '@nestjs/common';
 import { DeploymentsService, TriggerDeployDto } from './deployments.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { OrgRoleGuard, RequireRole } from '../auth/guards/org-role.guard';
+import { DeployRateLimitGuard } from '../common/guards/deploy-rate-limit.guard';
 
 @UseGuards(JwtAuthGuard, OrgRoleGuard)
 @Controller('deployments')
@@ -9,6 +18,7 @@ export class DeploymentsController {
   constructor(private readonly deploymentsService: DeploymentsService) {}
 
   @Post('project/:projectId')
+  @UseGuards(DeployRateLimitGuard)
   @RequireRole('OWNER', 'DEVELOPER')
   triggerProjectDeployment(
     @Param('projectId') projectId: string,
@@ -18,12 +28,14 @@ export class DeploymentsController {
   }
 
   @Post(':id/rollback')
+  @UseGuards(DeployRateLimitGuard)
   @RequireRole('OWNER', 'DEVELOPER')
   rollback(@Request() req: any, @Param('id') id: string) {
     return this.deploymentsService.rollback(req.user.id, id);
   }
 
   @Post(':id/redeploy')
+  @UseGuards(DeployRateLimitGuard)
   @RequireRole('OWNER', 'DEVELOPER')
   redeploy(@Request() req: any, @Param('id') id: string) {
     return this.deploymentsService.redeploy(req.user.id, id);

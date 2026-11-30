@@ -18,6 +18,8 @@ import {
 } from "lucide-react";
 import { api } from "../../lib/api";
 import { ConsoleShell } from "../../components/console/ConsoleShell";
+import { PageContainer } from "../../components/console/PageContainer";
+import { PageHeader } from "../../components/console/PageHeader";
 
 interface Repository {
   id: string;
@@ -364,48 +366,20 @@ export default function NewProject() {
 
   return (
     <ConsoleShell breadcrumb="New Deployment">
-      <div className="space-y-8">
-        {/* Header */}
-        <section className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-6 border-b border-[var(--border-hairline)]">
-          <div className="space-y-2">
-            <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-[#10B981]">
-              GIT-TO-CLOUD PROVISIONING
-            </p>
-            <h1
-              className="font-display font-bold tracking-tight text-[var(--text-primary)]"
-              style={{
-                fontSize: "clamp(1.85rem, 3.2vw, 2.5rem)",
-                letterSpacing: "-0.03em",
-              }}
-            >
-              Deploy a{" "}
-              <span className="font-serif italic font-normal text-[#10B981]">
-                new
-              </span>{" "}
-              service.
-            </h1>
-            <p className="text-sm text-[var(--text-muted)]">
-              Import a GitHub repository or specify a Git URL to build and route on Addis Ababa edge nodes.
-            </p>
-          </div>
-          <Link
-            href="/dashboard"
-            className="h-9 px-3.5 rounded-md semay-btn-secondary inline-flex items-center text-xs font-mono text-[var(--text-muted)] hover:text-[var(--text-primary)] shrink-0"
-          >
-            &larr; Overview
-          </Link>
-        </section>
+      <PageContainer>
+        <div className="space-y-6">
+          <PageHeader
+            title="New project"
+            description="Import a GitHub repository or specify a Git URL to build and deploy."
+          />
 
-        {/* One-Click Starter Templates */}
-        <section className="space-y-3">
-          <div className="flex items-center justify-between">
-            <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-[var(--text-muted)]">
-              ONE-CLICK STARTER TEMPLATES
-            </p>
-            <span className="font-mono text-[11px] text-[#10B981]">
-              Deploy in &lt; 2 mins
-            </span>
-          </div>
+          {/* One-Click Starter Templates */}
+          <section className="space-y-3">
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-medium text-[var(--text-muted)]">
+                Starter templates
+              </p>
+            </div>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             {STARTER_TEMPLATES.map((tpl) => (
               <div
@@ -864,7 +838,8 @@ export default function NewProject() {
             </div>
           </form>
         </div>
-      </div>
+        </div>
+      </PageContainer>
     </ConsoleShell>
   );
 }

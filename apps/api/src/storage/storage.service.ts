@@ -1,4 +1,10 @@
-import { Injectable, NotFoundException, ConflictException, ForbiddenException, Logger } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  ConflictException,
+  ForbiddenException,
+  Logger,
+} from '@nestjs/common';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { EncryptionService } from '../common/crypto/encryption.service';
 import { BillingService } from '../billing/billing.service';
@@ -36,8 +42,12 @@ export class StorageService {
     this.endpoint = rawEndpoint.startsWith('http')
       ? rawEndpoint
       : `${protocol}://${rawEndpoint}:${port}`;
-    this.accessKey = process.env.MINIO_ACCESS_KEY || process.env.MINIO_ROOT_USER || 'admin';
-    this.secretKey = process.env.MINIO_SECRET_KEY || process.env.MINIO_ROOT_PASSWORD || 'password';
+    this.accessKey =
+      process.env.MINIO_ACCESS_KEY || process.env.MINIO_ROOT_USER || 'admin';
+    this.secretKey =
+      process.env.MINIO_SECRET_KEY ||
+      process.env.MINIO_ROOT_PASSWORD ||
+      'password';
 
     this.s3 = new S3Client({
       endpoint: this.endpoint,
@@ -104,7 +114,9 @@ export class StorageService {
       }
     } catch (e: any) {
       this.logger.error(`Failed to create bucket in MinIO: ${e.message}`);
-      throw new ConflictException(`Failed to initialize bucket on storage cluster: ${e.message}`);
+      throw new ConflictException(
+        `Failed to initialize bucket on storage cluster: ${e.message}`,
+      );
     }
 
     // Record in database
@@ -147,7 +159,9 @@ export class StorageService {
     // Fetch live files list from MinIO
     let files: any[] = [];
     try {
-      const objects = await this.s3.send(new ListObjectsV2Command({ Bucket: bucket.name }));
+      const objects = await this.s3.send(
+        new ListObjectsV2Command({ Bucket: bucket.name }),
+      );
       files = (objects.Contents || []).map((obj) => ({
         key: obj.Key,
         size: obj.Size || 0,
@@ -166,7 +180,9 @@ export class StorageService {
         bucket.usedMb = usedMb;
       }
     } catch (err: any) {
-      this.logger.warn(`Could not list files for bucket ${bucket.name}: ${err.message}`);
+      this.logger.warn(
+        `Could not list files for bucket ${bucket.name}: ${err.message}`,
+      );
     }
 
     return {
@@ -175,7 +191,11 @@ export class StorageService {
     };
   }
 
-  async uploadFile(userId: string, bucketId: string, file: Express.Multer.File) {
+  async uploadFile(
+    userId: string,
+    bucketId: string,
+    file: Express.Multer.File,
+  ) {
     const bucket = await this.findOne(userId, bucketId);
     const fileSizeMb = file.size / (1024 * 1024);
 
@@ -201,7 +221,9 @@ export class StorageService {
     const fileUrl = `${this.endpoint}/${bucket.name}/${objectKey}`;
 
     // Recalculate usage
-    const newUsedMb = parseFloat((bucket.usedMb + file.size / (1024 * 1024)).toFixed(2));
+    const newUsedMb = parseFloat(
+      (bucket.usedMb + file.size / (1024 * 1024)).toFixed(2),
+    );
     await (this.prisma as any).storageBucket.update({
       where: { id: bucket.id },
       data: { usedMb: newUsedMb },
@@ -228,7 +250,9 @@ export class StorageService {
       Bucket: bucket.name,
       Key: objectKey,
     });
-    const presignedUrl = await getSignedUrl(this.s3, command, { expiresIn: 3600 });
+    const presignedUrl = await getSignedUrl(this.s3, command, {
+      expiresIn: 3600,
+    });
     return { url: presignedUrl };
   }
 
@@ -242,7 +266,10 @@ export class StorageService {
       }),
     );
 
-    return { success: true, message: `File '${objectKey}' deleted successfully.` };
+    return {
+      success: true,
+      message: `File '${objectKey}' deleted successfully.`,
+    };
   }
 
   async deleteBucket(userId: string, bucketId: string) {
@@ -250,10 +277,14 @@ export class StorageService {
 
     // Delete all objects inside bucket first
     try {
-      const objects = await this.s3.send(new ListObjectsV2Command({ Bucket: bucket.name }));
+      const objects = await this.s3.send(
+        new ListObjectsV2Command({ Bucket: bucket.name }),
+      );
       for (const obj of objects.Contents || []) {
         if (obj.Key) {
-          await this.s3.send(new DeleteObjectCommand({ Bucket: bucket.name, Key: obj.Key }));
+          await this.s3.send(
+            new DeleteObjectCommand({ Bucket: bucket.name, Key: obj.Key }),
+          );
         }
       }
       await this.s3.send(new DeleteBucketCommand({ Bucket: bucket.name }));
@@ -261,7 +292,12 @@ export class StorageService {
       this.logger.warn(`MinIO bucket delete error: ${e.message}`);
     }
 
-    await (this.prisma as any).storageBucket.delete({ where: { id: bucket.id } });
-    return { success: true, message: `Bucket '${bucket.name}' deleted successfully.` };
+    await (this.prisma as any).storageBucket.delete({
+      where: { id: bucket.id },
+    });
+    return {
+      success: true,
+      message: `Bucket '${bucket.name}' deleted successfully.`,
+    };
   }
 }

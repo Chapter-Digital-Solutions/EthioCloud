@@ -28,6 +28,12 @@ interface DatabaseInstance {
   password: string;
   connectionString: string;
   createdAt: string;
+  backups?: Array<{
+    id: string;
+    storageKey: string;
+    sizeMb: number;
+    createdAt: string;
+  }>;
 }
 
 interface Project {
@@ -50,6 +56,9 @@ export default function DatabaseConsole({ params }: { params: Promise<{ id: stri
   const [selectedProjectId, setSelectedProjectId] = useState("");
   const [attaching, setAttaching] = useState(false);
   const [attachMessage, setAttachMessage] = useState("");
+  const [creatingBackup, setCreatingBackup] = useState(false);
+  const [restoringBackupId, setRestoringBackupId] = useState<string | null>(null);
+  const [backupMessage, setBackupMessage] = useState("");
 
   useEffect(() => {
     const fetchData = async () => {
@@ -110,6 +119,48 @@ export default function DatabaseConsole({ params }: { params: Promise<{ id: stri
       setAttachMessage(`⚠️ ${err.response?.data?.message || "Failed to attach database"}`);
     } finally {
       setAttaching(false);
+    }
+  };
+
+  const handleCreateBackup = async () => {
+    if (!db) return;
+    setCreatingBackup(true);
+    setBackupMessage("");
+    const token = localStorage.getItem("token");
+    try {
+      const res = await axios.post(
+        `${API_URL}/databases/${db.id}/backup`,
+        {},
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      setDb({ ...db, backups: [res.data, ...(db.backups || [])] });
+      setBackupMessage("Backup created and uploaded to MinIO.");
+    } catch (err: any) {
+      setBackupMessage(err.response?.data?.message || "Failed to create backup.");
+    } finally {
+      setCreatingBackup(false);
+    }
+  };
+
+  const handleRestoreBackup = async (backupId: string) => {
+    if (!db) return;
+    if (!window.confirm("Restore this backup? Current database contents may be overwritten.")) {
+      return;
+    }
+    setRestoringBackupId(backupId);
+    setBackupMessage("");
+    const token = localStorage.getItem("token");
+    try {
+      await axios.post(
+        `${API_URL}/databases/${db.id}/backups/${backupId}/restore`,
+        {},
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      setBackupMessage("Database restored successfully from backup.");
+    } catch (err: any) {
+      setBackupMessage(err.response?.data?.message || "Failed to restore backup.");
+    } finally {
+      setRestoringBackupId(null);
     }
   };
 
@@ -237,6 +288,57 @@ export default function DatabaseConsole({ params }: { params: Promise<{ id: stri
             </button>
           </div>
 
+        </div>
+
+        {/* Backups & Restore */}
+        <div className="bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-md p-6 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-[var(--text-primary)]">Backups & Restore</h2>
+              <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                Create point-in-time snapshots stored in MinIO or restore an existing backup.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleCreateBackup}
+              disabled={creatingBackup}
+              className="px-4 py-2 rounded-md semay-btn-primary text-xs font-semibold disabled:opacity-50 cursor-pointer shrink-0"
+            >
+              {creatingBackup ? "Creating backup..." : "Create backup"}
+            </button>
+          </div>
+
+          {backupMessage && (
+            <p className="text-xs px-3 py-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+              {backupMessage}
+            </p>
+          )}
+
+          {db.backups && db.backups.length > 0 ? (
+            <div className="divide-y divide-[var(--border-hairline)] border border-[var(--border-hairline)] rounded-md bg-[var(--bg-canvas)]">
+              {db.backups.map((b) => (
+                <div key={b.id} className="px-4 py-3 flex items-center justify-between gap-4">
+                  <div className="min-w-0">
+                    <p className="text-xs font-mono text-[var(--text-primary)] truncate">{b.storageKey}</p>
+                    <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                      {b.sizeMb} MB · {new Date(b.createdAt).toLocaleString()}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleRestoreBackup(b.id)}
+                    disabled={restoringBackupId === b.id}
+                    className="px-3 py-1.5 rounded-md semay-btn-secondary text-xs font-semibold disabled:opacity-50 cursor-pointer shrink-0"
+                  >
+                    {restoringBackupId === b.id ? "Restoring..." : "Restore"}
+                  </button>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="text-xs text-[var(--text-muted)]">No backups created yet.</p>
+          )}
         </div>
 
       </div>

@@ -4,9 +4,12 @@ import { useState } from "react";
 import Link from "next/link";
 import { ArrowRight, Layers, Terminal } from "lucide-react";
 import { ConsoleShell } from "../../components/console/ConsoleShell";
+import { PageContainer } from "../../components/console/PageContainer";
+import { PageHeader } from "../../components/console/PageHeader";
 import { useOrgRole } from "../../hooks/useOrgRole";
+import { formatAppTypeLabel } from "../../lib/format";
 
-type Category = "All" | "Full-Stack" | "Backend API" | "Static" | "Python";
+type Category = "All" | "Full-stack" | "Backend API" | "Static" | "Python";
 
 interface Blueprint {
   slug: string;
@@ -20,6 +23,7 @@ interface Blueprint {
   startCommand: string;
   outputDirectory: string;
   runtimeVersion: string;
+  runtimeLabel: string;
   desc: string;
 }
 
@@ -28,14 +32,15 @@ const BLUEPRINTS: Blueprint[] = [
     slug: "nextjs",
     defaultName: "semay-nextjs-app",
     title: "Next.js 15 Full-Stack App",
-    category: "Full-Stack",
+    category: "Full-stack",
     appType: "FULLSTACK_SSR",
     framework: "nextjs",
-    installCommand: "npm install",
+    installCommand: "npm ci",
     buildCommand: "npm run build",
     startCommand: "npm start",
     outputDirectory: ".next",
     runtimeVersion: "node:20",
+    runtimeLabel: "Node 20",
     desc: "App Router SSR with automatic Caddy TLS and non-root Node 20 runtime.",
   },
   {
@@ -50,6 +55,7 @@ const BLUEPRINTS: Blueprint[] = [
     startCommand: "npm run start:prod",
     outputDirectory: "dist",
     runtimeVersion: "node:20",
+    runtimeLabel: "Node 20",
     desc: "Production TypeScript API with Prisma ORM and health-probed container swaps.",
   },
   {
@@ -64,6 +70,7 @@ const BLUEPRINTS: Blueprint[] = [
     startCommand: "npm start",
     outputDirectory: "",
     runtimeVersion: "node:20",
+    runtimeLabel: "Node 20",
     desc: "Lightweight HTTP microservice isolated on a per-project Docker bridge network.",
   },
   {
@@ -78,6 +85,7 @@ const BLUEPRINTS: Blueprint[] = [
     startCommand: "uvicorn main:app --host 0.0.0.0 --port 8080",
     outputDirectory: "",
     runtimeVersion: "python:3.12",
+    runtimeLabel: "Python 3.12",
     desc: "Slim python:3.12-slim non-root container running Uvicorn ASGI.",
   },
   {
@@ -92,6 +100,7 @@ const BLUEPRINTS: Blueprint[] = [
     startCommand: "",
     outputDirectory: "dist",
     runtimeVersion: "node:20",
+    runtimeLabel: "Node 20",
     desc: "Multi-stage static bundle served on hardened non-root Nginx Alpine.",
   },
   {
@@ -106,11 +115,12 @@ const BLUEPRINTS: Blueprint[] = [
     startCommand: "",
     outputDirectory: "",
     runtimeVersion: "node:20",
+    runtimeLabel: "Docker",
     desc: "Bring your own Dockerfile with Semay cgroup memory, CPU, and PID isolation.",
   },
 ];
 
-const CATEGORIES: Category[] = ["All", "Full-Stack", "Backend API", "Static", "Python"];
+const CATEGORIES: Category[] = ["All", "Full-stack", "Backend API", "Static", "Python"];
 
 export default function TemplatesPage() {
   const { canMutate } = useOrgRole();
@@ -138,44 +148,29 @@ export default function TemplatesPage() {
 
   return (
     <ConsoleShell breadcrumb="Templates">
-      <div className="space-y-8">
-        <section className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-6 border-b border-[var(--border-hairline)]">
-          <div className="space-y-2">
-            <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-[#10B981]">
-              STARTER BLUEPRINTS
-            </p>
-            <h1
-              className="font-display font-bold tracking-tight text-[var(--text-primary)]"
-              style={{ fontSize: "clamp(1.85rem, 3.2vw, 2.5rem)", letterSpacing: "-0.03em" }}
-            >
-              Deploy from a{" "}
-              <span className="font-serif italic font-normal text-[#10B981]">
-                template
-              </span>
-              .
-            </h1>
-            <p className="text-sm text-[var(--text-muted)]">
-              Pre-configured, non-root hardened blueprints ready for Addis Ababa edge nodes.
-            </p>
-          </div>
-
-          <div className="inline-flex flex-wrap rounded-md border border-[var(--border-hairline)] p-0.5 bg-[var(--bg-surface)]">
-            {CATEGORIES.map((cat) => (
-              <button
-                key={cat}
-                type="button"
-                onClick={() => setCategory(cat)}
-                className={`px-3 py-1.5 rounded-sm font-mono text-xs transition-colors cursor-pointer ${
-                  category === cat
-                    ? "bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)] font-semibold"
-                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                {cat}
-              </button>
-            ))}
-          </div>
-        </section>
+      <PageContainer>
+        <PageHeader
+          title="Templates"
+          description="Pre-configured starter blueprints ready for deployment."
+          action={
+            <div className="inline-flex flex-wrap rounded-md border border-[var(--border-hairline)] p-0.5 bg-[var(--bg-surface)]">
+              {CATEGORIES.map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setCategory(cat)}
+                  className={`px-3 py-1.5 rounded-sm text-xs font-medium transition-colors cursor-pointer ${
+                    category === cat
+                      ? "bg-[#0EA5E9] text-white font-semibold"
+                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {cat}
+                </button>
+              ))}
+            </div>
+          }
+        />
 
         <section className="grid grid-cols-1 md:grid-cols-2 border border-[var(--border-hairline)] rounded-md bg-[var(--bg-surface)] divide-y md:divide-y-0 md:grid-flow-row">
           {visible.map((b, idx) => (
@@ -188,13 +183,13 @@ export default function TemplatesPage() {
               <div className="space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <Layers className="w-4 h-4 text-[#10B981]" />
-                    <h2 className="font-display text-base font-bold text-[var(--text-primary)]">
+                    <Layers className="w-4 h-4 text-[#0EA5E9]" />
+                    <h2 className="font-display text-base font-semibold text-[var(--text-primary)]">
                       {b.title}
                     </h2>
                   </div>
-                  <span className="font-mono text-[10px] px-2 py-0.5 rounded border border-[#10B981]/30 bg-[#10B981]/10 text-[#10B981]">
-                    {b.appType}
+                  <span className="text-[11px] font-medium px-2 py-0.5 rounded border border-[#0EA5E9]/30 bg-[#0EA5E9]/10 text-[#0EA5E9]">
+                    {formatAppTypeLabel(b.appType)}
                   </span>
                 </div>
 
@@ -203,7 +198,7 @@ export default function TemplatesPage() {
                 </p>
 
                 <div className="rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 font-mono text-[11px] text-[var(--text-muted)] flex items-center gap-2 overflow-x-auto">
-                  <Terminal className="w-3.5 h-3.5 text-[#10B981] shrink-0" />
+                  <Terminal className="w-3.5 h-3.5 text-[#0EA5E9] shrink-0" />
                   <span className="truncate">
                     {[b.installCommand, b.buildCommand, b.startCommand || b.outputDirectory]
                       .filter(Boolean)
@@ -213,19 +208,19 @@ export default function TemplatesPage() {
               </div>
 
               <div className="flex items-center justify-between pt-2 border-t border-[var(--border-hairline)]">
-                <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
-                  {b.runtimeVersion}
+                <span className="text-xs text-[var(--text-muted)]">
+                  {b.runtimeLabel}
                 </span>
                 {canMutate ? (
                   <Link
                     href={buildHref(b)}
                     className="h-9 px-3.5 rounded-md semay-btn-primary text-xs font-semibold inline-flex items-center gap-1.5"
                   >
-                    <span>Deploy Template</span>
+                    <span>Deploy template</span>
                     <ArrowRight className="w-3.5 h-3.5" />
                   </Link>
                 ) : (
-                  <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                  <span className="text-xs text-[var(--text-muted)]">
                     Read-only viewer
                   </span>
                 )}
@@ -233,7 +228,7 @@ export default function TemplatesPage() {
             </div>
           ))}
         </section>
-      </div>
+      </PageContainer>
     </ConsoleShell>
   );
 }

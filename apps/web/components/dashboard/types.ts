@@ -2,6 +2,7 @@ export interface DashboardDeployment {
   id: string;
   status: string;
   url: string | null;
+  failureReason?: string | null;
   branch?: string | null;
   commitHash?: string | null;
   createdAt?: string;

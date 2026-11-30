@@ -8,7 +8,7 @@ import {
   UseGuards,
   Request,
 } from '@nestjs/common';
-import { IsNotEmpty, IsString } from 'class-validator';
+import { IsInt, IsNotEmpty, IsOptional, IsString } from 'class-validator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { OrgRoleGuard, RequireRole } from '../auth/guards/org-role.guard';
 import { DomainsService } from './domains.service';
@@ -17,6 +17,16 @@ class AddDomainDto {
   @IsString()
   @IsNotEmpty()
   domain: string;
+}
+
+class RedirectDomainDto {
+  @IsString()
+  @IsNotEmpty()
+  targetDomain: string;
+
+  @IsOptional()
+  @IsInt()
+  statusCode?: number;
 }
 
 @UseGuards(JwtAuthGuard, OrgRoleGuard)
@@ -50,6 +60,21 @@ export class DomainsController {
   @RequireRole('OWNER', 'DEVELOPER')
   verifyDomain(@Request() req: any, @Param('id') id: string) {
     return this.domainsService.verifyDomain(req.user.id, id);
+  }
+
+  @Post(':id/redirect')
+  @RequireRole('OWNER', 'DEVELOPER')
+  setRedirect(
+    @Request() req: any,
+    @Param('id') id: string,
+    @Body() dto: RedirectDomainDto,
+  ) {
+    return this.domainsService.setRedirect(
+      req.user.id,
+      id,
+      dto.targetDomain,
+      dto.statusCode,
+    );
   }
 
   @Delete(':id')

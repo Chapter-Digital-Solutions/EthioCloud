@@ -1,4 +1,11 @@
-import { Injectable, NotFoundException, ForbiddenException, Logger } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  ForbiddenException,
+  Logger,
+  OnModuleInit,
+} from '@nestjs/common';
+import { IsInt, IsOptional, IsString } from 'class-validator';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { PrismaService } from '../common/prisma/prisma.service';
@@ -8,15 +15,29 @@ import { DeploymentsGateway } from './deployments.gateway';
 import { BuildJobData } from './deployments.processor';
 
 export class TriggerDeployDto {
+  @IsOptional()
+  @IsString()
   branch?: string;
+
+  @IsOptional()
+  @IsString()
   commitHash?: string;
+
+  @IsOptional()
+  @IsString()
   commitMessage?: string;
+
+  @IsOptional()
+  @IsString()
   environment?: string; // 'PRODUCTION' | 'PREVIEW'
+
+  @IsOptional()
+  @IsInt()
   prNumber?: number;
 }
 
 @Injectable()
-export class DeploymentsService {
+export class DeploymentsService implements OnModuleInit {
   private readonly logger = new Logger(DeploymentsService.name);
 
   constructor(
@@ -26,6 +47,63 @@ export class DeploymentsService {
     private gateway: DeploymentsGateway,
     @InjectQueue('builds') private readonly buildsQueue: Queue<BuildJobData>,
   ) {}
+
+  async onModuleInit() {
+    try {
+      await this.recoverStaleBuilds();
+    } catch (err: any) {
+      this.logger.warn(`Stale build recovery sweep failed: ${err.message}`);
+    }
+  }
+
+  async recoverStaleBuilds() {
+    const cutoff = new Date(Date.now() - 10 * 60 * 1000);
+    const stale = await this.prisma.deployment.findMany({
+      where: {
+        status: { in: ['BUILDING', 'QUEUED'] },
+        updatedAt: { lt: cutoff },
+      },
+      select: { id: true, buildLogs: true },
+    });
+
+    for (const dep of stale) {
+      const reason = 'Build interrupted or timed out after 10 minutes';
+      await this.prisma.deployment.update({
+        where: { id: dep.id },
+        data: {
+          status: 'FAILED',
+          failureReason: reason,
+          buildLogs: `${dep.buildLogs || ''}\n[ERROR] ${reason}\n`,
+        },
+      });
+      this.gateway.emitStatus(dep.id, 'FAILED');
+    }
+
+    if (stale.length > 0) {
+      this.logger.warn(
+        `Recovered ${stale.length} stale BUILDING/QUEUED deployment(s).`,
+      );
+    }
+  }
+
+  async markBuildTimedOut(deploymentId: string) {
+    const reason = 'Build interrupted or timed out after 10 minutes';
+    const dep = await this.prisma.deployment.findUnique({
+      where: { id: deploymentId },
+      select: { status: true, buildLogs: true },
+    });
+    if (!dep || !['BUILDING', 'QUEUED'].includes(dep.status)) return;
+
+    await this.prisma.deployment.update({
+      where: { id: deploymentId },
+      data: {
+        status: 'FAILED',
+        failureReason: reason,
+        buildLogs: `${dep.buildLogs || ''}\n[ERROR] ${reason}\n`,
+      },
+    });
+    this.gateway.emitStatus(deploymentId, 'FAILED');
+  }
 
   async triggerDeployment(projectId: string, dto?: TriggerDeployDto) {
     const project = await this.prisma.project.findUnique({
@@ -44,11 +122,14 @@ export class DeploymentsService {
     }
 
     const branch = dto?.branch || project.branch || 'main';
-    const commitHash = dto?.commitHash || Math.random().toString(16).substring(2, 10);
+    const commitHash =
+      dto?.commitHash || Math.random().toString(16).substring(2, 10);
     const commitMessage = dto?.commitMessage || 'Manual deployment triggered';
     const environment =
       dto?.environment ||
-      (dto?.branch && project.branch && dto.branch !== project.branch ? 'PREVIEW' : 'PRODUCTION');
+      (dto?.branch && project.branch && dto.branch !== project.branch
+        ? 'PREVIEW'
+        : 'PRODUCTION');
     const prNumber = dto?.prNumber || null;
 
     const initialLog = `[INFO] Enqueued ${environment} build job for '${project.name}' (${branch} @ ${commitHash})...\n`;
@@ -123,7 +204,9 @@ export class DeploymentsService {
       const job = await this.buildsQueue.getJob(deploymentId);
       if (job) {
         await job.remove();
-        this.logger.log(`Cancelled queued BullMQ job for deployment ${deploymentId}`);
+        this.logger.log(
+          `Cancelled queued BullMQ job for deployment ${deploymentId}`,
+        );
       }
     } catch (err: any) {
       this.logger.warn(`Could not remove BullMQ job: ${err.message}`);
@@ -138,7 +221,10 @@ export class DeploymentsService {
       },
     });
 
-    this.gateway.emitLog(deploymentId, '[CANCELLED] Deployment was cancelled by user.');
+    this.gateway.emitLog(
+      deploymentId,
+      '[CANCELLED] Deployment was cancelled by user.',
+    );
     this.gateway.emitStatus(deploymentId, 'CANCELLED');
 
     return {
@@ -159,7 +245,9 @@ export class DeploymentsService {
     }
 
     if (deployment.project.ownerId !== userId) {
-      throw new ForbiddenException('Not authorized to redeploy this deployment');
+      throw new ForbiddenException(
+        'Not authorized to redeploy this deployment',
+      );
     }
 
     return this.triggerDeployment(deployment.projectId, {
@@ -229,9 +317,10 @@ export class DeploymentsService {
         return updated;
       } catch (err: any) {
         logs += `[ERROR] Rollback failed: ${err.message}\n`;
+        const failureReason = this.extractFailureReason(logs, err.message);
         await this.prisma.deployment.update({
           where: { id: rbDeployment.id },
-          data: { status: 'ERROR', buildLogs: logs },
+          data: { status: 'ERROR', buildLogs: logs, failureReason },
         });
         this.gateway.emitStatus(rbDeployment.id, 'ERROR');
         throw err;
@@ -322,13 +411,16 @@ export class DeploymentsService {
     deploymentId: string,
     branch: string,
     gitToken?: string | null,
+    externalSignal?: AbortSignal,
   ) {
     const initialCheck = await this.prisma.deployment.findUnique({
       where: { id: deploymentId },
     });
 
     if (!initialCheck || initialCheck.status === 'CANCELLED') {
-      this.logger.log(`Deployment ${deploymentId} was cancelled or deleted before execution.`);
+      this.logger.log(
+        `Deployment ${deploymentId} was cancelled or deleted before execution.`,
+      );
       return;
     }
 
@@ -338,7 +430,9 @@ export class DeploymentsService {
     });
 
     if (!project) {
-      this.logger.warn(`Project ${projectId} deleted before build ${deploymentId} ran`);
+      this.logger.warn(
+        `Project ${projectId} deleted before build ${deploymentId} ran`,
+      );
       return;
     }
 
@@ -382,7 +476,10 @@ export class DeploymentsService {
       });
       this.gateway.emitStatus(deploymentId, 'BUILDING');
     } catch (err) {
-      this.logger.error(`Failed to mark deployment ${deploymentId} as BUILDING`, err);
+      this.logger.error(
+        `Failed to mark deployment ${deploymentId} as BUILDING`,
+        err,
+      );
     }
 
     const flushInterval = setInterval(async () => {
@@ -405,9 +502,20 @@ export class DeploymentsService {
       }
 
       const buildAbortController = new AbortController();
-      const buildTimeout = setTimeout(() => {
-        buildAbortController.abort();
-      }, 10 * 60 * 1000);
+      const onExternalAbort = () => buildAbortController.abort();
+      if (externalSignal) {
+        if (externalSignal.aborted) buildAbortController.abort();
+        else
+          externalSignal.addEventListener('abort', onExternalAbort, {
+            once: true,
+          });
+      }
+      const buildTimeout = setTimeout(
+        () => {
+          buildAbortController.abort();
+        },
+        10 * 60 * 1000,
+      );
 
       let result;
       try {
@@ -427,6 +535,7 @@ export class DeploymentsService {
         );
       } finally {
         clearTimeout(buildTimeout);
+        externalSignal?.removeEventListener('abort', onExternalAbort);
       }
 
       // Check if cancelled during deployment
@@ -439,7 +548,9 @@ export class DeploymentsService {
       }
 
       const duration = Math.max(1, Math.round((Date.now() - startTime) / 1000));
-      appendLog(`[SUCCESS] ${targetEnv} container running and healthy at: ${result.url}`);
+      appendLog(
+        `[SUCCESS] ${targetEnv} container running and healthy at: ${result.url}`,
+      );
 
       await this.prisma.deployment.update({
         where: { id: deploymentId },
@@ -479,6 +590,10 @@ export class DeploymentsService {
       }
 
       appendLog(`[ERROR] Deployment failed: ${err.message || err}`);
+      const failureReason = this.extractFailureReason(
+        accumulatedLogs,
+        err.message || String(err),
+      );
 
       await this.prisma.deployment.update({
         where: { id: deploymentId },
@@ -486,6 +601,7 @@ export class DeploymentsService {
           status: 'ERROR',
           duration,
           buildLogs: accumulatedLogs,
+          failureReason,
         },
       });
 
@@ -497,5 +613,44 @@ export class DeploymentsService {
     } finally {
       clearInterval(flushInterval);
     }
+  }
+
+  private extractFailureReason(logs: string, errMessage: string): string {
+    const tailLines = (logs || '')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .slice(-15);
+    const joined = `${tailLines.join('\n')}\n${errMessage || ''}`;
+
+    if (
+      /open '\/app\/package\.json'|Could not read package\.json/i.test(joined)
+    ) {
+      return 'Missing package.json in repository root (check Root Directory setting).';
+    }
+    if (/Missing script:\s*"?start"?/i.test(joined)) {
+      return 'Missing "start" script in package.json.';
+    }
+    if (/failed health check|ECONNREFUSED|not healthy/i.test(joined)) {
+      return 'Container failed health check (app did not listen on 0.0.0.0:$PORT).';
+    }
+    if (/timed out|Aborted|timeout/i.test(joined)) {
+      return 'Build exceeded the 10-minute timeout limit.';
+    }
+    if (/exceeds the 500 MB/i.test(joined)) {
+      return 'Repository exceeds the 500 MB workspace size limit.';
+    }
+    const errLine = [...tailLines]
+      .reverse()
+      .find(
+        (l) =>
+          /error|failed|enoent|cannot/i.test(l) &&
+          !l.startsWith('[ERROR] Deployment failed:'),
+      );
+    return (
+      errLine ||
+      errMessage ||
+      'Build failed. Inspect logs for details.'
+    ).slice(0, 180);
   }
 }

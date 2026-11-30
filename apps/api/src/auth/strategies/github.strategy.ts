@@ -7,17 +7,23 @@ export class GithubStrategy extends PassportStrategy(Strategy, 'github') {
   constructor() {
     super({
       clientID: process.env.GITHUB_CLIENT_ID || 'placeholder-github-client-id',
-      clientSecret: process.env.GITHUB_CLIENT_SECRET || 'placeholder-github-client-secret',
+      clientSecret:
+        process.env.GITHUB_CLIENT_SECRET || 'placeholder-github-client-secret',
       callbackURL: `${process.env.API_URL || 'http://localhost:3001'}/api/v1/auth/github/callback`,
       scope: ['user:email', 'repo'],
     });
   }
 
-  async validate(accessToken: string, refreshToken: string, profile: any, done: any): Promise<any> {
+  async validate(
+    accessToken: string,
+    refreshToken: string,
+    profile: any,
+    done: any,
+  ): Promise<any> {
     const { displayName, username, emails, photos, id } = profile;
     const email = emails?.[0]?.value || `${username}@github.com`; // Fallback if email is private
     const nameParts = (displayName || username || '').split(' ');
-    
+
     const user = {
       email,
       firstName: nameParts[0] || '',

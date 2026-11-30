@@ -3,7 +3,11 @@
 import { useState, useEffect, useCallback } from "react";
 import { Check, Loader2, ShieldCheck } from "lucide-react";
 import { ConsoleShell } from "../../components/console/ConsoleShell";
+import { PageContainer } from "../../components/console/PageContainer";
+import { PageHeader } from "../../components/console/PageHeader";
+import { StatCard } from "../../components/console/StatCard";
 import { api } from "../../lib/api";
+import { formatFullDate, formatRelativeTime } from "../../lib/format";
 
 interface PlanItem {
   id: string;
@@ -49,22 +53,22 @@ interface SubscriptionSummary {
 function buildPlanFeatures(plan: PlanItem): string[] {
   const projLabel =
     plan.maxProjects < 0
-      ? "Unlimited Dockerized Services"
-      : `${plan.maxProjects} Dockerized Services`;
+      ? "Unlimited services"
+      : `${plan.maxProjects} services`;
   const memLabel =
     plan.maxMemoryMb >= 1024
-      ? `${plan.maxMemoryMb / 1024} GB RAM / ${plan.maxCpu} vCPU`
-      : `${plan.maxMemoryMb} MB RAM / ${plan.maxCpu} vCPU`;
+      ? `${plan.maxMemoryMb / 1024} GB RAM per service / ${plan.maxCpu} vCPU`
+      : `${plan.maxMemoryMb} MB RAM per service / ${plan.maxCpu} vCPU`;
   const dbLabel =
     plan.maxDatabases < 0
-      ? "Unlimited Managed Databases"
+      ? "Unlimited managed databases"
       : plan.maxDatabases === 0
-        ? "No Managed Databases"
-        : `${plan.maxDatabases} Managed PostgreSQL / MongoDB`;
+        ? "No managed databases"
+        : `${plan.maxDatabases} managed database${plan.maxDatabases === 1 ? "" : "s"}`;
   const storageLabel =
     plan.maxStorageMb >= 1024
-      ? `${Math.round(plan.maxStorageMb / 1024)} GB MinIO S3 Storage`
-      : `${plan.maxStorageMb} MB MinIO S3 Storage`;
+      ? `${Math.round(plan.maxStorageMb / 1024)} GB S3 storage`
+      : `${plan.maxStorageMb} MB S3 storage`;
 
   return [projLabel, memLabel, dbLabel, storageLabel];
 }
@@ -84,7 +88,6 @@ function extractErrorMessage(err: unknown, fallback: string): string {
 export default function BillingPage() {
   const [plans, setPlans] = useState<PlanItem[]>([]);
   const [summary, setSummary] = useState<SubscriptionSummary | null>(null);
-  const [provider, setProvider] = useState<"CHAPA" | "TELEBIRR">("CHAPA");
   const [checkoutMsg, setCheckoutMsg] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
   const [loadingPlan, setLoadingPlan] = useState<string | null>(null);
@@ -92,8 +95,6 @@ export default function BillingPage() {
     txRef: string;
     planId: string;
     amountEtb: number;
-    checkoutUrl: string;
-    sandbox: boolean;
   } | null>(null);
 
   const loadBilling = useCallback(async () => {
@@ -124,7 +125,7 @@ export default function BillingPage() {
         .then((res) => {
           if (res.data?.verified) {
             setCheckoutMsg(
-              `Payment verified via Chapa! Active plan upgraded to ${String(res.data.planId).toUpperCase()}.`,
+              `Payment verified via Chapa. Active plan upgraded to ${res.data.planId}.`,
             );
           }
         })
@@ -145,7 +146,7 @@ export default function BillingPage() {
     try {
       const res = await api.post("/billing/checkout", {
         planId: plan.id,
-        provider,
+        provider: "CHAPA",
       });
       const data = res.data;
       if (data.upgraded) {
@@ -164,11 +165,9 @@ export default function BillingPage() {
         txRef: data.txRef,
         planId: plan.id,
         amountEtb: data.amountEtb,
-        checkoutUrl: data.checkoutUrl,
-        sandbox: Boolean(data.sandbox),
       });
       setCheckoutMsg(
-        `Chapa sandbox checkout initialized (tx_ref: ${data.txRef}, ${data.amountEtb.toLocaleString()} ETB). Complete the sandbox payment below to trigger the verified webhook.`,
+        `Chapa sandbox checkout initialized (${data.txRef}, ${data.amountEtb.toLocaleString()} ETB). Complete the sandbox payment to trigger the verified webhook.`,
       );
     } catch (err: unknown) {
       setErrorMsg(extractErrorMessage(err, "Failed to initiate checkout."));
@@ -187,7 +186,7 @@ export default function BillingPage() {
       );
       if (res.data?.upgraded) {
         setCheckoutMsg(
-          `Chapa webhook verified! Plan upgraded to ${String(res.data.planId).toUpperCase()} and new limits are now active.`,
+          `Chapa webhook verified. Plan upgraded and new quotas are now active.`,
         );
         setPendingTx(null);
         await loadBilling();
@@ -202,103 +201,39 @@ export default function BillingPage() {
   const activePlanId = summary?.subscription?.planId || "free";
 
   return (
-    <ConsoleShell breadcrumb="Billing (ETB)">
-      <div className="space-y-8">
-        <section className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-6 border-b border-[var(--border-hairline)]">
-          <div className="space-y-2">
-            <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-[#10B981]">
-              LOCALIZED ETB SETTLEMENT
-            </p>
-            <h1
-              className="font-display font-bold tracking-tight text-[var(--text-primary)]"
-              style={{
-                fontSize: "clamp(1.85rem, 3.2vw, 2.5rem)",
-                letterSpacing: "-0.03em",
-              }}
-            >
-              Billing &amp;{" "}
-              <span className="font-serif italic font-normal text-[#10B981]">
-                ETB
-              </span>{" "}
-              Plans.
-            </h1>
-            <p className="text-sm text-[var(--text-muted)]">
-              Transparent Ethiopian Birr pricing settled via Chapa or Telebirr.
-            </p>
-          </div>
+    <ConsoleShell breadcrumb="Billing">
+      <PageContainer>
+        <PageHeader
+          title="Billing"
+          description="Workspace plan quotas and ETB settlement via Chapa (Telebirr, CBE Birr, Cards)."
+        />
 
-          <div className="inline-flex rounded-md border border-[var(--border-hairline)] p-0.5 bg-[var(--bg-surface)] shrink-0">
-            {(
-              [
-                { id: "CHAPA", label: "Chapa Rail" },
-                { id: "TELEBIRR", label: "Telebirr" },
-              ] as const
-            ).map((rail) => (
-              <button
-                key={rail.id}
-                type="button"
-                onClick={() => setProvider(rail.id)}
-                className={`px-3.5 py-1.5 rounded-sm font-mono text-xs transition-colors cursor-pointer ${
-                  provider === rail.id
-                    ? "bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)] font-semibold"
-                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                {rail.label}
-              </button>
-            ))}
-          </div>
-        </section>
-
-        {summary && (
-          <section className="grid grid-cols-2 md:grid-cols-4 gap-3">
-            <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4">
-              <p className="font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
-                Active Plan
-              </p>
-              <p className="font-display text-lg font-bold text-[#10B981] mt-1">
-                {summary.plan.name}
-              </p>
-            </div>
-            <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4">
-              <p className="font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
-                Services
-              </p>
-              <p className="font-mono text-lg font-bold text-[var(--text-primary)] mt-1">
-                {summary.usage.projectsCount} /{" "}
-                {summary.plan.maxProjects < 0 ? "∞" : summary.plan.maxProjects}
-              </p>
-            </div>
-            <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4">
-              <p className="font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
-                Databases
-              </p>
-              <p className="font-mono text-lg font-bold text-[var(--text-primary)] mt-1">
-                {summary.usage.databasesCount} /{" "}
-                {summary.plan.maxDatabases < 0
-                  ? "∞"
-                  : summary.plan.maxDatabases}
-              </p>
-            </div>
-            <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4">
-              <p className="font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
-                Storage Quota
-              </p>
-              <p className="font-mono text-lg font-bold text-[var(--text-primary)] mt-1">
-                {summary.usage.allocatedStorageMb} / {summary.plan.maxStorageMb} MB
-              </p>
-            </div>
+        {summary?.plan && summary?.usage && (
+          <section className="grid grid-cols-2 md:grid-cols-4 border border-[var(--border-hairline)] rounded-md bg-[var(--bg-surface)] divide-y md:divide-y-0 md:divide-x divide-[var(--border-hairline)]">
+            <StatCard label="Active plan" value={summary.plan.name} />
+            <StatCard
+              label="Services"
+              value={`${summary.usage.projectsCount} / ${summary.plan.maxProjects < 0 ? "∞" : summary.plan.maxProjects}`}
+            />
+            <StatCard
+              label="Databases"
+              value={`${summary.usage.databasesCount} / ${summary.plan.maxDatabases < 0 ? "∞" : summary.plan.maxDatabases}`}
+            />
+            <StatCard
+              label="Storage quota"
+              value={`${summary.usage.allocatedStorageMb} / ${summary.plan.maxStorageMb} MB`}
+            />
           </section>
         )}
 
         {errorMsg && (
-          <div className="rounded-md border border-red-500/35 bg-red-500/10 px-4 py-3 text-xs font-mono text-red-400">
+          <div className="rounded-md border border-[#EF4444]/35 bg-[#EF4444]/10 px-4 py-3 text-xs text-[#EF4444]">
             {errorMsg}
           </div>
         )}
 
         {checkoutMsg && (
-          <div className="rounded-md border border-[#10B981]/35 bg-[#10B981]/10 px-4 py-3 text-xs font-mono text-[#10B981] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="rounded-md border border-[#10B981]/35 bg-[#10B981]/10 px-4 py-3 text-xs text-[#10B981] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <span>{checkoutMsg}</span>
             {pendingTx && (
               <button
@@ -308,7 +243,7 @@ export default function BillingPage() {
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#10B981] text-black font-semibold text-xs cursor-pointer shrink-0"
               >
                 <ShieldCheck className="w-3.5 h-3.5" />
-                Complete Sandbox Payment ({pendingTx.amountEtb} ETB)
+                Complete sandbox payment ({pendingTx.amountEtb} ETB)
               </button>
             )}
           </div>
@@ -321,25 +256,25 @@ export default function BillingPage() {
             return (
               <div
                 key={plan.id}
-                className="p-6 sm:p-7 flex flex-col justify-between gap-6"
+                className="p-6 flex flex-col justify-between gap-6"
               >
                 <div className="space-y-4">
                   <div className="flex items-center justify-between">
-                    <span className="font-display text-lg font-bold text-[var(--text-primary)]">
+                    <span className="font-display text-base font-semibold text-[var(--text-primary)]">
                       {plan.name}
                     </span>
                     {isCurrent && (
-                      <span className="font-mono text-[10px] px-2 py-0.5 rounded-md border border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]">
-                        CURRENT
+                      <span className="text-[11px] font-medium px-2 py-0.5 rounded border border-[#0EA5E9]/35 bg-[#0EA5E9]/10 text-[#0EA5E9]">
+                        Current
                       </span>
                     )}
                   </div>
 
                   <div className="flex items-baseline gap-1.5">
-                    <span className="font-mono text-3xl font-bold text-[var(--text-primary)]">
+                    <span className="font-display text-3xl font-semibold text-[var(--text-primary)]">
                       {plan.priceEtb.toLocaleString()}
                     </span>
-                    <span className="font-mono text-xs text-[var(--text-muted)]">
+                    <span className="text-xs text-[var(--text-muted)]">
                       ETB / mo
                     </span>
                   </div>
@@ -373,10 +308,10 @@ export default function BillingPage() {
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   )}
                   {isCurrent
-                    ? "Selected Plan"
+                    ? "Current plan"
                     : plan.priceEtb === 0
                       ? "Switch to Free"
-                      : `Upgrade via ${provider === "CHAPA" ? "Chapa" : "Telebirr"}`}
+                      : "Pay with Chapa (Telebirr, CBE Birr, Cards)"}
                 </button>
               </div>
             );
@@ -385,62 +320,61 @@ export default function BillingPage() {
 
         {/* Payment History Ledger */}
         <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden">
-          <div className="px-6 py-4 border-b border-[var(--border-hairline)] flex items-center justify-between">
+          <div className="px-5 py-3.5 border-b border-[var(--border-hairline)] flex items-center justify-between">
             <div>
-              <h2 className="font-display text-sm font-bold text-[var(--text-primary)]">
-                Payment History
+              <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
+                Payment history
               </h2>
               <p className="text-xs text-[var(--text-muted)]">
-                Verified Chapa &amp; Telebirr settlement transactions.
+                Verified Chapa settlement transactions.
               </p>
             </div>
-            <span className="font-mono text-[11px] text-[var(--text-muted)]">
+            <span className="text-xs text-[var(--text-muted)]">
               {summary?.payments?.length || 0} records
             </span>
           </div>
           {summary?.payments && summary.payments.length > 0 ? (
             <div className="overflow-x-auto">
-              <table className="w-full text-left font-mono text-xs">
-                <thead className="border-b border-[var(--border-hairline)] text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-[var(--border-hairline)] text-[11px] font-medium text-[var(--text-muted)]">
                   <tr>
-                    <th className="px-6 py-3">TX Ref</th>
-                    <th className="px-6 py-3">Plan</th>
-                    <th className="px-6 py-3">Amount</th>
-                    <th className="px-6 py-3">Rail</th>
-                    <th className="px-6 py-3">Status</th>
-                    <th className="px-6 py-3">Date</th>
+                    <th className="px-5 py-3">Transaction ref</th>
+                    <th className="px-5 py-3">Plan</th>
+                    <th className="px-5 py-3">Amount</th>
+                    <th className="px-5 py-3">Status</th>
+                    <th className="px-5 py-3">Date</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border-hairline)]">
                   {summary.payments.map((tx) => (
                     <tr key={tx.id}>
-                      <td className="px-6 py-3 text-[var(--text-primary)]">
+                      <td className="px-5 py-3 font-mono text-[11px] text-[var(--text-primary)]">
                         {tx.txRef}
                       </td>
-                      <td className="px-6 py-3 uppercase text-[var(--text-primary)]">
+                      <td className="px-5 py-3 capitalize text-[var(--text-primary)]">
                         {tx.planId}
                       </td>
-                      <td className="px-6 py-3 text-[var(--text-primary)]">
+                      <td className="px-5 py-3 text-[var(--text-primary)]">
                         {tx.amountEtb.toLocaleString()} {tx.currency}
                       </td>
-                      <td className="px-6 py-3 text-[var(--text-muted)]">
-                        {tx.provider}
-                      </td>
-                      <td className="px-6 py-3">
+                      <td className="px-5 py-3">
                         <span
-                          className={`px-2 py-0.5 rounded text-[10px] border ${
+                          className={`px-2 py-0.5 rounded text-[11px] font-medium border ${
                             tx.status === "SUCCESS"
                               ? "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]"
                               : tx.status === "PENDING"
                                 ? "border-amber-500/35 bg-amber-500/10 text-amber-400"
-                                : "border-red-500/35 bg-red-500/10 text-red-400"
+                                : "border-[#EF4444]/35 bg-[#EF4444]/10 text-[#EF4444]"
                           }`}
                         >
-                          {tx.status}
+                          {tx.status === "SUCCESS" ? "Paid" : tx.status === "PENDING" ? "Pending" : "Failed"}
                         </span>
                       </td>
-                      <td className="px-6 py-3 text-[var(--text-muted)]">
-                        {new Date(tx.createdAt).toLocaleDateString()}
+                      <td
+                        className="px-5 py-3 text-[var(--text-muted)]"
+                        title={formatFullDate(tx.createdAt)}
+                      >
+                        {formatRelativeTime(tx.createdAt)}
                       </td>
                     </tr>
                   ))}
@@ -448,12 +382,12 @@ export default function BillingPage() {
               </table>
             </div>
           ) : (
-            <div className="px-6 py-8 text-center font-mono text-xs text-[var(--text-muted)]">
+            <div className="px-6 py-8 text-center text-xs text-[var(--text-muted)]">
               No payment transactions recorded yet.
             </div>
           )}
         </section>
-      </div>
+      </PageContainer>
     </ConsoleShell>
   );
 }

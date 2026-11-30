@@ -96,7 +96,7 @@ test.describe('Semay Happy Path E2E', () => {
     await expect(page.getByText('Static Landing Site')).toBeVisible();
 
     await page.goto('/billing');
-    await expect(page.getByText('Billing &')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Billing' })).toBeVisible();
     await expect(page.getByText('450')).toBeVisible();
   });
 
@@ -123,11 +123,17 @@ test.describe('Semay Happy Path E2E', () => {
       if (url.includes('/organizations')) {
         return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([{ id: 'org-1', name: "Abebe's Workspace", role: 'OWNER' }]) });
       }
+      if (url.includes('/projects/metrics/summary')) {
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ range: '24h', activeContainers: 0, storageUsedMb: 0, storageQuotaMb: 1024, projects: [], series: [], deploymentActivity: [] }) });
+      }
       if (url.includes('/projects/metrics/overview')) {
         return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ counts: { totalApplications: 0, runningDeployments: 0, databases: 0, domains: 0 }, resources: { cpuPercent: 0, memoryPercent: 0, storagePercent: 0 }, deploymentActivity: [], recentActivity: [], domains: [], monitoring: { successRate: 100, avgCpuPercent: 0, avgMemoryMb: 0, activeContainers: 0, totalDeployments: 0, failedDeployments: 0 } }) });
       }
       if (url.includes('/admin/overview')) {
         return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ users: { total: 1, active: 1, suspended: 0 }, projects: { total: 0, active: 0 }, deployments: { total: 0, ready: 0, failed: 0 }, databases: 0, buckets: 0, revenueEtb: 0 }) });
+      }
+      if (url.includes('/billing/subscription')) {
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ subscription: { id: 'sub-1', planId: 'free', status: 'ACTIVE', provider: 'FREE', currentPeriodEnd: null }, plan: { id: 'free', name: 'Free', priceEtb: 0, maxProjects: 2, maxMemoryMb: 512, maxCpu: 0.5, maxStorageMb: 1024, maxDatabases: 1 }, usage: { projectsCount: 0, databasesCount: 0, allocatedStorageMb: 0, usedStorageMb: 0 }, payments: [] }) });
       }
       if (url.includes('/auth/profile')) {
         return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ data: { id: 'e2e-admin-1', firstName: 'Abebe', lastName: 'Kebede', email: 'abebe@semay.et', role: 'ADMIN', emailVerified: true, hasPassword: true, linkedProviders: [] } }) });
@@ -137,10 +143,13 @@ test.describe('Semay Happy Path E2E', () => {
 
     const routes = [
       '/dashboard',
+      '/projects',
       '/new',
       '/templates',
       '/databases',
       '/storage',
+      '/domains',
+      '/monitoring',
       '/teams',
       '/audit-logs',
       '/api-keys',
@@ -153,11 +162,11 @@ test.describe('Semay Happy Path E2E', () => {
     for (const r of routes) {
       const res = await page.goto(r);
       expect(res?.status()).toBeLessThan(400);
-      await expect(page.getByText('CONSOLE', { exact: true }).first()).toBeVisible();
+      await expect(page.getByRole('link', { name: 'Overview' }).first()).toBeVisible();
     }
 
     await page.goto('/templates');
-    await expect(page.getByText('STARTER BLUEPRINTS')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Templates' })).toBeVisible();
     await expect(page.getByText('Next.js 15 Full-Stack App')).toBeVisible();
     await page.getByRole('link', { name: /Deploy Template/i }).first().click();
     await page.waitForURL(/\/new\?template=nextjs/);
