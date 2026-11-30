@@ -5,10 +5,11 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import axios from "axios";
 import {
-  LayoutGrid,
-  PlusSquare,
+  Home,
   Database,
   HardDrive,
+  CloudUpload,
+  FileText,
   CreditCard,
   Settings,
   Sun,
@@ -16,8 +17,17 @@ import {
   LogOut,
   Menu,
   X,
+  ChevronDown,
+  Shield,
+  User,
+  Crown,
+  LayoutTemplate,
+  Users,
+  KeyRound,
+  Bell,
 } from "lucide-react";
 import { useTheme } from "../ThemeProvider";
+import { useOrgRole } from "../../hooks/useOrgRole";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001/api/v1";
 
@@ -30,19 +40,22 @@ export interface ConsoleUser {
 }
 
 const NAV_ITEMS = [
-  { label: "Overview", href: "/dashboard", icon: LayoutGrid },
-  { label: "New Deployment", href: "/new", icon: PlusSquare },
-  { label: "Databases", href: "/databases", icon: Database },
-  { label: "Object Storage", href: "/storage", icon: HardDrive },
-  { label: "Billing (ETB)", href: "/billing", icon: CreditCard },
-  { label: "Settings", href: "/settings", icon: Settings },
+  { label: "Overview", href: "/dashboard", icon: Home, match: "/dashboard" },
+  { label: "New Deployment", href: "/new", icon: CloudUpload, match: "/new" },
+  { label: "Templates", href: "/templates", icon: LayoutTemplate, match: "/templates" },
+  { label: "Databases", href: "/databases", icon: Database, match: "/databases" },
+  { label: "Object Storage", href: "/storage", icon: HardDrive, match: "/storage" },
+  { label: "Teams", href: "/teams", icon: Users, match: "/teams" },
+  { label: "Audit Logs", href: "/audit-logs", icon: FileText, match: "/audit-logs" },
+  { label: "API Keys", href: "/api-keys", icon: KeyRound, match: "/api-keys" },
+  { label: "Notifications", href: "/notifications", icon: Bell, match: "/notifications" },
+  { label: "Billing", href: "/billing", icon: CreditCard, match: "/billing" },
+  { label: "Settings", href: "/settings", icon: Settings, match: "/settings" },
 ] as const;
 
-function isRouteActive(pathname: string, href: string): boolean {
-  if (href === "/dashboard") {
-    return pathname === "/dashboard" || pathname.startsWith("/projects");
-  }
-  return pathname === href || pathname.startsWith(`${href}/`);
+function isRouteActive(pathname: string, match: string): boolean {
+  if (match === "/dashboard") return pathname === "/dashboard";
+  return pathname === match || pathname.startsWith(`${match}/`);
 }
 
 export function ConsoleShell({
@@ -56,9 +69,42 @@ export function ConsoleShell({
 }) {
   const pathname = usePathname();
   const { theme, toggleTheme } = useTheme();
+  const { isViewer } = useOrgRole();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [storedUser, setStoredUser] = useState<ConsoleUser | null>(null);
   const [signingOut, setSigningOut] = useState(false);
+  const [showProfileMenu, setShowProfileMenu] = useState(false);
+  const [orgs, setOrgs] = useState<Array<{ id: string; name: string; role: string }>>([]);
+  const [activeOrgId, setActiveOrgId] = useState<string>("");
+
+  useEffect(() => {
+    const savedOrg = localStorage.getItem("semay_org_id") || "";
+    setActiveOrgId(savedOrg);
+    axios
+      .get(`${API_URL}/organizations`, { withCredentials: true })
+      .then((res) => {
+        const list = Array.isArray(res.data) ? res.data : [];
+        setOrgs(list);
+        if (list.length > 0) {
+          const current = list.find((o) => o.id === savedOrg) || list[0];
+          setActiveOrgId(current.id);
+          localStorage.setItem("semay_org_id", current.id);
+          localStorage.setItem("semay_org_role", current.role);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleSwitchOrg = (orgId: string) => {
+    const chosen = orgs.find((o) => o.id === orgId);
+    setActiveOrgId(orgId);
+    localStorage.setItem("semay_org_id", orgId);
+    if (chosen) {
+      localStorage.setItem("semay_org_role", chosen.role);
+    }
+    window.dispatchEvent(new Event("semay-org-change"));
+    window.location.reload();
+  };
 
   useEffect(() => {
     if (propUser) return;
@@ -84,14 +130,8 @@ export function ConsoleShell({
   const handleSignOut = async () => {
     setSigningOut(true);
     try {
-      const refreshToken = localStorage.getItem("refresh_token");
-      if (refreshToken) {
-        await axios.post(`${API_URL}/auth/logout`, { refreshToken }).catch(() => {});
-      }
+      await axios.post(`${API_URL}/auth/logout`, {}, { withCredentials: true }).catch(() => {});
     } finally {
-      localStorage.removeItem("token");
-      localStorage.removeItem("access_token");
-      localStorage.removeItem("refresh_token");
       localStorage.removeItem("user");
       sessionStorage.removeItem("semay_session_only");
       window.location.href = "/login";
@@ -99,37 +139,55 @@ export function ConsoleShell({
   };
 
   const navContent = (
-    <div className="flex flex-col justify-between h-full py-5 px-4">
+    <div className="flex flex-col justify-between h-full py-5 px-4 pb-14">
       <div className="space-y-6">
         {/* Brand */}
-        <div className="flex items-center justify-between px-2">
-          <Link
-            href="/dashboard"
-            className="inline-flex items-center gap-2.5 outline-none focus-visible:ring-1 focus-visible:ring-[var(--border-strong)] rounded-md"
-          >
-            <div className="w-7 h-7 rounded-md bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)] flex items-center justify-center font-mono font-bold text-xs">
+        <Link href="/" title="Back to Home" className="flex items-center justify-between px-2 group">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-md bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)] flex items-center justify-center font-mono font-bold text-xs">
               S
             </div>
-            <span className="font-display font-bold text-sm tracking-tight text-[var(--text-primary)]">
+            <span className="font-display font-bold text-base tracking-tight text-[var(--text-primary)]">
               Semay
             </span>
-          </Link>
+          </div>
           <span className="font-mono text-[10px] uppercase tracking-widest px-1.5 py-0.5 rounded border border-[var(--border-hairline)] text-[var(--text-muted)]">
-            Console
+            CONSOLE
           </span>
-        </div>
+        </Link>
 
-        {/* Navigation Links */}
+        {/* Workspace / Org Switcher */}
+        {orgs.length > 0 && (
+          <div className="px-1">
+            <label className="block font-mono text-[9px] uppercase tracking-widest text-[var(--text-muted)] mb-1 px-1">
+              Workspace
+            </label>
+            <select
+              aria-label="Workspace Switcher"
+              value={activeOrgId}
+              onChange={(e) => handleSwitchOrg(e.target.value)}
+              className="w-full h-8 px-2.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-primary)] font-mono text-[11px] focus:outline-none focus:border-[#10B981]"
+            >
+              {orgs.map((org) => (
+                <option key={org.id} value={org.id}>
+                  {org.name} ({org.role})
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        {/* 10-Item Navigation Links */}
         <nav aria-label="Console Navigation" className="space-y-1">
           {NAV_ITEMS.map((item) => {
-            const active = isRouteActive(pathname, item.href);
+            const active = isRouteActive(pathname, item.match);
             const Icon = item.icon;
             return (
               <Link
-                key={item.href}
+                key={item.label}
                 href={item.href}
                 onClick={() => setMobileOpen(false)}
-                className={`flex items-center justify-between px-3 py-2.5 rounded-md text-xs font-medium transition-colors border ${
+                className={`flex items-center justify-between px-3 py-2 rounded-md text-xs font-medium transition-colors border ${
                   active
                     ? "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)]"
                     : "border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface)]"
@@ -149,18 +207,64 @@ export function ConsoleShell({
               </Link>
             );
           })}
+          {(activeUser?.role === "ADMIN" || activeUser?.role === "SUPER_ADMIN") && (
+            <Link
+              href="/admin"
+              onClick={() => setMobileOpen(false)}
+              className={`flex items-center justify-between px-3 py-2 rounded-md text-xs font-medium transition-colors border ${
+                isRouteActive(pathname, "/admin")
+                  ? "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)]"
+                  : "border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface)]"
+              }`}
+            >
+              <span className="inline-flex items-center gap-2.5">
+                <Shield
+                  className={`w-4 h-4 ${
+                    isRouteActive(pathname, "/admin")
+                      ? "text-[#10B981]"
+                      : "text-[var(--text-muted)]"
+                  }`}
+                />
+                <span>Admin</span>
+              </span>
+              {isRouteActive(pathname, "/admin") && (
+                <span className="w-1.5 h-1.5 rounded-full bg-[#10B981]" />
+              )}
+            </Link>
+          )}
         </nav>
       </div>
 
-      {/* Bottom Edge Telemetry */}
-      <div className="pt-4 border-t border-[var(--border-hairline)] px-2 space-y-1 font-mono text-[11px] text-[var(--text-muted)]">
-        <div className="flex items-center gap-2 text-[#10B981]">
-          <span className="w-1.5 h-1.5 rounded-full bg-[#10B981] animate-pulse" />
-          <span>Addis Edge • Operational</span>
+      {/* Bottom Edge Telemetry & Region */}
+      <div className="space-y-3 pt-4 border-t border-[var(--border-hairline)]">
+        <Link
+          href="/billing"
+          className="block px-2 py-1.5 rounded-md hover:bg-[var(--bg-surface)] transition-colors"
+        >
+          <div className="flex items-center gap-2 font-mono text-[11px] text-[#10B981]">
+            <span className="w-1.5 h-1.5 rounded-full bg-[#10B981] animate-pulse" />
+            <span>Starter Plan • Addis Edge</span>
+          </div>
+          <p className="font-mono text-[10px] text-[var(--text-muted)] mt-0.5 pl-3.5">
+            Operational • Manage Plan &rarr;
+          </p>
+        </Link>
+
+        <div className="flex items-center justify-between px-2 py-1 text-[var(--text-muted)] rounded-md">
+          <div className="flex items-center gap-2.5">
+            <div className="w-4 h-4 rounded-full overflow-hidden border border-[var(--border-strong)] flex flex-col flex-shrink-0">
+              <div className="h-[33.3%] bg-[#078930]" />
+              <div className="h-[33.3%] bg-[#FCDD09] flex items-center justify-center">
+                <div className="w-1 h-1 rounded-full bg-[#0F47AF]" />
+              </div>
+              <div className="h-[33.3%] bg-[#DA121A]" />
+            </div>
+            <span className="font-mono text-[11px] text-[var(--text-muted)]">
+              Ethiopia (Addis Ababa)
+            </span>
+          </div>
+          <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)]" />
         </div>
-        <p className="text-[10px] text-[var(--text-muted)]">
-          ET-ADD-1 • Caddy TLS 1.3
-        </p>
       </div>
     </div>
   );
@@ -222,13 +326,16 @@ export function ConsoleShell({
           </div>
 
           <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
-            {/* Live Addis Ababa Edge Status Pill */}
+            {isViewer && (
+              <span className="inline-flex items-center px-2 py-1 rounded-md border border-amber-500/35 bg-amber-500/10 font-mono text-[10px] uppercase tracking-wider text-amber-400">
+                READ-ONLY VIEWER
+              </span>
+            )}
             <div className="hidden md:inline-flex items-center gap-2 px-2.5 py-1 rounded-md border border-[#10B981]/30 bg-[#10B981]/10 font-mono text-[11px] text-[#10B981]">
               <span className="w-1.5 h-1.5 rounded-full bg-[#10B981] animate-pulse" />
               <span>Addis Edge Operational</span>
             </div>
 
-            {/* Dark / Light Mode Toggle */}
             <button
               type="button"
               onClick={toggleTheme}
@@ -242,31 +349,77 @@ export function ConsoleShell({
               )}
             </button>
 
-            {/* User Profile Badge */}
-            <Link
-              href="/settings"
-              className="hidden sm:inline-flex items-center gap-2 px-2.5 py-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)] transition-colors"
-            >
-              <span className="w-5 h-5 rounded-sm bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)] font-mono text-[10px] font-bold flex items-center justify-center">
-                {initials}
-              </span>
-              <span className="text-xs font-medium text-[var(--text-primary)] max-w-[130px] truncate">
-                {displayName}
-              </span>
-            </Link>
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setShowProfileMenu((prev) => !prev)}
+                className="flex items-center gap-2.5 pl-2 pr-2.5 py-1 rounded-md bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface)] border border-[var(--border-hairline)] transition-colors cursor-pointer"
+              >
+                <div className="w-7 h-7 rounded-sm bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)] flex items-center justify-center font-mono font-bold text-[11px]">
+                  {initials}
+                </div>
+                <div className="text-left hidden sm:block leading-tight">
+                  <p className="text-xs font-semibold text-[var(--text-primary)] max-w-[130px] truncate">
+                    {displayName}
+                  </p>
+                  <p className="font-mono text-[9px] uppercase tracking-wider text-[var(--text-muted)]">
+                    {activeUser?.role || "USER"}
+                  </p>
+                </div>
+                <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+              </button>
 
-            {/* Sign Out */}
-            <button
-              type="button"
-              onClick={handleSignOut}
-              disabled={signingOut}
-              className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md semay-btn-secondary text-xs font-mono text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer disabled:opacity-50"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">
-                {signingOut ? "Signing out..." : "Sign Out"}
-              </span>
-            </button>
+              {showProfileMenu && (
+                <div
+                  onMouseLeave={() => setShowProfileMenu(false)}
+                  className="absolute right-0 mt-2 w-60 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-strong)] shadow-2xl py-2 z-50"
+                >
+                  <div className="px-4 py-2.5 border-b border-[var(--border-hairline)]">
+                    <p className="text-xs font-bold text-[var(--text-primary)] truncate">
+                      {displayName}
+                    </p>
+                    <p className="text-[11px] font-mono text-[var(--text-muted)] truncate">
+                      {activeUser?.email || ""}
+                    </p>
+                    <p className="text-[10px] font-mono text-[#10B981] mt-1 flex items-center gap-1">
+                      <span className="w-1.5 h-1.5 rounded-full bg-[#10B981]" />
+                      Verified Account
+                    </p>
+                  </div>
+
+                  <div className="py-1">
+                    <Link
+                      href="/settings"
+                      onClick={() => setShowProfileMenu(false)}
+                      className="w-full px-4 py-2 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-surface)] flex items-center gap-2.5 transition-colors"
+                    >
+                      <User className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                      <span>Profile &amp; Settings</span>
+                    </Link>
+                    <Link
+                      href="/billing"
+                      onClick={() => setShowProfileMenu(false)}
+                      className="w-full px-4 py-2 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-surface)] flex items-center gap-2.5 transition-colors"
+                    >
+                      <Crown className="w-3.5 h-3.5 text-[#10B981]" />
+                      <span>Upgrade Plan</span>
+                    </Link>
+                  </div>
+
+                  <div className="border-t border-[var(--border-hairline)] pt-1 mt-1">
+                    <button
+                      type="button"
+                      onClick={handleSignOut}
+                      disabled={signingOut}
+                      className="w-full px-4 py-2 text-left text-xs font-semibold text-red-400 hover:bg-red-500/10 flex items-center gap-2.5 transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                      <span>{signingOut ? "Logging out..." : "Log Out"}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         </header>
 

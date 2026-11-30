@@ -3,28 +3,39 @@ import { ProjectsService } from './projects.service';
 import { CreateProjectDto } from './dto/create-project.dto';
 import { UpdateProjectDto } from './dto/update-project.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { OrgRoleGuard, RequireRole } from '../auth/guards/org-role.guard';
 
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, OrgRoleGuard)
 @Controller('projects')
 export class ProjectsController {
   constructor(private readonly projectsService: ProjectsService) {}
 
   @Post()
+  @RequireRole('OWNER', 'DEVELOPER')
   create(@Request() req: any, @Body() createProjectDto: CreateProjectDto) {
     return this.projectsService.create(req.user.id, createProjectDto);
   }
 
   @Get()
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
   findAll(@Request() req: any) {
     return this.projectsService.findAll(req.user.id);
   }
 
+  @Get('metrics/overview')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  getOverviewMetrics(@Request() req: any) {
+    return this.projectsService.getOverviewMetrics(req.user.id);
+  }
+
   @Get(':id')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
   findOne(@Request() req: any, @Param('id') id: string) {
     return this.projectsService.findOne(req.user.id, id);
   }
 
   @Patch(':id')
+  @RequireRole('OWNER', 'DEVELOPER')
   update(
     @Request() req: any,
     @Param('id') id: string,
@@ -34,26 +45,31 @@ export class ProjectsController {
   }
 
   @Post(':id/stop')
+  @RequireRole('OWNER', 'DEVELOPER')
   stop(@Request() req: any, @Param('id') id: string) {
     return this.projectsService.stop(req.user.id, id);
   }
 
   @Post(':id/start')
+  @RequireRole('OWNER', 'DEVELOPER')
   start(@Request() req: any, @Param('id') id: string) {
     return this.projectsService.start(req.user.id, id);
   }
 
   @Post(':id/restart')
+  @RequireRole('OWNER', 'DEVELOPER')
   restart(@Request() req: any, @Param('id') id: string) {
     return this.projectsService.restart(req.user.id, id);
   }
 
   @Delete(':id')
+  @RequireRole('OWNER', 'DEVELOPER')
   remove(@Request() req: any, @Param('id') id: string) {
     return this.projectsService.remove(req.user.id, id);
   }
 
   @Post(':id/env')
+  @RequireRole('OWNER', 'DEVELOPER')
   addEnvVar(
     @Request() req: any,
     @Param('id') id: string,
@@ -70,6 +86,7 @@ export class ProjectsController {
   }
 
   @Delete(':id/env/:key')
+  @RequireRole('OWNER', 'DEVELOPER')
   removeEnvVar(
     @Request() req: any,
     @Param('id') id: string,
@@ -79,6 +96,7 @@ export class ProjectsController {
   }
 
   @Post(':id/link-service')
+  @RequireRole('OWNER', 'DEVELOPER')
   linkService(
     @Request() req: any,
     @Param('id') id: string,

@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException, ConflictException, ForbiddenException, Logger } from '@nestjs/common';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { EncryptionService } from '../common/crypto/encryption.service';
+import { BillingService } from '../billing/billing.service';
 import { CreateBucketDto } from './dto/create-bucket.dto';
 import {
   S3Client,
@@ -26,6 +27,7 @@ export class StorageService {
   constructor(
     private prisma: PrismaService,
     private encryption: EncryptionService,
+    private billingService: BillingService,
   ) {
     const rawEndpoint = process.env.MINIO_ENDPOINT || 'localhost';
     const port = process.env.MINIO_PORT || '9000';
@@ -71,6 +73,7 @@ export class StorageService {
 
     const isPublic = dto.visibility !== 'private';
     const sizeMb = this.getTierSizeMb(dto.tier);
+    await this.billingService.assertCanAllocateStorage(userId, sizeMb);
     const generatedAccessKey = `ak_${crypto.randomBytes(8).toString('hex')}`;
     const generatedSecretKey = crypto.randomBytes(24).toString('hex');
 
@@ -174,6 +177,14 @@ export class StorageService {
 
   async uploadFile(userId: string, bucketId: string, file: Express.Multer.File) {
     const bucket = await this.findOne(userId, bucketId);
+    const fileSizeMb = file.size / (1024 * 1024);
+
+    await this.billingService.assertCanUploadFile(userId, fileSizeMb);
+    if (bucket.usedMb + fileSizeMb > bucket.sizeMb) {
+      throw new ForbiddenException(
+        `Bucket '${bucket.name}' capacity exceeded (${(bucket.usedMb + fileSizeMb).toFixed(2)} MB / ${bucket.sizeMb} MB).`,
+      );
+    }
 
     const safeName = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
     const objectKey = `${Date.now()}_${safeName}`;

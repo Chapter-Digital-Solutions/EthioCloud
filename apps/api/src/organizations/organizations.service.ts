@@ -1,0 +1,304 @@
+import {
+  BadRequestException,
+  ForbiddenException,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
+import * as crypto from 'crypto';
+import { PrismaService } from '../common/prisma/prisma.service';
+import { EmailService } from '../common/email/email.service';
+
+@Injectable()
+export class OrganizationsService {
+  private readonly logger = new Logger(OrganizationsService.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly emailService: EmailService,
+  ) {}
+
+  async ensurePersonalOrganization(userId: string) {
+    const existing = await this.prisma.organizationMember.findFirst({
+      where: { userId },
+      include: { organization: true },
+      orderBy: { joinedAt: 'asc' },
+    });
+    if (existing) {
+      return existing.organization;
+    }
+
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, firstName: true, email: true },
+    });
+    if (!user) {
+      throw new NotFoundException('User not found.');
+    }
+
+    const baseSlug = (user.firstName || user.email.split('@')[0] || 'workspace')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-');
+
+    const org = await this.prisma.organization.create({
+      data: {
+        ownerId: userId,
+        name: `${user.firstName || 'Personal'}'s Workspace`,
+        slug: `${baseSlug}-${userId.slice(0, 6)}`,
+      },
+    });
+
+    await this.prisma.organizationMember.create({
+      data: {
+        organizationId: org.id,
+        userId,
+        role: 'OWNER',
+      },
+    });
+
+    // Backfill legacy user-owned resources into their personal workspace
+    await Promise.all([
+      this.prisma.project.updateMany({
+        where: { ownerId: userId, organizationId: null },
+        data: { organizationId: org.id },
+      }),
+      this.prisma.databaseInstance.updateMany({
+        where: { ownerId: userId, organizationId: null },
+        data: { organizationId: org.id },
+      }),
+      this.prisma.storageBucket.updateMany({
+        where: { ownerId: userId, organizationId: null },
+        data: { organizationId: org.id },
+      }),
+      this.prisma.subscription.updateMany({
+        where: { userId, organizationId: null },
+        data: { organizationId: org.id },
+      }),
+    ]);
+
+    return org;
+  }
+
+  async listForUser(userId: string) {
+    await this.ensurePersonalOrganization(userId);
+    const memberships = await this.prisma.organizationMember.findMany({
+      where: { userId },
+      include: {
+        organization: true,
+      },
+      orderBy: { joinedAt: 'asc' },
+    });
+
+    return memberships.map((m) => ({
+      id: m.organization.id,
+      name: m.organization.name,
+      slug: m.organization.slug,
+      ownerId: m.organization.ownerId,
+      role: m.role,
+      joinedAt: m.joinedAt,
+      createdAt: m.organization.createdAt,
+    }));
+  }
+
+  async createOrganization(userId: string, name: string) {
+    const cleanName = name.trim();
+    if (!cleanName) {
+      throw new BadRequestException('Organization name is required.');
+    }
+    const baseSlug = cleanName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '');
+    const slug = `${baseSlug || 'team'}-${crypto.randomBytes(3).toString('hex')}`;
+
+    const org = await this.prisma.organization.create({
+      data: {
+        ownerId: userId,
+        name: cleanName,
+        slug,
+      },
+    });
+
+    await this.prisma.organizationMember.create({
+      data: {
+        organizationId: org.id,
+        userId,
+        role: 'OWNER',
+      },
+    });
+
+    return { ...org, role: 'OWNER' };
+  }
+
+  async getMembers(orgId: string) {
+    const [members, invitations] = await Promise.all([
+      this.prisma.organizationMember.findMany({
+        where: { organizationId: orgId },
+        include: {
+          user: {
+            select: {
+              id: true,
+              firstName: true,
+              lastName: true,
+              email: true,
+            },
+          },
+        },
+        orderBy: { joinedAt: 'asc' },
+      }),
+      this.prisma.organizationInvitation.findMany({
+        where: {
+          organizationId: orgId,
+          acceptedAt: null,
+          expiresAt: { gt: new Date() },
+        },
+        orderBy: { createdAt: 'desc' },
+      }),
+    ]);
+
+    return { members, invitations };
+  }
+
+  async inviteMember(
+    orgId: string,
+    email: string,
+    role: 'DEVELOPER' | 'VIEWER',
+  ) {
+    const cleanEmail = email.trim().toLowerCase();
+    const org = await this.prisma.organization.findUnique({
+      where: { id: orgId },
+    });
+    if (!org) {
+      throw new NotFoundException('Organization not found.');
+    }
+
+    const existingUser = await this.prisma.user.findUnique({
+      where: { email: cleanEmail },
+      select: { id: true },
+    });
+    if (existingUser) {
+      const existingMember = await this.prisma.organizationMember.findUnique({
+        where: {
+          organizationId_userId: {
+            organizationId: orgId,
+            userId: existingUser.id,
+          },
+        },
+      });
+      if (existingMember) {
+        throw new BadRequestException(
+          'This user is already a member of the organization.',
+        );
+      }
+    }
+
+    const token = crypto.randomBytes(24).toString('hex');
+    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+
+    const invitation = await this.prisma.organizationInvitation.create({
+      data: {
+        organizationId: orgId,
+        email: cleanEmail,
+        role,
+        token,
+        expiresAt,
+      },
+    });
+
+    try {
+      await this.emailService.sendOrganizationInviteEmail(
+        cleanEmail,
+        org.name,
+        role,
+        token,
+      );
+    } catch (err: any) {
+      this.logger.warn(`Could not send invite email to ${cleanEmail}: ${err.message}`);
+    }
+
+    return invitation;
+  }
+
+  async acceptInvitation(userId: string, token: string) {
+    const invitation = await this.prisma.organizationInvitation.findUnique({
+      where: { token: token.trim() },
+      include: { organization: true },
+    });
+
+    if (!invitation || invitation.acceptedAt || invitation.expiresAt < new Date()) {
+      throw new BadRequestException('Invitation token is invalid or expired.');
+    }
+
+    const member = await this.prisma.organizationMember.upsert({
+      where: {
+        organizationId_userId: {
+          organizationId: invitation.organizationId,
+          userId,
+        },
+      },
+      update: { role: invitation.role },
+      create: {
+        organizationId: invitation.organizationId,
+        userId,
+        role: invitation.role,
+      },
+    });
+
+    await this.prisma.organizationInvitation.update({
+      where: { id: invitation.id },
+      data: { acceptedAt: new Date() },
+    });
+
+    return {
+      accepted: true,
+      organization: invitation.organization,
+      member,
+    };
+  }
+
+  async updateMemberRole(
+    orgId: string,
+    memberId: string,
+    role: 'OWNER' | 'DEVELOPER' | 'VIEWER',
+  ) {
+    const member = await this.prisma.organizationMember.findFirst({
+      where: { id: memberId, organizationId: orgId },
+    });
+    if (!member) {
+      throw new NotFoundException('Organization member not found.');
+    }
+
+    if (member.role === 'OWNER' && role !== 'OWNER') {
+      const ownerCount = await this.prisma.organizationMember.count({
+        where: { organizationId: orgId, role: 'OWNER' },
+      });
+      if (ownerCount <= 1) {
+        throw new ForbiddenException(
+          'Cannot demote the last OWNER of an organization.',
+        );
+      }
+    }
+
+    return this.prisma.organizationMember.update({
+      where: { id: memberId },
+      data: { role },
+    });
+  }
+
+  async removeMember(orgId: string, memberId: string) {
+    const member = await this.prisma.organizationMember.findFirst({
+      where: { id: memberId, organizationId: orgId },
+    });
+    if (!member) {
+      throw new NotFoundException('Organization member not found.');
+    }
+    if (member.role === 'OWNER') {
+      throw new ForbiddenException('Cannot remove an organization OWNER.');
+    }
+
+    await this.prisma.organizationMember.delete({
+      where: { id: memberId },
+    });
+    return { removed: true };
+  }
+}

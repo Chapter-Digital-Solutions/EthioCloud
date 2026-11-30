@@ -2,6 +2,7 @@
 
 import { usePathname } from "next/navigation";
 import { Navbar } from "./Navbar";
+import { ConsoleShell } from "./console/ConsoleShell";
 
 const CONSOLE_OR_AUTH_ROUTES = [
   "/login",
@@ -11,15 +12,28 @@ const CONSOLE_OR_AUTH_ROUTES = [
   "/reset-password",
   "/dashboard",
   "/projects",
-  "/databases",
-  "/storage",
   "/new",
+  "/templates",
+  "/teams",
+  "/audit-logs",
+  "/api-keys",
+  "/notifications",
   "/billing",
   "/settings",
+  "/admin",
 ];
 
 export function LayoutShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+
+  if (pathname?.startsWith("/databases")) {
+    return <ConsoleShell breadcrumb="Databases">{children}</ConsoleShell>;
+  }
+
+  if (pathname?.startsWith("/storage")) {
+    return <ConsoleShell breadcrumb="Storage">{children}</ConsoleShell>;
+  }
+
   const isBareRoute = CONSOLE_OR_AUTH_ROUTES.some((route) =>
     pathname?.startsWith(route),
   );

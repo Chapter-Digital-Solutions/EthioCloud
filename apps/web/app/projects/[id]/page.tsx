@@ -712,7 +712,7 @@ export default function ProjectDashboard({
                     type="button"
                     onClick={() => handleDeployEnvironment("PREVIEW")}
                     disabled={redeploying}
-                    className="h-9 px-3 rounded-md border border-purple-500/35 bg-purple-500/10 text-purple-400 hover:bg-purple-500/20 inline-flex items-center gap-1.5 text-xs font-mono cursor-pointer disabled:opacity-50"
+                    className="h-9 px-3 rounded-md border border-purple-500/35 bg-[#10B981]/10 text-[#10B981] hover:bg-purple-500/20 inline-flex items-center gap-1.5 text-xs font-mono cursor-pointer disabled:opacity-50"
                     title="Deploy an isolated preview environment"
                   >
                     <GitBranch className="w-3.5 h-3.5" />
@@ -823,7 +823,7 @@ export default function ProjectDashboard({
                       <span
                         className={`px-2 py-0.5 rounded text-[10px] font-mono border ${
                           activeDeployment.environment === "PREVIEW"
-                            ? "border-purple-500/35 bg-purple-500/10 text-purple-400"
+                            ? "border-purple-500/35 bg-[#10B981]/10 text-[#10B981]"
                             : "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]"
                         }`}
                       >
@@ -900,7 +900,7 @@ export default function ProjectDashboard({
                               <span
                                 className={`font-mono text-[10px] px-2 py-0.5 rounded border ${
                                   isPreview
-                                    ? "border-purple-500/35 bg-purple-500/10 text-purple-400"
+                                    ? "border-purple-500/35 bg-[#10B981]/10 text-[#10B981]"
                                     : "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]"
                                 }`}
                               >
@@ -1084,7 +1084,7 @@ export default function ProjectDashboard({
                                 ev.environment === "PRODUCTION"
                                   ? "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]"
                                   : ev.environment === "PREVIEW"
-                                    ? "border-purple-500/35 bg-purple-500/10 text-purple-400"
+                                    ? "border-purple-500/35 bg-[#10B981]/10 text-[#10B981]"
                                     : "border-zinc-500/35 bg-zinc-500/10 text-zinc-400"
                               }`}
                             >

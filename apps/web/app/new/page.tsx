@@ -59,6 +59,51 @@ const FRAMEWORKS = [
   { id: "docker", label: "Custom Dockerfile", defaultAppType: "DOCKER", install: "", build: "", start: "", out: "", runtime: "node:20" },
 ] as const;
 
+const STARTER_TEMPLATES = [
+  {
+    id: "tpl-nextjs",
+    slug: "semay-nextjs",
+    title: "Next.js Fullstack",
+    badge: "FULLSTACK_SSR",
+    desc: "App Router starter with server rendering and automatic Caddy TLS.",
+    framework: "nextjs",
+    appType: "FULLSTACK_SSR",
+    installCommand: "npm install",
+    buildCommand: "npm run build",
+    startCommand: "npm start",
+    outputDirectory: ".next",
+    runtimeVersion: "node:20",
+  },
+  {
+    id: "tpl-node",
+    slug: "semay-node-api",
+    title: "Node.js REST API",
+    badge: "BACKEND",
+    desc: "Lightweight Express HTTP service with /health probe & JSON endpoints.",
+    framework: "express",
+    appType: "BACKEND",
+    installCommand: "npm install",
+    buildCommand: "",
+    startCommand: "node index.js",
+    outputDirectory: "",
+    runtimeVersion: "node:20",
+  },
+  {
+    id: "tpl-static",
+    slug: "semay-static-site",
+    title: "Static Landing Site",
+    badge: "FRONTEND_STATIC",
+    desc: "Zero-config HTML/CSS/JS bundle served on hardened Nginx edge.",
+    framework: "static",
+    appType: "FRONTEND_STATIC",
+    installCommand: "",
+    buildCommand: "",
+    startCommand: "",
+    outputDirectory: ".",
+    runtimeVersion: "node:20",
+  },
+] as const;
+
 export default function NewProject() {
   const [repos, setRepos] = useState<Repository[]>([]);
   const [isConnected, setIsConnected] = useState(false);
@@ -92,12 +137,35 @@ export default function NewProject() {
   const [newValue, setNewValue] = useState("");
 
   const [submitting, setSubmitting] = useState(false);
+  const [deployingTemplate, setDeployingTemplate] = useState<string | null>(null);
   const [error, setError] = useState("");
 
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const tplName = params.get("name");
+    const tplFramework = params.get("framework") || params.get("template");
+    const tplAppType = params.get("appType");
+    const tplInstall = params.get("installCommand");
+    const tplBuild = params.get("buildCommand");
+    const tplStart = params.get("startCommand");
+    const tplOutput = params.get("outputDirectory");
+    const tplRuntime = params.get("runtimeVersion");
+
+    if (tplName) setProjectName(tplName);
+    if (tplFramework) setFramework(tplFramework);
+    if (tplAppType) setAppType(tplAppType);
+    if (tplInstall !== null) setInstallCommand(tplInstall);
+    if (tplBuild !== null) setBuildCommand(tplBuild);
+    if (tplStart !== null) setStartCommand(tplStart);
+    if (tplOutput !== null) setOutputDir(tplOutput);
+    if (tplRuntime) setRuntimeVersion(tplRuntime);
+    if (tplName || tplFramework || tplAppType) {
+      setShowBuildOverrides(true);
+    }
+
     const fetchRepos = async () => {
       const token =
-        localStorage.getItem("token") || localStorage.getItem("access_token");
+        localStorage.getItem("user");
       if (!token) {
         window.location.href = "/login";
         return;
@@ -261,6 +329,35 @@ export default function NewProject() {
     }
   };
 
+  const handleDeployTemplate = async (tpl: (typeof STARTER_TEMPLATES)[number]) => {
+    setDeployingTemplate(tpl.id);
+    setError("");
+    const uniqueName = `${tpl.slug}-${Math.random().toString(36).slice(2, 6)}`;
+    try {
+      const res = await api.post("/projects", {
+        name: uniqueName,
+        framework: tpl.framework,
+        appType: tpl.appType,
+        branch: "main",
+        installCommand: tpl.installCommand,
+        buildCommand: tpl.buildCommand,
+        startCommand: tpl.startCommand,
+        outputDirectory: tpl.outputDirectory,
+        runtimeVersion: tpl.runtimeVersion,
+        cpuLimit: 0.5,
+        memoryLimitMb: 512,
+      });
+      const projectId = res.data?.id ?? res.data?.data?.id;
+      window.location.href = `/projects/${projectId}`;
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      setError(msg || `Failed to deploy ${tpl.title} template.`);
+    } finally {
+      setDeployingTemplate(null);
+    }
+  };
+
   const filteredRepos = repos.filter((r) =>
     r.fullName.toLowerCase().includes(repoSearch.trim().toLowerCase()),
   );
@@ -297,6 +394,48 @@ export default function NewProject() {
           >
             &larr; Overview
           </Link>
+        </section>
+
+        {/* One-Click Starter Templates */}
+        <section className="space-y-3">
+          <div className="flex items-center justify-between">
+            <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-[var(--text-muted)]">
+              ONE-CLICK STARTER TEMPLATES
+            </p>
+            <span className="font-mono text-[11px] text-[#10B981]">
+              Deploy in &lt; 2 mins
+            </span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            {STARTER_TEMPLATES.map((tpl) => (
+              <div
+                key={tpl.id}
+                className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 flex flex-col justify-between gap-4"
+              >
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="font-display text-sm font-bold text-[var(--text-primary)]">
+                      {tpl.title}
+                    </h3>
+                    <span className="font-mono text-[9px] px-1.5 py-0.5 rounded border border-[#10B981]/30 bg-[#10B981]/10 text-[#10B981]">
+                      {tpl.badge}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[var(--text-muted)]">{tpl.desc}</p>
+                </div>
+                <button
+                  type="button"
+                  disabled={deployingTemplate !== null}
+                  onClick={() => handleDeployTemplate(tpl)}
+                  className="w-full h-9 rounded-md semay-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  {deployingTemplate === tpl.id
+                    ? "Provisioning..."
+                    : "Deploy Template →"}
+                </button>
+              </div>
+            ))}
+          </div>
         </section>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">

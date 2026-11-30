@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { EncryptionService } from '../common/crypto/encryption.service';
+import { BillingService } from '../billing/billing.service';
 import { CreateDatabaseDto } from './dto/create-database.dto';
 import {
   S3Client,
@@ -30,6 +31,7 @@ export class DatabasesService {
   constructor(
     private prisma: PrismaService,
     private encryption: EncryptionService,
+    private billingService: BillingService,
   ) {
     const rawEndpoint = process.env.MINIO_ENDPOINT || 'localhost';
     const port = process.env.MINIO_PORT || '9000';
@@ -115,6 +117,8 @@ export class DatabasesService {
   }
 
   async create(userId: string, dto: CreateDatabaseDto) {
+    await this.billingService.assertCanCreateDatabase(userId);
+
     const cleanName = dto.name.toLowerCase().replace(/[^a-z0-9]/g, '_');
     const randomHash = crypto.randomBytes(4).toString('hex');
 
@@ -363,6 +367,15 @@ export class DatabasesService {
     const keyName = db.type === 'REDIS' ? 'REDIS_URL' : 'DATABASE_URL';
     const plainConn = this.encryption.decrypt(db.connectionString);
     const encryptedConn = this.encryption.encrypt(plainConn);
+
+    // Connect database container to the project's isolated Docker bridge network
+    if (db.containerId) {
+      const projectNet = `semay-net-${projectId.toLowerCase().replace(/[^a-z0-9_-]/g, '')}`;
+      await this.execDocker(`docker network inspect ${projectNet}`).catch(() =>
+        this.execDocker(`docker network create --driver bridge ${projectNet}`),
+      );
+      await this.execDocker(`docker network connect ${projectNet} ${db.containerId}`).catch(() => {});
+    }
 
     await this.prisma.environmentVariable.upsert({
       where: {

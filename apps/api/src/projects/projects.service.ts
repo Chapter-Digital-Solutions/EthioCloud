@@ -1,22 +1,76 @@
-import { Injectable, NotFoundException, ConflictException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException, ConflictException, BadRequestException, OnModuleInit, OnModuleDestroy, Logger } from '@nestjs/common';
 import * as crypto from 'crypto';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { EncryptionService } from '../common/crypto/encryption.service';
 import { DeploymentsService } from '../deployments/deployments.service';
 import { AppRunnerService } from '../deployments/app-runner.service';
+import { BillingService } from '../billing/billing.service';
 import { CreateProjectDto } from './dto/create-project.dto';
 import { UpdateProjectDto } from './dto/update-project.dto';
 
 @Injectable()
-export class ProjectsService {
+export class ProjectsService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(ProjectsService.name);
+  private metricsTimer: NodeJS.Timeout | null = null;
+
   constructor(
     private prisma: PrismaService,
     private encryption: EncryptionService,
     private deploymentsService: DeploymentsService,
     private appRunner: AppRunnerService,
+    private billingService: BillingService,
   ) {}
 
+  onModuleInit() {
+    this.metricsTimer = setInterval(() => {
+      this.collectAllContainerMetrics().catch((err) =>
+        this.logger.warn(`Metrics collection tick failed: ${err.message}`),
+      );
+    }, 30_000);
+  }
+
+  onModuleDestroy() {
+    if (this.metricsTimer) {
+      clearInterval(this.metricsTimer);
+      this.metricsTimer = null;
+    }
+  }
+
+  async collectAllContainerMetrics() {
+    const activeProjects = await this.prisma.project.findMany({
+      where: {
+        status: 'ACTIVE',
+        containerId: { not: null },
+      },
+      select: { id: true, containerId: true, memoryLimitMb: true },
+    });
+
+    for (const proj of activeProjects) {
+      if (!proj.containerId) continue;
+      const health = await this.appRunner.ensureContainerRunning(proj.containerId);
+      const stats = await this.appRunner.getContainerStats(proj.containerId);
+      if (stats) {
+        await this.prisma.containerMetric.create({
+          data: {
+            projectId: proj.id,
+            cpuPercent: stats.cpuPercent,
+            memoryMb: stats.memoryMb,
+            memoryLimitMb: proj.memoryLimitMb || 512,
+            status: health,
+          },
+        });
+      }
+    }
+  }
+
   async create(userId: string, dto: CreateProjectDto) {
+    // Enforce plan limits (projects count, memory, CPU)
+    await this.billingService.assertCanCreateProject(
+      userId,
+      dto.memoryLimitMb ?? 512,
+      dto.cpuLimit ?? 0.5,
+    );
+
     // Check if name is taken
     const existing = await this.prisma.project.findUnique({
       where: { name: dto.name },
@@ -124,6 +178,14 @@ export class ProjectsService {
       throw new NotFoundException('Project not found');
     }
 
+    if (dto.memoryLimitMb !== undefined || dto.cpuLimit !== undefined) {
+      await this.billingService.assertProjectResourceLimits(
+        userId,
+        dto.memoryLimitMb,
+        dto.cpuLimit,
+      );
+    }
+
     if (dto.name && dto.name !== project.name) {
       const existing = await this.prisma.project.findUnique({
         where: { name: dto.name },
@@ -223,6 +285,7 @@ export class ProjectsService {
       throw new NotFoundException('Project not found');
     }
     await this.appRunner.stopApp(id, project.containerId);
+    await this.appRunner.removeProjectNetwork(id);
     await this.prisma.project.delete({
       where: { id },
     });
@@ -339,6 +402,180 @@ export class ProjectsService {
       success: true,
       backendUrl,
       message: `Linked '${backend.name}' (${backendUrl}) to '${frontend.name}' as NEXT_PUBLIC_API_URL & VITE_API_URL.`,
+    };
+  }
+
+  async getOverviewMetrics(userId: string) {
+    const [projects, databases, buckets, domains, deployments] = await Promise.all([
+      this.prisma.project.findMany({
+        where: { ownerId: userId },
+        include: {
+          deployments: { orderBy: { createdAt: 'desc' }, take: 1 },
+          metrics: { orderBy: { createdAt: 'desc' }, take: 1 },
+        },
+        orderBy: { createdAt: 'desc' },
+      }),
+      this.prisma.databaseInstance.findMany({
+        where: { ownerId: userId },
+        orderBy: { createdAt: 'desc' },
+      }),
+      this.prisma.storageBucket.findMany({
+        where: { ownerId: userId },
+      }),
+      this.prisma.customDomain.findMany({
+        where: { project: { ownerId: userId } },
+        include: { project: { select: { name: true } } },
+        orderBy: { createdAt: 'desc' },
+      }),
+      this.prisma.deployment.findMany({
+        where: { project: { ownerId: userId } },
+        include: { project: { select: { name: true } } },
+        orderBy: { createdAt: 'desc' },
+        take: 100,
+      }),
+    ]);
+
+    const runningDeployments = projects.filter(
+      (p) => (p.deployments?.[0]?.status || '').toUpperCase() === 'READY',
+    ).length;
+
+    // Real CPU & Memory from latest ContainerMetric rows
+    const latestMetrics = projects
+      .map((p) => p.metrics?.[0])
+      .filter((m): m is NonNullable<typeof m> => Boolean(m));
+
+    const cpuPercent =
+      latestMetrics.length > 0
+        ? Math.min(
+            100,
+            Math.round(
+              latestMetrics.reduce((acc, m) => acc + m.cpuPercent, 0) /
+                latestMetrics.length,
+            ),
+          )
+        : 0;
+
+    const totalMemUsed = latestMetrics.reduce((acc, m) => acc + m.memoryMb, 0);
+    const totalMemLimit = latestMetrics.reduce(
+      (acc, m) => acc + (m.memoryLimitMb || 512),
+      0,
+    );
+    const memoryPercent =
+      totalMemLimit > 0 ? Math.min(100, Math.round((totalMemUsed / totalMemLimit) * 100)) : 0;
+
+    // Real Storage % from MinIO StorageBuckets
+    const totalStorageUsedMb = buckets.reduce((acc, b) => acc + (b.usedMb || 0), 0);
+    const totalStorageLimitMb = buckets.reduce((acc, b) => acc + (b.sizeMb || 0), 0);
+    const storagePercent =
+      totalStorageLimitMb > 0
+        ? Math.min(100, Math.round((totalStorageUsedMb / totalStorageLimitMb) * 100))
+        : 0;
+
+    // Last 7 days real deployment counts
+    const now = new Date();
+    const deploymentActivity: Array<{ day: string; count: number }> = [];
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date(now);
+      d.setHours(0, 0, 0, 0);
+      d.setDate(d.getDate() - i);
+      const next = new Date(d);
+      next.setDate(next.getDate() + 1);
+      const count = deployments.filter((dep) => {
+        const dt = new Date(dep.createdAt);
+        return dt >= d && dt < next;
+      }).length;
+      deploymentActivity.push({
+        day: d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
+        count,
+      });
+    }
+
+    // Real recent activity feed
+    const recentActivity: Array<{
+      id: string;
+      type: 'deploy' | 'database' | 'domain';
+      title: string;
+      subtitle: string;
+      createdAt: string;
+    }> = [];
+
+    for (const dep of deployments.slice(0, 4)) {
+      recentActivity.push({
+        id: `dep-${dep.id}`,
+        type: 'deploy',
+        title:
+          dep.status === 'READY'
+            ? 'Application deployed'
+            : dep.status === 'ERROR'
+              ? 'Deployment failed'
+              : `Deployment ${dep.status.toLowerCase()}`,
+        subtitle: `${dep.project?.name || 'project'} · ${new Date(dep.createdAt).toLocaleString()}`,
+        createdAt: dep.createdAt.toISOString(),
+      });
+    }
+
+    for (const db of databases.slice(0, 2)) {
+      recentActivity.push({
+        id: `db-${db.id}`,
+        type: 'database',
+        title: `Database ${db.type.toLowerCase()} provisioned`,
+        subtitle: `${db.name} · ${new Date(db.createdAt).toLocaleString()}`,
+        createdAt: db.createdAt.toISOString(),
+      });
+    }
+
+    for (const dom of domains.slice(0, 2)) {
+      recentActivity.push({
+        id: `dom-${dom.id}`,
+        type: 'domain',
+        title: dom.verified ? 'Domain SSL active' : 'Domain added',
+        subtitle: `${dom.domain} · ${new Date(dom.createdAt).toLocaleString()}`,
+        createdAt: dom.createdAt.toISOString(),
+      });
+    }
+
+    recentActivity.sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+
+    const totalDeployments = deployments.length;
+    const readyDeployments = deployments.filter((d) => d.status === 'READY').length;
+    const failedDeployments = deployments.filter((d) => d.status === 'ERROR').length;
+    const successRate =
+      totalDeployments > 0
+        ? Math.round((readyDeployments / totalDeployments) * 10000) / 100
+        : 0;
+
+    return {
+      counts: {
+        totalApplications: projects.length,
+        runningDeployments,
+        databases: databases.length,
+        domains: domains.length,
+      },
+      resources: {
+        cpuPercent,
+        memoryPercent,
+        storagePercent,
+      },
+      deploymentActivity,
+      recentActivity: recentActivity.slice(0, 5),
+      domains: domains.map((d) => ({
+        id: d.id,
+        domain: d.domain,
+        target: d.project?.name ? `${d.project.name}.semay.app` : 'edge.semay.et',
+        status: d.verified ? 'ACTIVE' : 'PENDING_DNS',
+        sslStatus: d.sslStatus || (d.verified ? 'SECURED' : 'PROVISIONING'),
+      })),
+      monitoring: {
+        successRate,
+        avgCpuPercent: cpuPercent,
+        avgMemoryMb:
+          latestMetrics.length > 0
+            ? Math.round((totalMemUsed / latestMetrics.length) * 10) / 10
+            : 0,
+        activeContainers: runningDeployments,
+        totalDeployments,
+        failedDeployments,
+      },
     };
   }
 }

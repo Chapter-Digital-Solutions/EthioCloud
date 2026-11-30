@@ -14,6 +14,9 @@ import { DatabasesModule } from './databases/databases.module';
 import { DeploymentsModule } from './deployments/deployments.module';
 import { StorageModule } from './storage/storage.module';
 import { DomainsModule } from './domains/domains.module';
+import { BillingModule } from './billing/billing.module';
+import { OrganizationsModule } from './organizations/organizations.module';
+import { AdminModule } from './admin/admin.module';
 
 @Module({
   imports: [
@@ -35,6 +38,9 @@ import { DomainsModule } from './domains/domains.module';
     DeploymentsModule,
     StorageModule,
     DomainsModule,
+    BillingModule,
+    OrganizationsModule,
+    AdminModule,
   ],
   controllers: [AppController],
   providers: [AppService],

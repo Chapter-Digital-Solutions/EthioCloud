@@ -83,6 +83,11 @@ export class DeploymentsService {
       },
       {
         jobId: deployment.id,
+        attempts: 3,
+        backoff: {
+          type: 'exponential',
+          delay: 5000,
+        },
         removeOnComplete: 50,
         removeOnFail: 50,
       },
@@ -178,6 +183,59 @@ export class DeploymentsService {
 
     if (targetDeployment.project.ownerId !== userId) {
       throw new ForbiddenException('Not authorized to rollback this project');
+    }
+
+    if (targetDeployment.imageName) {
+      let logs = `[ROLLBACK] Rolling back '${targetDeployment.project.name}' to immutable image '${targetDeployment.imageName}'...\n`;
+      const rbDeployment = await this.prisma.deployment.create({
+        data: {
+          projectId: targetDeployment.projectId,
+          status: 'BUILDING',
+          branch: targetDeployment.branch || 'main',
+          commitHash: targetDeployment.commitHash,
+          commitMessage: `Rollback to ${targetDeployment.commitHash || targetDeployment.id.substring(0, 8)}`,
+          environment: targetDeployment.environment || 'PRODUCTION',
+          imageName: targetDeployment.imageName,
+          buildLogs: logs,
+        },
+      });
+
+      try {
+        const result = await this.appRunner.rollbackToImage(
+          targetDeployment.project,
+          targetDeployment.imageName,
+          (msg) => {
+            logs += `${msg}\n`;
+            this.gateway.emitLog(rbDeployment.id, msg);
+          },
+        );
+
+        const updated = await this.prisma.deployment.update({
+          where: { id: rbDeployment.id },
+          data: {
+            status: 'READY',
+            url: result.url,
+            containerId: result.containerId,
+            buildLogs: logs,
+          },
+        });
+
+        await this.prisma.project.update({
+          where: { id: targetDeployment.projectId },
+          data: { containerId: result.containerId },
+        });
+
+        this.gateway.emitStatus(rbDeployment.id, 'READY', result.url);
+        return updated;
+      } catch (err: any) {
+        logs += `[ERROR] Rollback failed: ${err.message}\n`;
+        await this.prisma.deployment.update({
+          where: { id: rbDeployment.id },
+          data: { status: 'ERROR', buildLogs: logs },
+        });
+        this.gateway.emitStatus(rbDeployment.id, 'ERROR');
+        throw err;
+      }
     }
 
     return this.triggerDeployment(targetDeployment.projectId, {
@@ -346,18 +404,30 @@ export class DeploymentsService {
         throw new Error('DEPLOYMENT_CANCELLED');
       }
 
-      const result = await this.appRunner.deployApp(
-        decryptedProject,
-        branch,
-        gitToken,
-        (msg) => {
-          appendLog(msg);
-        },
-        {
-          environment: targetEnv,
-          prNumber: initialCheck.prNumber || undefined,
-        },
-      );
+      const buildAbortController = new AbortController();
+      const buildTimeout = setTimeout(() => {
+        buildAbortController.abort();
+      }, 10 * 60 * 1000);
+
+      let result;
+      try {
+        result = await this.appRunner.deployApp(
+          decryptedProject,
+          branch,
+          gitToken,
+          (msg) => {
+            appendLog(msg);
+          },
+          {
+            environment: targetEnv,
+            prNumber: initialCheck.prNumber || undefined,
+            deploymentId,
+            signal: buildAbortController.signal,
+          },
+        );
+      } finally {
+        clearTimeout(buildTimeout);
+      }
 
       // Check if cancelled during deployment
       const finalCheck = await this.prisma.deployment.findUnique({

@@ -43,10 +43,12 @@ function VerifyEmailContent() {
     const verify = async () => {
       try {
         if (oauth === "true" && code) {
-          const response = await axios.post(`${API_URL}/auth/oauth/exchange`, { code });
-          const { access_token, refresh_token, user } = response.data.data;
-          localStorage.setItem("token", access_token);
-          if (refresh_token) localStorage.setItem("refresh_token", refresh_token);
+          const response = await axios.post(
+            `${API_URL}/auth/oauth/exchange`,
+            { code },
+            { withCredentials: true },
+          );
+          const { user } = response.data.data;
           localStorage.setItem("user", JSON.stringify(user));
           setStatus("success");
           setTimeout(() => {
@@ -55,8 +57,8 @@ function VerifyEmailContent() {
         } else if (oauth === "true" && token) {
           const res = await axios.get(`${API_URL}/auth/profile`, {
             headers: { Authorization: `Bearer ${token}` },
+            withCredentials: true,
           });
-          localStorage.setItem("token", token);
           localStorage.setItem("user", JSON.stringify(res.data.data));
           setStatus("success");
           setTimeout(() => {

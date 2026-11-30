@@ -41,15 +41,16 @@ function LoginContent() {
     setNeedsVerification(false);
     setLoading(true);
     try {
-      const response = await axios.post(`${API_URL}/auth/login`, { email, password });
+      const response = await axios.post(
+        `${API_URL}/auth/login`,
+        { email, password },
+        { withCredentials: true },
+      );
       const payload = response.data?.data ?? response.data;
-      const { access_token, refresh_token, user } = payload;
-      if (!access_token) {
-        throw new Error("Missing access token in login response.");
+      const user = payload?.user ?? payload;
+      if (!user) {
+        throw new Error("Missing user profile in login response.");
       }
-      localStorage.setItem("token", access_token);
-      localStorage.setItem("access_token", access_token);
-      if (refresh_token) localStorage.setItem("refresh_token", refresh_token);
       localStorage.setItem("user", JSON.stringify(user));
       if (!remember) {
         sessionStorage.setItem("semay_session_only", "1");

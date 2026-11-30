@@ -13,7 +13,7 @@ export function Navbar() {
   useEffect(() => {
     const token =
       typeof window !== "undefined"
-        ? localStorage.getItem("token") || localStorage.getItem("access_token")
+        ? localStorage.getItem("user")
         : null;
     setIsLoggedIn(Boolean(token));
   }, []);

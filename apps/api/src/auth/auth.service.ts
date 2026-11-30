@@ -21,6 +21,37 @@ export class AuthService {
     return crypto.createHash('sha256').update(token).digest('hex');
   }
 
+  private async ensurePersonalOrganization(user: {
+    id: string;
+    email: string;
+    firstName: string;
+  }) {
+    const existing = await this.prisma.organizationMember.findFirst({
+      where: { userId: user.id },
+      select: { id: true },
+    });
+    if (existing) return;
+
+    const baseSlug = (user.firstName || user.email.split('@')[0] || 'workspace')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-');
+
+    const org = await this.prisma.organization.create({
+      data: {
+        ownerId: user.id,
+        name: `${user.firstName || 'Personal'}'s Workspace`,
+        slug: `${baseSlug}-${user.id.slice(0, 6)}`,
+      },
+    });
+    await this.prisma.organizationMember.create({
+      data: {
+        organizationId: org.id,
+        userId: user.id,
+        role: 'OWNER',
+      },
+    });
+  }
+
   private async issueSession(user: {
     id: string;
     email: string;
@@ -29,6 +60,7 @@ export class AuthService {
     role: string;
     emailVerified: boolean;
   }) {
+    await this.ensurePersonalOrganization(user);
     const payload = { email: user.email, sub: user.id, role: user.role };
     const access_token = this.jwtService.sign(payload);
 
@@ -117,6 +149,8 @@ export class AuthService {
       status: 'ACTIVE',
       emailVerified: false,
     });
+
+    await this.ensurePersonalOrganization(user);
 
     // Delete any previous tokens for this email
     await this.prisma.verificationToken.deleteMany({

@@ -92,4 +92,26 @@ export class EmailService {
     `;
     await this.sendEmail(email, subject, html, `Password Reset OTP: ${otp}`);
   }
+
+  async sendOrganizationInviteEmail(
+    email: string,
+    orgName: string,
+    role: string,
+    token: string,
+  ) {
+    const acceptUrl = `${process.env.FRONTEND_URL || 'http://localhost:3000'}/settings?invite=${encodeURIComponent(token)}`;
+    const subject = `You are invited to join ${orgName} on Semay`;
+    const html = `
+      <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px;">
+        <h2 style="color: #10B981; margin-top: 0;">Workspace Invitation</h2>
+        <p>You have been invited to join <strong>${orgName}</strong> on Semay as a <strong>${role}</strong>.</p>
+        <p>Accept the invitation in your Settings page or use token:</p>
+        <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 14px; text-align: center; margin: 16px 0;">
+          <code style="font-size: 14px; color: #0f172a;">${token}</code>
+        </div>
+        <p><a href="${acceptUrl}">${acceptUrl}</a></p>
+      </div>
+    `;
+    await this.sendEmail(email, subject, html, `Org Invite Token: ${token}`);
+  }
 }

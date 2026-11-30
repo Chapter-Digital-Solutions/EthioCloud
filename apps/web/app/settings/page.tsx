@@ -38,6 +38,45 @@ export default function SettingsPage() {
   const [oauthMsg, setOauthMsg] = useState("");
   const [oauthErr, setOauthErr] = useState("");
 
+  // Team & Roles state
+  const [activeOrg, setActiveOrg] = useState<{ id: string; name: string; role: string } | null>(null);
+  const [members, setMembers] = useState<Array<{
+    id: string;
+    role: string;
+    user: { id: string; firstName: string; lastName: string; email: string };
+  }>>([]);
+  const [invitations, setInvitations] = useState<Array<{
+    id: string;
+    email: string;
+    role: string;
+    token: string;
+  }>>([]);
+  const [inviteEmail, setInviteEmail] = useState("");
+  const [inviteRole, setInviteRole] = useState<"DEVELOPER" | "VIEWER">("DEVELOPER");
+  const [acceptToken, setAcceptToken] = useState("");
+  const [newOrgName, setNewOrgName] = useState("");
+  const [teamMsg, setTeamMsg] = useState("");
+  const [teamErr, setTeamErr] = useState("");
+
+  const loadTeam = async () => {
+    try {
+      const orgsRes = await api.get("/organizations");
+      const list = Array.isArray(orgsRes.data) ? orgsRes.data : [];
+      const savedOrgId = localStorage.getItem("semay_org_id");
+      const current = list.find((o: { id: string }) => o.id === savedOrgId) || list[0];
+      if (current) {
+        setActiveOrg(current);
+        localStorage.setItem("semay_org_id", current.id);
+        localStorage.setItem("semay_org_role", current.role);
+        const membersRes = await api.get(`/organizations/${current.id}/members`);
+        setMembers(membersRes.data?.members || []);
+        setInvitations(membersRes.data?.invitations || []);
+      }
+    } catch {
+      // ignore initial team load errors
+    }
+  };
+
   const isPasswordStrong =
     newPassword.length >= 8 &&
     /[A-Z]/.test(newPassword) &&
@@ -47,11 +86,19 @@ export default function SettingsPage() {
 
   useEffect(() => {
     const token =
-      localStorage.getItem("token") || localStorage.getItem("access_token");
+      localStorage.getItem("user");
     if (!token) {
       window.location.href = "/login";
       return;
     }
+
+    const params = new URLSearchParams(window.location.search);
+    const inviteParam = params.get("invite");
+    if (inviteParam) {
+      setAcceptToken(inviteParam);
+    }
+
+    loadTeam();
 
     api
       .get("/auth/profile")
@@ -146,6 +193,93 @@ export default function SettingsPage() {
       setOauthErr(msg || `Could not unlink ${provider}.`);
     }
   };
+
+  const handleCreateOrg = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!newOrgName.trim()) return;
+    setTeamMsg("");
+    setTeamErr("");
+    try {
+      const res = await api.post("/organizations", { name: newOrgName.trim() });
+      localStorage.setItem("semay_org_id", res.data.id);
+      localStorage.setItem("semay_org_role", "OWNER");
+      setNewOrgName("");
+      setTeamMsg(`Workspace '${res.data.name}' created.`);
+      await loadTeam();
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message;
+      setTeamErr(msg || "Failed to create workspace.");
+    }
+  };
+
+  const handleInvite = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!activeOrg || !inviteEmail.trim()) return;
+    setTeamMsg("");
+    setTeamErr("");
+    try {
+      const res = await api.post(`/organizations/${activeOrg.id}/invitations`, {
+        email: inviteEmail.trim(),
+        role: inviteRole,
+      });
+      setInviteEmail("");
+      setTeamMsg(`Invitation sent to ${res.data.email} (token: ${res.data.token}).`);
+      await loadTeam();
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message;
+      setTeamErr(msg || "Failed to send invitation.");
+    }
+  };
+
+  const handleAcceptInvite = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!acceptToken.trim()) return;
+    setTeamMsg("");
+    setTeamErr("");
+    try {
+      const res = await api.post("/organizations/invitations/accept", {
+        token: acceptToken.trim(),
+      });
+      setAcceptToken("");
+      localStorage.setItem("semay_org_id", res.data.organization.id);
+      localStorage.setItem("semay_org_role", res.data.member.role);
+      setTeamMsg(`Joined ${res.data.organization.name} as ${res.data.member.role}.`);
+      await loadTeam();
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message;
+      setTeamErr(msg || "Invalid or expired invitation token.");
+    }
+  };
+
+  const handleChangeRole = async (memberId: string, role: "OWNER" | "DEVELOPER" | "VIEWER") => {
+    if (!activeOrg) return;
+    setTeamMsg("");
+    setTeamErr("");
+    try {
+      await api.patch(`/organizations/${activeOrg.id}/members/${memberId}/role`, { role });
+      setTeamMsg("Member role updated.");
+      await loadTeam();
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message;
+      setTeamErr(msg || "Failed to update role.");
+    }
+  };
+
+  const handleRemoveMember = async (memberId: string) => {
+    if (!activeOrg) return;
+    setTeamMsg("");
+    setTeamErr("");
+    try {
+      await api.delete(`/organizations/${activeOrg.id}/members/${memberId}`);
+      setTeamMsg("Member removed.");
+      await loadTeam();
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message;
+      setTeamErr(msg || "Failed to remove member.");
+    }
+  };
+
+  const isOwner = activeOrg?.role === "OWNER";
 
   const hasGoogle = profile?.linkedProviders.includes("GOOGLE");
   const hasGithub = profile?.linkedProviders.includes("GITHUB");
@@ -395,6 +529,165 @@ export default function SettingsPage() {
                     </a>
                   )}
                 </div>
+              </div>
+            </section>
+
+            {/* Team & Roles */}
+            <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-[var(--border-hairline)]">
+                <div>
+                  <h2 className="font-display text-base font-bold text-[var(--text-primary)]">
+                    Team &amp; Roles
+                  </h2>
+                  <p className="text-xs text-[var(--text-muted)]">
+                    Active workspace:{" "}
+                    <span className="font-mono text-[var(--text-primary)]">
+                      {activeOrg?.name || "Personal Workspace"}
+                    </span>{" "}
+                    ({activeOrg?.role || "OWNER"})
+                  </p>
+                </div>
+              </div>
+
+              {teamMsg && (
+                <div className="flex items-center gap-2 rounded-md border border-[#10B981]/30 bg-[#10B981]/10 px-3 py-2 text-xs font-mono text-[#10B981]">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{teamMsg}</span>
+                </div>
+              )}
+              {teamErr && (
+                <div className="flex items-center gap-2 rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs font-mono text-rose-400">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{teamErr}</span>
+                </div>
+              )}
+
+              {/* Invite Member (OWNER only) */}
+              <form onSubmit={handleInvite} className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                <input
+                  type="email"
+                  required
+                  disabled={!isOwner}
+                  value={inviteEmail}
+                  onChange={(e) => setInviteEmail(e.target.value)}
+                  placeholder="teammate@company.et"
+                  className="sm:col-span-6 h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs font-mono text-[var(--text-primary)] disabled:opacity-50"
+                />
+                <select
+                  disabled={!isOwner}
+                  value={inviteRole}
+                  onChange={(e) => setInviteRole(e.target.value as "DEVELOPER" | "VIEWER")}
+                  className="sm:col-span-3 h-9 px-2.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs font-mono text-[var(--text-primary)] disabled:opacity-50"
+                >
+                  <option value="DEVELOPER">DEVELOPER</option>
+                  <option value="VIEWER">VIEWER</option>
+                </select>
+                <button
+                  type="submit"
+                  disabled={!isOwner}
+                  className="sm:col-span-3 h-9 px-3 rounded-md semay-btn-primary text-xs font-semibold disabled:opacity-40 cursor-pointer"
+                >
+                  Invite Member
+                </button>
+              </form>
+
+              {/* Members Table */}
+              <div className="divide-y divide-[var(--border-hairline)] border border-[var(--border-hairline)] rounded-md">
+                {members.map((m) => (
+                  <div
+                    key={m.id}
+                    className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                  >
+                    <div>
+                      <p className="font-display text-xs font-semibold text-[var(--text-primary)]">
+                        {m.user.firstName} {m.user.lastName}
+                      </p>
+                      <p className="font-mono text-[11px] text-[var(--text-muted)]">
+                        {m.user.email}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <select
+                        disabled={!isOwner}
+                        value={m.role}
+                        onChange={(e) =>
+                          handleChangeRole(
+                            m.id,
+                            e.target.value as "OWNER" | "DEVELOPER" | "VIEWER",
+                          )
+                        }
+                        className="h-8 px-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-[11px] text-[var(--text-primary)] disabled:opacity-50"
+                      >
+                        <option value="OWNER">OWNER</option>
+                        <option value="DEVELOPER">DEVELOPER</option>
+                        <option value="VIEWER">VIEWER</option>
+                      </select>
+                      {isOwner && m.role !== "OWNER" && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveMember(m.id)}
+                          className="h-8 px-2.5 rounded-md border border-rose-500/30 bg-rose-500/10 text-rose-400 font-mono text-[11px] cursor-pointer"
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {invitations.length > 0 && (
+                <div className="space-y-1.5">
+                  <p className="font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                    Pending Invitations
+                  </p>
+                  {invitations.map((inv) => (
+                    <div
+                      key={inv.id}
+                      className="px-3 py-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] flex items-center justify-between font-mono text-[11px]"
+                    >
+                      <span className="text-[var(--text-primary)]">
+                        {inv.email} ({inv.role})
+                      </span>
+                      <span className="text-[var(--text-muted)]">token: {inv.token}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Create New Team / Accept Invite */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-[var(--border-hairline)]">
+                <form onSubmit={handleCreateOrg} className="flex gap-2">
+                  <input
+                    type="text"
+                    value={newOrgName}
+                    onChange={(e) => setNewOrgName(e.target.value)}
+                    placeholder="New team workspace name"
+                    className="flex-1 h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs font-mono text-[var(--text-primary)]"
+                  />
+                  <button
+                    type="submit"
+                    className="h-9 px-3 rounded-md semay-btn-secondary text-xs font-semibold cursor-pointer"
+                  >
+                    Create
+                  </button>
+                </form>
+
+                <form onSubmit={handleAcceptInvite} className="flex gap-2">
+                  <input
+                    type="text"
+                    value={acceptToken}
+                    onChange={(e) => setAcceptToken(e.target.value)}
+                    placeholder="Paste invite token"
+                    className="flex-1 h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs font-mono text-[var(--text-primary)]"
+                  />
+                  <button
+                    type="submit"
+                    className="h-9 px-3 rounded-md semay-btn-secondary text-xs font-semibold cursor-pointer"
+                  >
+                    Accept
+                  </button>
+                </form>
               </div>
             </section>
           </div>

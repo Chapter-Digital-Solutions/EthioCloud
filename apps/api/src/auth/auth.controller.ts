@@ -30,8 +30,8 @@ class VerifyOtpDto {
 
 class RefreshTokenDto {
   @IsString()
-  @IsNotEmpty()
-  refreshToken: string;
+  @IsOptional()
+  refreshToken?: string;
 }
 
 class LogoutDto {
@@ -129,35 +129,67 @@ export class AuthController {
     };
   }
 
+  private setAuthCookies(res: any, accessToken: string, refreshToken: string) {
+    const isProd = process.env.NODE_ENV === 'production';
+    const baseOpts = {
+      httpOnly: true,
+      sameSite: 'lax' as const,
+      secure: isProd,
+      path: '/',
+    };
+    res.cookie('access_token', accessToken, { ...baseOpts, maxAge: 24 * 60 * 60 * 1000 });
+    res.cookie('refresh_token', refreshToken, { ...baseOpts, maxAge: 7 * 24 * 60 * 60 * 1000 });
+  }
+
+  private clearAuthCookies(res: any) {
+    const isProd = process.env.NODE_ENV === 'production';
+    const baseOpts = {
+      httpOnly: true,
+      sameSite: 'lax' as const,
+      secure: isProd,
+      path: '/',
+    };
+    res.clearCookie('access_token', baseOpts);
+    res.clearCookie('refresh_token', baseOpts);
+  }
+
   @UseGuards(AuthRateLimitGuard)
   @HttpCode(HttpStatus.OK)
   @Post('login')
-  async login(@Body() loginDto: LoginDto) {
+  async login(@Body() loginDto: LoginDto, @Res({ passthrough: true }) res: any) {
     const data = await this.authService.login(loginDto);
+    this.setAuthCookies(res, data.access_token, data.refresh_token);
     return {
       success: true,
       message: 'Login successful',
-      data,
+      data: { user: data.user },
       timestamp: new Date().toISOString(),
     };
   }
 
   @HttpCode(HttpStatus.OK)
   @Post('refresh')
-  async refresh(@Body() dto: RefreshTokenDto) {
-    const data = await this.authService.refreshAccessToken(dto.refreshToken);
+  async refresh(@Request() req: any, @Body() dto: RefreshTokenDto, @Res({ passthrough: true }) res: any) {
+    const token = req?.cookies?.refresh_token || dto?.refreshToken;
+    if (!token) {
+      throw new BadRequestException('Refresh token is required.');
+    }
+    const data = await this.authService.refreshAccessToken(token);
+    this.setAuthCookies(res, data.access_token, data.refresh_token);
     return {
       success: true,
       message: 'Token refreshed',
-      data,
+      data: { user: data.user },
       timestamp: new Date().toISOString(),
     };
   }
 
   @HttpCode(HttpStatus.OK)
   @Post('logout')
-  async logout(@Body() dto: LogoutDto) {
-    const result = await this.authService.logout(dto.refreshToken);
+  async logout(@Request() req: any, @Body() dto: LogoutDto, @Res({ passthrough: true }) res: any) {
+    const token = req?.cookies?.refresh_token || dto?.refreshToken;
+    const result = await this.authService.logout(token);
+    this.clearAuthCookies(res);
     return {
       success: true,
       message: result.message,
@@ -269,16 +301,17 @@ export class AuthController {
 
   @HttpCode(HttpStatus.OK)
   @Post('oauth/exchange')
-  async exchangeOAuthCode(@Body() dto: OAuthExchangeDto) {
+  async exchangeOAuthCode(@Body() dto: OAuthExchangeDto, @Res({ passthrough: true }) res: any) {
     const entry = this.oauthCodes.get(dto.code);
     this.oauthCodes.delete(dto.code);
     if (!entry || entry.expiresAt < Date.now()) {
       throw new BadRequestException('OAuth login code is invalid or expired.');
     }
+    this.setAuthCookies(res, entry.data.access_token, entry.data.refresh_token);
     return {
       success: true,
       message: 'OAuth login successful',
-      data: entry.data,
+      data: { user: entry.data.user },
       timestamp: new Date().toISOString(),
     };
   }

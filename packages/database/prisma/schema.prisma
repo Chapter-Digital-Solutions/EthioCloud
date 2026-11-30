@@ -21,11 +21,14 @@ model User {
   updatedAt      DateTime       @updatedAt @map("updated_at")
 
   organizations  Organization[]
+  memberships    OrganizationMember[]
   projects       Project[]
   accounts       OAuthAccount[]
   databases      DatabaseInstance[]
   buckets        StorageBucket[]
   refreshTokens  RefreshToken[]
+  subscription   Subscription?
+  payments       PaymentTransaction[]
 
   @@map("users")
 }
@@ -80,19 +83,54 @@ model PasswordResetToken {
 }
 
 model Organization {
-  id          String    @id @default(uuid())
-  ownerId     String    @map("owner_id")
-  name        String    @db.VarChar(150)
-  slug        String    @unique @db.VarChar(150)
-  description String?   @db.Text
-  logoUrl     String?   @map("logo_url") @db.Text
-  createdAt   DateTime  @default(now()) @map("created_at")
-  updatedAt   DateTime  @updatedAt @map("updated_at")
+  id            String                   @id @default(uuid())
+  ownerId       String                   @map("owner_id")
+  name          String                   @db.VarChar(150)
+  slug          String                   @unique @db.VarChar(150)
+  description   String?                  @db.Text
+  logoUrl       String?                  @map("logo_url") @db.Text
+  createdAt     DateTime                 @default(now()) @map("created_at")
+  updatedAt     DateTime                 @updatedAt @map("updated_at")
 
-  owner       User      @relation(fields: [ownerId], references: [id])
-  projects    Project[]
+  owner         User                     @relation(fields: [ownerId], references: [id])
+  members       OrganizationMember[]
+  invitations   OrganizationInvitation[]
+  projects      Project[]
+  databases     DatabaseInstance[]
+  buckets       StorageBucket[]
+  subscriptions Subscription[]
 
   @@map("organizations")
+}
+
+model OrganizationMember {
+  id             String       @id @default(uuid())
+  organizationId String       @map("organization_id")
+  userId         String       @map("user_id")
+  role           String       @default("DEVELOPER") @db.VarChar(50) // 'OWNER', 'DEVELOPER', 'VIEWER'
+  joinedAt       DateTime     @default(now()) @map("joined_at")
+
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, userId])
+  @@map("organization_members")
+}
+
+model OrganizationInvitation {
+  id             String       @id @default(uuid())
+  organizationId String       @map("organization_id")
+  email          String       @db.VarChar(255)
+  role           String       @default("DEVELOPER") @db.VarChar(50) // 'DEVELOPER', 'VIEWER'
+  token          String       @unique @db.VarChar(150)
+  expiresAt      DateTime     @map("expires_at")
+  acceptedAt     DateTime?    @map("accepted_at")
+  createdAt      DateTime     @default(now()) @map("created_at")
+
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, email])
+  @@map("organization_invitations")
 }
 
 model Project {
@@ -133,6 +171,7 @@ model Project {
   deployments      Deployment[]
   envVars          EnvironmentVariable[]
   domains          CustomDomain[]
+  metrics          ContainerMetric[]
 
   @@map("projects")
 }
@@ -193,9 +232,10 @@ model EnvironmentVariable {
 }
 
 model DatabaseInstance {
-  id               String    @id @default(uuid())
-  ownerId          String    @map("owner_id")
-  name             String    @db.VarChar(150)
+  id               String        @id @default(uuid())
+  ownerId          String        @map("owner_id")
+  organizationId   String?       @map("organization_id")
+  name             String        @db.VarChar(150)
   type             String    @db.VarChar(50) // 'POSTGRES', 'REDIS', 'MYSQL', 'MONGODB'
   status           String    @db.VarChar(50) // 'PROVISIONING', 'ACTIVE', 'SUSPENDED'
   host             String    @db.VarChar(255)
@@ -215,7 +255,8 @@ model DatabaseInstance {
   createdAt        DateTime  @default(now()) @map("created_at")
   updatedAt        DateTime  @updatedAt @map("updated_at")
 
-  owner            User      @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  owner            User          @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  organization     Organization? @relation(fields: [organizationId], references: [id])
   backups          DatabaseBackup[]
 
   @@map("database_instances")
@@ -236,9 +277,10 @@ model DatabaseBackup {
 }
 
 model StorageBucket {
-  id               String    @id @default(uuid())
-  ownerId          String    @map("owner_id")
-  name             String    @db.VarChar(150)
+  id               String        @id @default(uuid())
+  ownerId          String        @map("owner_id")
+  organizationId   String?       @map("organization_id")
+  name             String        @db.VarChar(150)
   tier             String    @db.VarChar(50) // 'STARTER_1GB', 'PRO_20GB', 'SCALE_100GB'
   sizeMb           Int       @map("size_mb") // e.g. 1024, 20480, 102400
   usedMb           Float     @default(0.0) @map("used_mb")
@@ -250,7 +292,84 @@ model StorageBucket {
   createdAt        DateTime  @default(now()) @map("created_at")
   updatedAt        DateTime  @updatedAt @map("updated_at")
 
-  owner            User      @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  owner            User          @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  organization     Organization? @relation(fields: [organizationId], references: [id])
 
   @@map("storage_buckets")
+}
+
+model ContainerMetric {
+  id            String   @id @default(uuid())
+  projectId     String   @map("project_id")
+  cpuPercent    Float    @default(0.0) @map("cpu_percent")
+  memoryMb      Float    @default(0.0) @map("memory_mb")
+  memoryLimitMb Int      @default(512) @map("memory_limit_mb")
+  status        String   @default("HEALTHY") @db.VarChar(50)
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  project       Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, createdAt])
+  @@map("container_metrics")
+}
+
+model Plan {
+  id            String               @id @db.VarChar(50) // 'free', 'starter', 'pro'
+  name          String               @db.VarChar(100)
+  priceEtb      Int                  @map("price_etb")
+  maxProjects   Int                  @map("max_projects") // -1 means unlimited
+  maxMemoryMb   Int                  @map("max_memory_mb") // max RAM per project in MB
+  maxCpu        Float                @default(0.5) @map("max_cpu")
+  maxStorageMb  Int                  @map("max_storage_mb") // total MinIO storage quota in MB
+  maxDatabases  Int                  @map("max_databases") // -1 means unlimited
+  description   String?              @db.Text
+  createdAt     DateTime             @default(now()) @map("created_at")
+  updatedAt     DateTime             @updatedAt @map("updated_at")
+
+  subscriptions Subscription[]
+  payments      PaymentTransaction[]
+
+  @@map("plans")
+}
+
+model Subscription {
+  id                 String        @id @default(uuid())
+  userId             String        @unique @map("user_id")
+  organizationId     String?       @map("organization_id")
+  planId             String        @default("free") @map("plan_id") @db.VarChar(50)
+  status             String    @default("ACTIVE") @db.VarChar(50) // ACTIVE, PAST_DUE, CANCELLED
+  provider           String    @default("FREE") @db.VarChar(50) // FREE, CHAPA, TELEBIRR
+  currentPeriodStart DateTime  @default(now()) @map("current_period_start")
+  currentPeriodEnd   DateTime? @map("current_period_end")
+  createdAt          DateTime  @default(now()) @map("created_at")
+  updatedAt          DateTime  @updatedAt @map("updated_at")
+
+  user               User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization       Organization? @relation(fields: [organizationId], references: [id])
+  plan               Plan          @relation(fields: [planId], references: [id])
+
+  @@map("subscriptions")
+}
+
+model PaymentTransaction {
+  id                String    @id @default(uuid())
+  userId            String    @map("user_id")
+  planId            String    @map("plan_id") @db.VarChar(50)
+  txRef             String    @unique @map("tx_ref") @db.VarChar(150)
+  amountEtb         Int       @map("amount_etb")
+  currency          String    @default("ETB") @db.VarChar(10)
+  provider          String    @default("CHAPA") @db.VarChar(50)
+  status            String    @default("PENDING") @db.VarChar(50) // PENDING, SUCCESS, FAILED
+  checkoutUrl       String?   @map("checkout_url") @db.Text
+  chapaReference    String?   @map("chapa_reference") @db.VarChar(150)
+  rawWebhookPayload String?   @map("raw_webhook_payload") @db.Text
+  verifiedAt        DateTime? @map("verified_at")
+  createdAt         DateTime  @default(now()) @map("created_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
+
+  user              User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  plan              Plan      @relation(fields: [planId], references: [id])
+
+  @@index([userId, createdAt])
+  @@map("payment_transactions")
 }
