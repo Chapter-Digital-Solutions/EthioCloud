@@ -38,6 +38,10 @@ export interface OverviewMetrics {
     cpuPercent: number;
     memoryPercent: number;
     storagePercent: number;
+    memoryUsedMb?: number;
+    memoryLimitMb?: number;
+    storageUsedMb?: number;
+    storageLimitMb?: number;
   };
   deploymentActivity: Array<{ day: string; count: number }>;
   recentActivity: Array<{

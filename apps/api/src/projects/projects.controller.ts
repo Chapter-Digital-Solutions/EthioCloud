@@ -35,8 +35,11 @@ export class ProjectsController {
 
   @Get('metrics/overview')
   @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
-  getOverviewMetrics(@Request() req: any) {
-    return this.projectsService.getOverviewMetrics(req.user.id);
+  getOverviewMetrics(
+    @Request() req: any,
+    @Query('range') range?: string,
+  ) {
+    return this.projectsService.getOverviewMetrics(req.user.id, range);
   }
 
   @Get('metrics/summary')

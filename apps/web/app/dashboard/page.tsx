@@ -10,6 +10,7 @@ import { WorkspaceTelemetryStrip } from "../../components/dashboard/WorkspaceTel
 import { ProjectsLedger } from "../../components/dashboard/ProjectsLedger";
 import { ResourceMetricsPanel } from "../../components/dashboard/ResourceMetricsPanel";
 import { DomainsSslLedger } from "../../components/dashboard/DomainsSslLedger";
+import { SystemSummaryReport } from "../../components/dashboard/SystemSummaryReport";
 import { OnboardingChecklist } from "../../components/dashboard/OnboardingChecklist";
 import type { DashboardProject, OverviewMetrics } from "../../components/dashboard/types";
 
@@ -68,6 +69,24 @@ export default function DashboardPage() {
           loading={loading}
         />
 
+        <ProjectsLedger
+          projects={projects}
+          searchQuery={searchQuery}
+          onSearchChange={setSearchQuery}
+          loading={loading}
+          canMutate={canMutate}
+          showLiveUrl
+        />
+
+        <ResourceMetricsPanel metrics={metrics} loading={loading} />
+
+        <SystemSummaryReport metrics={metrics} loading={loading} />
+
+        <DomainsSslLedger
+          domains={metrics?.domains ?? []}
+          loading={loading}
+        />
+
         {!loading && (
           <OnboardingChecklist
             hasApps={hasLiveApp}
@@ -75,26 +94,6 @@ export default function DashboardPage() {
             hasDomains={(metrics?.counts.domains ?? 0) > 0}
           />
         )}
-
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          <div className="lg:col-span-8">
-            <ProjectsLedger
-              projects={projects}
-              searchQuery={searchQuery}
-              onSearchChange={setSearchQuery}
-              loading={loading}
-              canMutate={canMutate}
-            />
-          </div>
-
-          <div className="lg:col-span-4 space-y-6">
-            <ResourceMetricsPanel metrics={metrics} loading={loading} />
-            <DomainsSslLedger
-              domains={metrics?.domains ?? []}
-              loading={loading}
-            />
-          </div>
-        </div>
       </PageContainer>
     </ConsoleShell>
   );
