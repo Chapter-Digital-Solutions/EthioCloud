@@ -219,30 +219,28 @@ export default function MonitoringPage() {
               />
             </div>
           ) : (
-            <div className="space-y-6">
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                <SvgLineChart
-                  title="CPU utilization (%)"
-                  unit="%"
-                  points={cpuPoints}
-                  color="#0EA5E9"
-                  maxVal={100}
-                />
-                <SvgLineChart
-                  title="Memory usage (MB)"
-                  unit="MB"
-                  points={memPoints}
-                  color="#94A3B8"
-                  maxVal={maxMem}
-                />
-              </div>
+            <div className="space-y-8">
+              <SvgLineChart
+                title="CPU utilization (%)"
+                unit="%"
+                points={cpuPoints}
+                color="#0EA5E9"
+                maxVal={100}
+              />
+              <SvgLineChart
+                title="Memory usage (MB)"
+                unit="MB"
+                points={memPoints}
+                color="#94A3B8"
+                maxVal={maxMem}
+              />
 
-              <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 space-y-3">
+              <section className="border-t border-[var(--border-hairline)] pt-6 space-y-4">
                 <div className="flex items-center justify-between">
                   <h3 className="font-display text-sm font-semibold text-[var(--text-primary)]">
                     Deployment activity ({range})
                   </h3>
-                  <span className="text-xs text-[var(--text-muted)]">
+                  <span className="font-mono text-xs text-[var(--text-muted)]">
                     {activity.reduce((s, a) => s + a.count, 0)} deployments
                   </span>
                 </div>
@@ -251,26 +249,51 @@ export default function MonitoringPage() {
                     No deployments in this window.
                   </p>
                 ) : (
-                  <div className="flex items-end gap-2 h-24 pt-2">
-                    {activity.map((pt) => (
-                      <div
-                        key={pt.label}
-                        title={`${pt.label}: ${pt.count} deployment${pt.count === 1 ? "" : "s"}`}
-                        className="flex-1 flex flex-col items-center gap-1"
-                      >
-                        <div className="w-full bg-[var(--bg-canvas)] rounded-xs h-16 flex items-end overflow-hidden">
-                          <div
-                            className="w-full bg-[#0EA5E9] rounded-xs transition-all"
-                            style={{
-                              height: pt.count === 0 ? "0px" : `${(pt.count / maxDeployCount) * 100}%`,
-                            }}
-                          />
-                        </div>
-                        <span className="font-mono text-[10px] text-[var(--text-muted)]">
-                          {pt.label}
-                        </span>
-                      </div>
-                    ))}
+                  <div className="space-y-1.5">
+                    <svg viewBox="0 0 640 120" className="w-full h-28 overflow-visible">
+                      <defs>
+                        <linearGradient id="monDeployFill" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor="#0EA5E9" stopOpacity="0.16" />
+                          <stop offset="100%" stopColor="#0EA5E9" stopOpacity="0" />
+                        </linearGradient>
+                      </defs>
+                      <line x1="12" y1="12" x2="628" y2="12" stroke="currentColor" className="text-[var(--border-hairline)]" strokeWidth="1" strokeDasharray="2 3" />
+                      <line x1="12" y1="60" x2="628" y2="60" stroke="currentColor" className="text-[var(--border-hairline)]" strokeWidth="1" strokeDasharray="2 3" />
+                      <line x1="12" y1="108" x2="628" y2="108" stroke="currentColor" className="text-[var(--border-hairline)]" strokeWidth="1" strokeDasharray="2 3" />
+                      {(() => {
+                        const coords = activity.map((pt, idx) => {
+                          const x = activity.length > 1 ? 12 + (idx / (activity.length - 1)) * 616 : 320;
+                          const y = 108 - (pt.count / maxDeployCount) * 96;
+                          return { x, y, ...pt };
+                        });
+                        const poly = coords.map((c) => `${c.x},${c.y}`).join(" ");
+                        const area =
+                          coords.length > 0
+                            ? `M ${coords[0].x},108 ` + coords.map((c) => `L ${c.x},${c.y}`).join(" ") + ` L ${coords[coords.length - 1].x},108 Z`
+                            : "";
+                        return (
+                          <>
+                            {area && <path d={area} fill="url(#monDeployFill)" />}
+                            {coords.length > 1 && (
+                              <polyline fill="none" stroke="#0EA5E9" strokeWidth="1.5" strokeLinejoin="round" strokeLinecap="round" points={poly} />
+                            )}
+                            {coords.map(
+                              (c) =>
+                                c.count > 0 && (
+                                  <circle key={c.label} cx={c.x} cy={c.y} r="3.5" fill="#0EA5E9">
+                                    <title>{`${c.label}: ${c.count} deployment${c.count === 1 ? "" : "s"}`}</title>
+                                  </circle>
+                                ),
+                            )}
+                          </>
+                        );
+                      })()}
+                    </svg>
+                    <div className="flex items-center justify-between font-mono text-[10px] text-[var(--text-muted)] px-1">
+                      {activity.map((pt) => (
+                        <span key={pt.label}>{pt.label}</span>
+                      ))}
+                    </div>
                   </div>
                 )}
               </section>

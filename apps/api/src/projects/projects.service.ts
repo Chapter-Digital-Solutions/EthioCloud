@@ -450,11 +450,40 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
 
   private overviewCache = new Map<string, { expiresAt: number; data: any }>();
 
-  async getOverviewMetrics(userId: string) {
-    const cached = this.overviewCache.get(userId);
+  async getOverviewMetrics(userId: string, range = '7d') {
+    // Build cache key that includes range
+    const cacheKey = `${userId}__${range}`;
+    const cached = this.overviewCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
       return cached.data;
     }
+
+    // Compute the "since" date for recentActivity / deploymentActivity filtering
+    const now = new Date();
+    let since: Date;
+    if (range === 'today') {
+      since = new Date(now);
+      since.setHours(0, 0, 0, 0);
+    } else if (range === 'yesterday') {
+      since = new Date(now);
+      since.setDate(since.getDate() - 1);
+      since.setHours(0, 0, 0, 0);
+    } else if (range === '30d') {
+      since = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+    } else {
+      // default '7d'
+      since = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+    }
+
+    // 'until' is end-of-yesterday for 'yesterday', otherwise now
+    const until: Date =
+      range === 'yesterday'
+        ? (() => {
+            const d = new Date(now);
+            d.setHours(0, 0, 0, 0);
+            return d;
+          })()
+        : now;
 
     const [projects, databases, buckets, domains, deployments] =
       await Promise.all([
@@ -563,13 +592,18 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
           )
         : 0;
 
-    // Last 7 days real deployment counts
-    const now = new Date();
+    // Build deployment activity buckets based on range
     const deploymentActivity: Array<{ day: string; count: number }> = [];
-    for (let i = 6; i >= 0; i--) {
+    const daysBack =
+      range === 'today' || range === 'yesterday' ? 1 : range === '30d' ? 30 : 7;
+    for (let i = daysBack - 1; i >= 0; i--) {
       const d = new Date(now);
       d.setHours(0, 0, 0, 0);
       d.setDate(d.getDate() - i);
+      if (range === 'yesterday') {
+        // shift the whole window back one day
+        d.setDate(d.getDate() - 1);
+      }
       const next = new Date(d);
       next.setDate(next.getDate() + 1);
       const count = deployments.filter((dep) => {
@@ -582,7 +616,7 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
       });
     }
 
-    // Real recent activity feed
+    // Real recent activity feed — filtered to `since..until`
     const recentActivity: Array<{
       id: string;
       type: 'deploy' | 'database' | 'domain';
@@ -591,7 +625,9 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
       createdAt: string;
     }> = [];
 
-    for (const dep of deployments.slice(0, 4)) {
+    for (const dep of deployments) {
+      const dt = new Date(dep.createdAt);
+      if (dt < since || dt > until) continue;
       recentActivity.push({
         id: `dep-${dep.id}`,
         type: 'deploy',
@@ -606,7 +642,9 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
       });
     }
 
-    for (const db of databases.slice(0, 2)) {
+    for (const db of databases) {
+      const dt = new Date(db.createdAt);
+      if (dt < since || dt > until) continue;
       recentActivity.push({
         id: `db-${db.id}`,
         type: 'database',
@@ -616,7 +654,9 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
       });
     }
 
-    for (const dom of domains.slice(0, 2)) {
+    for (const dom of domains) {
+      const dt = new Date(dom.createdAt);
+      if (dt < since || dt > until) continue;
       recentActivity.push({
         id: `dom-${dom.id}`,
         type: 'domain',
@@ -628,6 +668,7 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
 
     recentActivity.sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
 
+    // For monitoring stats, use all-time deployments so success rate is meaningful
     const totalDeployments = deployments.length;
     const readyDeployments = deployments.filter(
       (d) => d.status === 'READY',
@@ -651,6 +692,10 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
         cpuPercent,
         memoryPercent,
         storagePercent,
+        memoryUsedMb: Math.round(totalMemUsed * 10) / 10,
+        memoryLimitMb: totalMemLimit,
+        storageUsedMb: Math.round(totalStorageUsedMb * 10) / 10,
+        storageLimitMb: totalStorageLimitMb,
       },
       deploymentActivity,
       recentActivity: recentActivity.slice(0, 5),
@@ -675,7 +720,7 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
         failedDeployments,
       },
     };
-    this.overviewCache.set(userId, {
+    this.overviewCache.set(cacheKey, {
       expiresAt: Date.now() + 5000,
       data: result,
     });

@@ -34,8 +34,8 @@ export function ProjectsLedger({
   );
 
   return (
-    <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden">
-      <div className="px-5 py-4 border-b border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-3">
+    <section className="border-b border-[var(--border-hairline)] overflow-hidden">
+      <div className="py-4 border-b border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
             Application deployments
@@ -106,7 +106,7 @@ export function ProjectsLedger({
 
                 return (
                   <tr key={proj.id} className="hover:bg-[var(--bg-elevated)]/40">
-                    <td className="px-5 py-3">
+                    <td className="px-5 py-3.5">
                       <Link
                         href={`/projects/${proj.id}`}
                         className="font-display font-semibold text-[var(--text-primary)] hover:text-[#0EA5E9]"
@@ -115,7 +115,7 @@ export function ProjectsLedger({
                       </Link>
                     </td>
                     {showLiveUrl && (
-                      <td className="px-5 py-3 font-mono text-[11px]">
+                      <td className="px-5 py-3.5 font-mono text-[11px]">
                         {liveUrl ? (
                           <a
                             href={liveUrl}
@@ -123,7 +123,7 @@ export function ProjectsLedger({
                             rel="noreferrer"
                             className="text-[#0EA5E9] hover:underline inline-flex items-center gap-1"
                           >
-                            <span className="truncate max-w-[180px]">{liveUrl}</span>
+                            <span className="truncate max-w-[220px]">{liveUrl}</span>
                             <ExternalLink className="w-3 h-3 shrink-0" />
                           </a>
                         ) : (
@@ -131,13 +131,13 @@ export function ProjectsLedger({
                         )}
                       </td>
                     )}
-                    <td className="px-5 py-3 text-[var(--text-muted)]">
+                    <td className="px-5 py-3.5 text-[var(--text-muted)]">
                       {formatFrameworkLabel(proj.framework)}
                     </td>
-                    <td className="px-5 py-3 font-mono text-[11px] text-[var(--text-muted)]">
+                    <td className="px-5 py-3.5 font-mono text-[11px] text-[var(--text-muted)]">
                       {latest?.branch || proj.branch || "main"}
                     </td>
-                    <td className="px-5 py-3">
+                    <td className="px-5 py-3.5">
                       <span
                         className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium border ${
                           isHealthy

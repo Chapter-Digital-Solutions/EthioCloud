@@ -14,10 +14,10 @@ export function HorizontalTourSection() {
   });
 
   const smoothProgress = useSpring(scrollYProgress, {
-    stiffness: 38,
-    damping: 20,
-    mass: 1.5,
-    restDelta: 0.0004,
+    stiffness: 150,
+    damping: 24,
+    mass: 0.55,
+    restDelta: 0.001,
   });
 
   // Sync active 3D background slab with the currently visible architecture stage
@@ -43,26 +43,27 @@ export function HorizontalTourSection() {
   }, [scrollYProgress]);
 
   // Node 1: Top Layer — Website & App Interface (0% -> 26%)
-  const n1Scale = useTransform(smoothProgress, [0, 0.14, 0.26], [1, 1.02, 1.12]);
+  const n1Scale = useTransform(smoothProgress, [0, 0.14, 0.26], [1, 1, 0.98]);
   const n1Opacity = useTransform(smoothProgress, [0, 0.14, 0.26], [1, 1, 0]);
-  const n1Y = useTransform(smoothProgress, [0, 0.14, 0.26], [0, 0, -18]);
+  const n1Y = useTransform(smoothProgress, [0, 0.14, 0.26], [0, 0, -28]);
 
-  // Node 2: Middle Layer — Backend Server (24% -> 52%)
-  const n2Scale = useTransform(smoothProgress, [0.24, 0.34, 0.43, 0.52], [0.94, 1, 1.02, 1.12]);
-  const n2Opacity = useTransform(smoothProgress, [0.24, 0.34, 0.43, 0.52], [0, 1, 1, 0]);
-  const n2X = useTransform(smoothProgress, [0.24, 0.34, 0.43, 0.52], [18, 0, 0, -18]);
+  // Node 2: Middle Layer — Backend Server (22% -> 52%)
+  const n2Scale = useTransform(smoothProgress, [0.22, 0.32, 0.43, 0.52], [0.98, 1, 1, 0.98]);
+  const n2Opacity = useTransform(smoothProgress, [0.22, 0.32, 0.43, 0.52], [0, 1, 1, 0]);
+  const n2Y = useTransform(smoothProgress, [0.22, 0.32, 0.43, 0.52], [32, 0, 0, -28]);
 
-  // Node 3: Bottom Layer — Database & File Vault (50% -> 78%)
-  const n3Scale = useTransform(smoothProgress, [0.50, 0.60, 0.69, 0.78], [0.94, 1, 1.02, 1.12]);
-  const n3Opacity = useTransform(smoothProgress, [0.50, 0.60, 0.69, 0.78], [0, 1, 1, 0]);
-  const n3X = useTransform(smoothProgress, [0.50, 0.60, 0.69, 0.78], [-18, 0, 0, 18]);
+  // Node 3: Bottom Layer — Database & File Vault (48% -> 78%)
+  const n3Scale = useTransform(smoothProgress, [0.48, 0.58, 0.69, 0.78], [0.98, 1, 1, 0.98]);
+  const n3Opacity = useTransform(smoothProgress, [0.48, 0.58, 0.69, 0.78], [0, 1, 1, 0]);
+  const n3Y = useTransform(smoothProgress, [0.48, 0.58, 0.69, 0.78], [32, 0, 0, -28]);
 
-  // 76% -> 100%: Connected 3-Layer Overview
-  const overviewScale = useTransform(smoothProgress, [0.76, 0.88, 1], [0.94, 1, 0.98]);
-  const overviewOpacity = useTransform(smoothProgress, [0.76, 0.87, 1], [0, 1, 1]);
+  // 74% -> 100%: Connected 3-Layer Overview
+  const overviewScale = useTransform(smoothProgress, [0.74, 0.86, 1], [0.98, 1, 1]);
+  const overviewOpacity = useTransform(smoothProgress, [0.74, 0.86, 1], [0, 1, 1]);
+  const overviewY = useTransform(smoothProgress, [0.74, 0.86, 1], [32, 0, 0]);
 
   return (
-    <section id="ch-tour" ref={containerRef} className="relative h-[520vh] sm:h-[640vh]">
+    <section id="ch-tour" ref={containerRef} className="relative h-[190vh] sm:h-[210vh]">
       <div className="sticky top-0 h-screen w-full overflow-hidden flex flex-col justify-center px-4 sm:px-6 lg:px-8 pt-16">
         <div className="max-w-7xl mx-auto w-full relative h-[80vh] flex flex-col justify-between">
           {/* Header + Live 3D Layer Sync Indicator */}
@@ -123,7 +124,7 @@ export function HorizontalTourSection() {
 
             {/* Layer 02 (Middle 3D Plane): Backend Server */}
             <motion.div
-              style={{ scale: n2Scale, opacity: n2Opacity, x: n2X }}
+              style={{ scale: n2Scale, opacity: n2Opacity, y: n2Y }}
               className="pointer-events-none absolute inset-x-0 max-w-4xl mx-auto grid grid-cols-12 gap-4 sm:gap-8 items-end border-b border-[var(--border-hairline)] pb-6 sm:pb-10 bg-[var(--bg-canvas)]/55 sm:bg-transparent backdrop-blur-[2px] sm:backdrop-blur-none p-4 sm:p-0 rounded-md"
             >
               <div className="col-span-12 md:col-span-4">
@@ -149,7 +150,7 @@ export function HorizontalTourSection() {
 
             {/* Layer 03 (Bottom 3D Plane): Database & File Vault */}
             <motion.div
-              style={{ scale: n3Scale, opacity: n3Opacity, x: n3X }}
+              style={{ scale: n3Scale, opacity: n3Opacity, y: n3Y }}
               className="pointer-events-none absolute inset-x-0 max-w-4xl mx-auto grid grid-cols-12 gap-4 sm:gap-8 items-end border-b border-[var(--border-hairline)] pb-6 sm:pb-10 bg-[var(--bg-canvas)]/55 sm:bg-transparent backdrop-blur-[2px] sm:backdrop-blur-none p-4 sm:p-0 rounded-md"
             >
               <div className="col-span-12 md:col-span-4">
@@ -173,9 +174,9 @@ export function HorizontalTourSection() {
               </div>
             </motion.div>
 
-            {/* 76%–100%: Connected 3-Layer Overview */}
+            {/* 74%–100%: Connected 3-Layer Overview */}
             <motion.div
-              style={{ scale: overviewScale, opacity: overviewOpacity }}
+              style={{ scale: overviewScale, opacity: overviewOpacity, y: overviewY }}
               className="pointer-events-none absolute inset-x-0 max-w-5xl mx-auto space-y-6 sm:space-y-8 bg-[var(--bg-canvas)]/55 sm:bg-transparent backdrop-blur-[2px] sm:backdrop-blur-none p-4 sm:p-0 rounded-md"
             >
               <svg viewBox="0 0 960 120" className="w-full h-16 sm:h-24 pointer-events-none" fill="none">
