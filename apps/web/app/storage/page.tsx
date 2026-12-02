@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import axios from "axios";
 import Link from "next/link";
+import { api } from "../../lib/api";
 import {
   HardDrive,
   Plus,
@@ -37,8 +37,6 @@ interface StorageBucket {
   createdAt: string;
 }
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001/api/v1";
-
 export default function StorageList() {
   const { canMutate } = useOrgRole();
   const [buckets, setBuckets] = useState<StorageBucket[]>([]);
@@ -58,9 +56,7 @@ export default function StorageList() {
       return;
     }
     try {
-      const res = await axios.get(`${API_URL}/storage/buckets`, {
-        withCredentials: true,
-      });
+      const res = await api.get(`/storage/buckets`);
       if (Array.isArray(res.data)) {
         setBuckets(res.data);
       }
@@ -80,17 +76,12 @@ export default function StorageList() {
     if (!bucketName) return;
     setCreating(true);
     setErrorMsg("");
-    const user = localStorage.getItem("user");
     try {
-      await axios.post(
-        `${API_URL}/storage/buckets`,
-        {
-          name: bucketName.trim().toLowerCase(),
-          tier,
-          visibility: isPublic ? "public" : "private",
-        },
-        { withCredentials: true }
-      );
+      await api.post(`/storage/buckets`, {
+        name: bucketName.trim().toLowerCase(),
+        tier,
+        visibility: isPublic ? "public" : "private",
+      });
       setBucketName("");
       setShowCreateModal(false);
       await fetchBuckets();
@@ -105,11 +96,8 @@ export default function StorageList() {
     if (!confirm(`Are you sure you want to permanently delete bucket '${name}' and all its files?`)) {
       return;
     }
-    const user = localStorage.getItem("user");
     try {
-      await axios.delete(`${API_URL}/storage/buckets/${bucketId}`, {
-        withCredentials: true,
-      });
+      await api.delete(`/storage/buckets/${bucketId}`);
       setBuckets((prev) => prev.filter((b) => b.id !== bucketId));
     } catch (err: any) {
       alert(err.response?.data?.message || "Failed to delete bucket");

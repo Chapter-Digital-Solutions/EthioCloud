@@ -210,9 +210,8 @@ export default function ProjectDashboard({
   const webhookUrl = `${API_URL}/github/webhook`;
 
   const fetchProject = useCallback(async () => {
-    const token =
-      localStorage.getItem("token") || localStorage.getItem("access_token");
-    if (!token) {
+    const user = localStorage.getItem("user");
+    if (!user) {
       window.location.href = "/login";
       return;
     }
