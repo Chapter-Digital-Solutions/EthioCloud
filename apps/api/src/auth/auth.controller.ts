@@ -14,6 +14,7 @@ import {
   Param,
   BadRequestException,
 } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
 import {
   IsEmail,
   IsNotEmpty,
@@ -32,6 +33,7 @@ import { ResendVerificationDto } from './dto/resend-verification.dto';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import { GoogleOauthGuard } from './guards/google-oauth.guard';
 import { GithubOauthGuard } from './guards/github-oauth.guard';
+import { OAUTH_LINK_COOKIE, sanitizeNextPath } from './guards/oauth-base.guard';
 import { AuthRateLimitGuard } from './guards/rate-limit.guard';
 
 class OAuthExchangeDto {
@@ -94,7 +96,10 @@ export class AuthController {
     { data: any; expiresAt: number }
   >();
 
-  constructor(private authService: AuthService) {}
+  constructor(
+    private authService: AuthService,
+    private jwtService: JwtService,
+  ) {}
 
   private createOAuthCode(data: any): string {
     const now = Date.now();
@@ -344,6 +349,53 @@ export class AuthController {
     };
   }
 
+  private async handleOAuthCallback(
+    req: any,
+    res: any,
+    provider: 'GOOGLE' | 'GITHUB',
+  ) {
+    const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
+    const linkToken = req?.cookies?.[OAUTH_LINK_COOKIE];
+    res.clearCookie(OAUTH_LINK_COOKIE, { path: '/' });
+
+    if (linkToken) {
+      let nextPath = '/settings';
+      try {
+        const decoded = this.jwtService.verify(linkToken);
+        if (decoded?.purpose !== 'oauth_link' || !decoded?.linkUserId) {
+          throw new BadRequestException('Invalid OAuth link session.');
+        }
+        nextPath = sanitizeNextPath(decoded.next, '/settings');
+        await this.authService.linkOAuthAccount(
+          decoded.linkUserId,
+          req.user,
+          provider,
+        );
+        const sep = nextPath.includes('?') ? '&' : '?';
+        return res.redirect(
+          `${frontendUrl}${nextPath}${sep}oauth_linked=${provider.toLowerCase()}`,
+        );
+      } catch (err: any) {
+        const msg = err?.message || `Failed to connect ${provider} account.`;
+        const sep = nextPath.includes('?') ? '&' : '?';
+        return res.redirect(
+          `${frontendUrl}${nextPath}${sep}oauth_error=${encodeURIComponent(msg)}`,
+        );
+      }
+    }
+
+    try {
+      const data = await this.authService.validateOAuthUser(req.user, provider);
+      const code = this.createOAuthCode(data);
+      return res.redirect(`${frontendUrl}/verify-email?code=${code}&oauth=true`);
+    } catch (err: any) {
+      const msg = err?.message || `${provider} sign-in failed.`;
+      return res.redirect(
+        `${frontendUrl}/login?oauth_error=${encodeURIComponent(msg)}`,
+      );
+    }
+  }
+
   @Get('google')
   @UseGuards(GoogleOauthGuard)
   async googleAuth() {}
@@ -351,10 +403,7 @@ export class AuthController {
   @Get('google/callback')
   @UseGuards(GoogleOauthGuard)
   async googleAuthCallback(@Request() req: any, @Res() res: any) {
-    const data = await this.authService.validateOAuthUser(req.user, 'GOOGLE');
-    const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
-    const code = this.createOAuthCode(data);
-    res.redirect(`${frontendUrl}/verify-email?code=${code}&oauth=true`);
+    return this.handleOAuthCallback(req, res, 'GOOGLE');
   }
 
   @Get('github')
@@ -364,10 +413,7 @@ export class AuthController {
   @Get('github/callback')
   @UseGuards(GithubOauthGuard)
   async githubAuthCallback(@Request() req: any, @Res() res: any) {
-    const data = await this.authService.validateOAuthUser(req.user, 'GITHUB');
-    const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
-    const code = this.createOAuthCode(data);
-    res.redirect(`${frontendUrl}/verify-email?code=${code}&oauth=true`);
+    return this.handleOAuthCallback(req, res, 'GITHUB');
   }
 
   @HttpCode(HttpStatus.OK)

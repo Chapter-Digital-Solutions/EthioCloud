@@ -316,9 +316,105 @@ export class AuthService {
     return this.issueSession(user);
   }
 
+  async linkOAuthAccount(
+    loggedInUserId: string,
+    oauthUser: any,
+    provider: string,
+  ) {
+    const { email, username, providerId, accessToken } = oauthUser;
+    const label = provider === 'GITHUB' ? 'GitHub' : 'Google';
+    const handle = username ? ` (@${username})` : email ? ` (${email})` : '';
+
+    const user = await this.prisma.user.findUnique({
+      where: { id: loggedInUserId },
+    });
+    if (!user || user.status !== 'ACTIVE') {
+      throw new ForbiddenException('Your account is suspended or inactive.');
+    }
+
+    const existingAccount = await this.prisma.oAuthAccount.findUnique({
+      where: {
+        provider_providerAccountId: {
+          provider,
+          providerAccountId: providerId,
+        },
+      },
+    });
+
+    if (existingAccount && existingAccount.userId !== loggedInUserId) {
+      throw new ConflictException(
+        `This ${label} account${handle} is already connected to another Semay user. Sign out of ${label} in your browser and connect your own account.`,
+      );
+    }
+
+    if (existingAccount) {
+      await this.prisma.oAuthAccount.update({
+        where: { id: existingAccount.id },
+        data: { accessToken: accessToken || existingAccount.accessToken },
+      });
+      return { linked: true, provider };
+    }
+
+    const userProviderRow = await this.prisma.oAuthAccount.findFirst({
+      where: { userId: loggedInUserId, provider },
+    });
+
+    if (userProviderRow) {
+      await this.prisma.oAuthAccount.update({
+        where: { id: userProviderRow.id },
+        data: {
+          providerAccountId: providerId,
+          accessToken: accessToken || null,
+        },
+      });
+    } else {
+      await this.prisma.oAuthAccount.create({
+        data: {
+          userId: loggedInUserId,
+          provider,
+          providerAccountId: providerId,
+          accessToken: accessToken || null,
+        },
+      });
+    }
+
+    return { linked: true, provider };
+  }
+
   async validateOAuthUser(oauthUser: any, provider: string) {
     const { email, firstName, lastName, avatarUrl, providerId, accessToken } =
       oauthUser;
+
+    // Resolve existing linked OAuth account first to prevent email-mismatch collisions
+    const oauthAccount = await this.prisma.oAuthAccount.findUnique({
+      where: {
+        provider_providerAccountId: {
+          provider,
+          providerAccountId: providerId,
+        },
+      },
+      include: { user: true },
+    });
+
+    if (oauthAccount?.user) {
+      if (oauthAccount.user.status !== 'ACTIVE') {
+        throw new ForbiddenException('Your account is suspended or inactive.');
+      }
+      if (accessToken && accessToken !== oauthAccount.accessToken) {
+        await this.prisma.oAuthAccount.update({
+          where: { id: oauthAccount.id },
+          data: { accessToken },
+        });
+      }
+      let linkedUser = oauthAccount.user;
+      if (!linkedUser.emailVerified) {
+        linkedUser = await this.prisma.user.update({
+          where: { id: linkedUser.id },
+          data: { emailVerified: true },
+        });
+      }
+      return this.issueSession(linkedUser);
+    }
 
     let user = await this.usersService.user({ email });
 
@@ -335,6 +431,9 @@ export class AuthService {
         emailVerified: true,
       });
     } else {
+      if (user.status !== 'ACTIVE') {
+        throw new ForbiddenException('Your account is suspended or inactive.');
+      }
       if (!user.emailVerified) {
         user = await this.prisma.user.update({
           where: { id: user.id },
@@ -343,30 +442,14 @@ export class AuthService {
       }
     }
 
-    const oauthAccount = await this.prisma.oAuthAccount.findUnique({
-      where: {
-        provider_providerAccountId: {
-          provider,
-          providerAccountId: providerId,
-        },
+    await this.prisma.oAuthAccount.create({
+      data: {
+        userId: user.id,
+        provider,
+        providerAccountId: providerId,
+        accessToken: accessToken || null,
       },
     });
-
-    if (!oauthAccount) {
-      await this.prisma.oAuthAccount.create({
-        data: {
-          userId: user.id,
-          provider,
-          providerAccountId: providerId,
-          accessToken: accessToken || null,
-        },
-      });
-    } else if (accessToken) {
-      await this.prisma.oAuthAccount.update({
-        where: { id: oauthAccount.id },
-        data: { accessToken },
-      });
-    }
 
     return this.issueSession(user);
   }

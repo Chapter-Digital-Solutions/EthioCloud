@@ -5,6 +5,7 @@ import {
   OnModuleInit,
 } from '@nestjs/common';
 import * as http from 'http';
+import * as net from 'net';
 import * as path from 'path';
 import * as fs from 'fs';
 import { spawn } from 'child_process';
@@ -202,9 +203,42 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
     return total;
   }
 
-  private async checkPortHealthy(port: number): Promise<boolean> {
+  private async findFreePort(startPort: number): Promise<number> {
+    const isPortFree = (port: number) =>
+      new Promise<boolean>((resolve) => {
+        const srv = net.createServer();
+        srv.once('error', () => resolve(false));
+        srv.once('listening', () => {
+          srv.close(() => resolve(true));
+        });
+        srv.listen(port, '0.0.0.0');
+      });
+
+    let port = startPort;
+    while (!(await isPortFree(port))) {
+      port += 1;
+    }
+    this.nextPort = port + 1;
+    return port;
+  }
+
+  private normalizeHealthPath(rawPath?: string | null): string {
+    if (!rawPath || typeof rawPath !== 'string') return '/';
+    const trimmed = rawPath.trim();
+    if (!trimmed) return '/';
+    return trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+  }
+
+  private safeRestartPolicy(rawPolicy?: string | null): string {
+    const allowed = new Set(['unless-stopped', 'always', 'on-failure', 'no']);
+    const p = (rawPolicy || '').trim().toLowerCase();
+    return allowed.has(p) ? p : 'unless-stopped';
+  }
+
+  private async checkPortHealthy(port: number, healthPath = '/'): Promise<boolean> {
+    const normalizedPath = this.normalizeHealthPath(healthPath);
     return new Promise((resolve) => {
-      const req = http.get(`http://localhost:${port}`, (res) => {
+      const req = http.get(`http://localhost:${port}${normalizedPath}`, (res) => {
         resolve(res.statusCode !== undefined && res.statusCode < 500);
       });
       req.on('error', () => resolve(false));
@@ -668,7 +702,7 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
       ? `pr-${options.prNumber}`
       : branch.replace(/[^a-z0-9-]/gi, '-');
     const oldContainerId = project.containerId;
-    const hostPort = this.nextPort++;
+    const hostPort = await this.findFreePort(this.nextPort);
     const safeSlug = project.name.toLowerCase().replace(/[^a-z0-9-]/g, '-');
     const deployTag = options?.deploymentId
       ? options.deploymentId.slice(0, 12)
@@ -680,6 +714,8 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
     const cpuLimit = project.cpuLimit || 0.5;
     const memoryMb = project.memoryLimitMb || 512;
     const pidsLimit = 128;
+    const restartPolicy = this.safeRestartPolicy(project.restartPolicy);
+    const healthPath = this.normalizeHealthPath(project.healthCheckPath);
 
     const envFilePath = path.resolve(projectDir, '.env.semay');
     const semayDockerfile = path.resolve(projectDir, 'Dockerfile.semay');
@@ -694,7 +730,7 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
     const detectedRuntime = this.detectRuntime(project, projectDir);
     const isStaticFrontend = detectedRuntime === 'static' && !hasUserDockerfile;
 
-    let containerPort = 3000;
+    let containerPort = Number(project.port) > 0 ? Number(project.port) : 3000;
     let containerId = '';
 
     try {
@@ -761,7 +797,7 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
           `[DOCKER] Starting hardened Nginx image ${imageName} on network ${projectNetwork} (${cpuLimit} vCPU / ${memoryMb}MB / PIDs ${pidsLimit})...`,
         );
         containerId = await this.execCapture(
-          `docker run -d --name ${containerName} --network ${projectNetwork} --add-host=host.docker.internal:127.0.0.1 --cap-drop=ALL --security-opt=no-new-privileges:true --pids-limit=${pidsLimit} --memory=${memoryMb}m --cpus=${cpuLimit} --read-only --tmpfs /var/cache/nginx:rw,noexec,nosuid --tmpfs /var/run:rw,noexec,nosuid --tmpfs /tmp:rw,noexec,nosuid --restart unless-stopped -p ${hostPort}:80 ${imageName}`,
+          `docker run -d --name ${containerName} --network ${projectNetwork} --add-host=host.docker.internal:127.0.0.1 --cap-drop=ALL --security-opt=no-new-privileges:true --pids-limit=${pidsLimit} --memory=${memoryMb}m --cpus=${cpuLimit} --read-only --tmpfs /var/cache/nginx:rw,noexec,nosuid --tmpfs /var/run:rw,noexec,nosuid --tmpfs /tmp:rw,noexec,nosuid --restart ${restartPolicy} -p ${hostPort}:80 ${imageName}`,
           projectDir,
         );
       } else {
@@ -795,7 +831,7 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
           `[DOCKER] Starting hardened container ${containerName} on network ${projectNetwork} (${cpuLimit} vCPU / ${memoryMb}MB / PIDs ${pidsLimit})...`,
         );
         containerId = await this.execCapture(
-          `docker run -d --name ${containerName} --network ${projectNetwork} --add-host=host.docker.internal:127.0.0.1 ${userFlag}--cap-drop=ALL --security-opt=no-new-privileges:true --pids-limit=${pidsLimit} --memory=${memoryMb}m --cpus=${cpuLimit} --restart unless-stopped -p ${hostPort}:${containerPort} --env-file "${envFilePath}" ${imageName}`,
+          `docker run -d --name ${containerName} --network ${projectNetwork} --add-host=host.docker.internal:127.0.0.1 ${userFlag}--cap-drop=ALL --security-opt=no-new-privileges:true --pids-limit=${pidsLimit} --memory=${memoryMb}m --cpus=${cpuLimit} --restart ${restartPolicy} -p ${hostPort}:${containerPort} --env-file "${envFilePath}" ${imageName}`,
           projectDir,
         );
       }
@@ -810,11 +846,11 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
       }
     }
 
-    onLog(`[HEALTH] Probing http://localhost:${hostPort}...`);
+    onLog(`[HEALTH] Probing http://localhost:${hostPort}${healthPath}...`);
     let healthy = false;
     for (let i = 0; i < 20; i++) {
       await new Promise((r) => setTimeout(r, 1000));
-      if (await this.checkPortHealthy(hostPort)) {
+      if (await this.checkPortHealthy(hostPort, healthPath)) {
         healthy = true;
         break;
       }
@@ -879,27 +915,29 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
   ): Promise<DeployResult> {
     const projectNetwork = await this.ensureProjectNetwork(project.id);
     const oldContainerId = project.containerId;
-    const hostPort = this.nextPort++;
+    const hostPort = await this.findFreePort(this.nextPort);
     const safeSlug = project.name.toLowerCase().replace(/[^a-z0-9-]/g, '-');
     const containerName = `semay-${safeSlug}-rb-${Date.now().toString().slice(-5)}`;
     const cpuLimit = project.cpuLimit || 0.5;
     const memoryMb = project.memoryLimitMb || 512;
     const pidsLimit = 128;
     const isStatic = project.appType === 'FRONTEND_STATIC';
-    const containerPort = isStatic ? 80 : 3000;
+    const containerPort = isStatic ? 80 : Number(project.port) > 0 ? Number(project.port) : 3000;
+    const restartPolicy = this.safeRestartPolicy(project.restartPolicy);
+    const healthPath = this.normalizeHealthPath(project.healthCheckPath);
 
     onLog(
       `[ROLLBACK] Launching container from immutable image '${imageName}'...`,
     );
     const containerId = await this.execCapture(
-      `docker run -d --name ${containerName} --network ${projectNetwork} --add-host=host.docker.internal:127.0.0.1 --cap-drop=ALL --security-opt=no-new-privileges:true --pids-limit=${pidsLimit} --memory=${memoryMb}m --cpus=${cpuLimit} --restart unless-stopped -p ${hostPort}:${containerPort} ${imageName}`,
+      `docker run -d --name ${containerName} --network ${projectNetwork} --add-host=host.docker.internal:127.0.0.1 --cap-drop=ALL --security-opt=no-new-privileges:true --pids-limit=${pidsLimit} --memory=${memoryMb}m --cpus=${cpuLimit} --restart ${restartPolicy} -p ${hostPort}:${containerPort} ${imageName}`,
       this.buildsDir,
     );
 
     let healthy = false;
     for (let i = 0; i < 20; i++) {
       await new Promise((r) => setTimeout(r, 1000));
-      if (await this.checkPortHealthy(hostPort)) {
+      if (await this.checkPortHealthy(hostPort, healthPath)) {
         healthy = true;
         break;
       }

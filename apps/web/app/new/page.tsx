@@ -165,6 +165,15 @@ export default function NewProject() {
       setShowBuildOverrides(true);
     }
 
+    const oauthErrParam = params.get("oauth_error");
+    const oauthLinkedParam = params.get("oauth_linked");
+    if (oauthErrParam) {
+      setError(oauthErrParam);
+    }
+    if (oauthErrParam || oauthLinkedParam) {
+      window.history.replaceState({}, "", "/new");
+    }
+
     const fetchRepos = async () => {
       const token =
         localStorage.getItem("user");
@@ -193,8 +202,11 @@ export default function NewProject() {
     fetchRepos();
   }, []);
 
-  const handleConnectGitHub = () => {
-    window.location.href = `${API_URL}/auth/github`;
+  const handleConnectGitHub = async () => {
+    try {
+      await api.get("/auth/profile");
+    } catch {}
+    window.location.href = `${API_URL}/auth/github?mode=link&next=/new`;
   };
 
   const handleSelectRepo = async (repo: Repository) => {

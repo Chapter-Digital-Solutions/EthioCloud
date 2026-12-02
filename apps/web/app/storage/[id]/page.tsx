@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useState, use } from "react";
-import axios from "axios";
+import { useEffect, useState, useCallback, use } from "react";
 import Link from "next/link";
+import { api } from "../../../lib/api";
 import {
   ArrowLeft,
   HardDrive,
@@ -43,8 +43,6 @@ interface StorageBucket {
   files: StorageFile[];
 }
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001/api/v1";
-
 export default function BucketExplorer({ params }: { params: Promise<{ id: string }> }) {
   const resolvedParams = use(params);
   const [bucket, setBucket] = useState<StorageBucket | null>(null);
@@ -54,40 +52,36 @@ export default function BucketExplorer({ params }: { params: Promise<{ id: strin
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [showSecret, setShowSecret] = useState(false);
 
-  const fetchBucket = async () => {
-    const token = localStorage.getItem("token");
-    if (!token) {
+  const fetchBucket = useCallback(async () => {
+    const user = localStorage.getItem("user");
+    if (!user) {
       window.location.href = "/login";
       return;
     }
     try {
-      const res = await axios.get(`${API_URL}/storage/buckets/${resolvedParams.id}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const res = await api.get(`/storage/buckets/${resolvedParams.id}`);
       setBucket(res.data);
     } catch (err: any) {
       console.error("Failed to load bucket", err);
     } finally {
       setLoading(false);
     }
-  };
+  }, [resolvedParams.id]);
 
   useEffect(() => {
     fetchBucket();
-  }, [resolvedParams.id]);
+  }, [fetchBucket]);
 
   const handleUpload = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedFile || !bucket) return;
     setUploading(true);
-    const token = localStorage.getItem("token");
     const formData = new FormData();
     formData.append("file", selectedFile);
 
     try {
-      await axios.post(`${API_URL}/storage/buckets/${bucket.id}/upload`, formData, {
+      await api.post(`/storage/buckets/${bucket.id}/upload`, formData, {
         headers: {
-          Authorization: `Bearer ${token}`,
           "Content-Type": "multipart/form-data",
         },
       });
@@ -102,11 +96,8 @@ export default function BucketExplorer({ params }: { params: Promise<{ id: strin
 
   const handleDeleteFile = async (fileKey: string) => {
     if (!bucket || !confirm(`Delete '${fileKey}' from bucket?`)) return;
-    const token = localStorage.getItem("token");
     try {
-      await axios.delete(`${API_URL}/storage/buckets/${bucket.id}/files/${encodeURIComponent(fileKey)}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      await api.delete(`/storage/buckets/${bucket.id}/files/${encodeURIComponent(fileKey)}`);
       await fetchBucket();
     } catch (err: any) {
       alert(err.response?.data?.message || "Failed to delete file");
@@ -124,11 +115,9 @@ export default function BucketExplorer({ params }: { params: Promise<{ id: strin
       window.open(fallbackUrl, "_blank");
       return;
     }
-    const token = localStorage.getItem("token") || localStorage.getItem("access_token");
     try {
-      const res = await axios.get(
-        `${API_URL}/storage/buckets/${bucket?.id}/files/${encodeURIComponent(fileKey)}/url`,
-        { headers: { Authorization: `Bearer ${token}` } }
+      const res = await api.get(
+        `/storage/buckets/${bucket?.id}/files/${encodeURIComponent(fileKey)}/url`
       );
       window.open(res.data?.url || fallbackUrl, "_blank");
     } catch {
@@ -141,11 +130,9 @@ export default function BucketExplorer({ params }: { params: Promise<{ id: strin
       copyText(fallbackUrl, fileKey);
       return;
     }
-    const token = localStorage.getItem("token") || localStorage.getItem("access_token");
     try {
-      const res = await axios.get(
-        `${API_URL}/storage/buckets/${bucket?.id}/files/${encodeURIComponent(fileKey)}/url`,
-        { headers: { Authorization: `Bearer ${token}` } }
+      const res = await api.get(
+        `/storage/buckets/${bucket?.id}/files/${encodeURIComponent(fileKey)}/url`
       );
       copyText(res.data?.url || fallbackUrl, fileKey);
     } catch {

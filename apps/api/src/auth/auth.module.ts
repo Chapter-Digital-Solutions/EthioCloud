@@ -9,6 +9,8 @@ import { ApiKeysService } from './api-keys/api-keys.service';
 import { JwtStrategy } from './strategies/jwt.strategy';
 import { GoogleStrategy } from './strategies/google.strategy';
 import { GithubStrategy } from './strategies/github.strategy';
+import { GoogleOauthGuard } from './guards/google-oauth.guard';
+import { GithubOauthGuard } from './guards/github-oauth.guard';
 
 @Module({
   imports: [
@@ -29,6 +31,8 @@ import { GithubStrategy } from './strategies/github.strategy';
     JwtStrategy,
     GoogleStrategy,
     GithubStrategy,
+    GoogleOauthGuard,
+    GithubOauthGuard,
   ],
   controllers: [AuthController, ApiKeysController],
   exports: [AuthService, ApiKeysService],

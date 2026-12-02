@@ -73,10 +73,12 @@ export default function SettingsPage() {
     setDeleteErr("");
     try {
       await api.delete("/auth/account");
+      localStorage.removeItem("user");
       localStorage.removeItem("semay_token");
       localStorage.removeItem("semay_user");
       localStorage.removeItem("semay_org_id");
       localStorage.removeItem("semay_org_role");
+      sessionStorage.clear();
       window.location.assign("/register");
     } catch (err: any) {
       setDeleteErr(err?.message || "Failed to delete account.");
@@ -122,6 +124,17 @@ export default function SettingsPage() {
     const inviteParam = params.get("invite");
     if (inviteParam) {
       setAcceptToken(inviteParam);
+    }
+    const oauthLinked = params.get("oauth_linked");
+    const oauthErrorParam = params.get("oauth_error");
+    if (oauthLinked) {
+      setOauthMsg(`${oauthLinked.toUpperCase()} account connected successfully.`);
+    }
+    if (oauthErrorParam) {
+      setOauthErr(oauthErrorParam);
+    }
+    if (oauthLinked || oauthErrorParam) {
+      window.history.replaceState({}, "", "/settings");
     }
 
     loadTeam();
@@ -197,6 +210,15 @@ export default function SettingsPage() {
     } finally {
       setSavingPassword(false);
     }
+  };
+
+  const handleConnectOAuth = async (provider: "github" | "google") => {
+    setOauthMsg("");
+    setOauthErr("");
+    try {
+      await api.get("/auth/profile");
+    } catch {}
+    window.location.href = `${API_URL}/auth/${provider}?mode=link&next=/settings`;
   };
 
   const handleUnlink = async (provider: "GOOGLE" | "GITHUB") => {
@@ -504,12 +526,13 @@ export default function SettingsPage() {
                       Unlink
                     </button>
                   ) : (
-                    <a
-                      href={`${API_URL}/auth/github`}
-                      className="h-8 px-3 rounded-md semay-btn-secondary inline-flex items-center font-mono text-xs"
+                    <button
+                      type="button"
+                      onClick={() => handleConnectOAuth("github")}
+                      className="h-8 px-3 rounded-md semay-btn-secondary inline-flex items-center font-mono text-xs cursor-pointer"
                     >
                       Connect
-                    </a>
+                    </button>
                   )}
                 </div>
 
@@ -531,12 +554,13 @@ export default function SettingsPage() {
                       Unlink
                     </button>
                   ) : (
-                    <a
-                      href={`${API_URL}/auth/google`}
-                      className="h-8 px-3 rounded-md semay-btn-secondary inline-flex items-center font-mono text-xs"
+                    <button
+                      type="button"
+                      onClick={() => handleConnectOAuth("google")}
+                      className="h-8 px-3 rounded-md semay-btn-secondary inline-flex items-center font-mono text-xs cursor-pointer"
                     >
                       Connect
-                    </a>
+                    </button>
                   )}
                 </div>
               </div>

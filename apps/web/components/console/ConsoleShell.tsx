@@ -34,6 +34,7 @@ import {
 import { useTheme } from "../ThemeProvider";
 import { useOrgRole } from "../../hooks/useOrgRole";
 import { SemayLogo } from "../SemayLogo";
+import { api } from "../../lib/api";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001/api/v1";
 
@@ -125,8 +126,8 @@ export function ConsoleShell({
 
     Promise.allSettled([
       axios.get(`${API_URL}/health`, { timeout: 3000 }),
-      axios.get(`${API_URL}/organizations`, { withCredentials: true, timeout: 4000 }),
-      axios.get(`${API_URL}/projects/metrics/overview`, { withCredentials: true, timeout: 4000 }),
+      api.get(`/organizations`, { timeout: 4000 }),
+      api.get(`/projects/metrics/overview`, { timeout: 4000 }),
     ]).then(([healthRes, orgsRes, overviewRes]) => {
       const healthy = healthRes.status === "fulfilled" ? healthRes.value.data?.status === "ok" : false;
       setSystemHealthy(healthy);
@@ -195,6 +196,7 @@ export function ConsoleShell({
     if (chosen) {
       localStorage.setItem("semay_org_role", chosen.role);
     }
+    sessionStorage.removeItem("semay_shell_cache");
     window.dispatchEvent(new Event("semay-org-change"));
     window.location.reload();
   };
@@ -210,10 +212,13 @@ export function ConsoleShell({
   const handleSignOut = async () => {
     setSigningOut(true);
     try {
-      await axios.post(`${API_URL}/auth/logout`, {}, { withCredentials: true }).catch(() => {});
+      await api.post(`/auth/logout`, {}).catch(() => {});
     } finally {
       localStorage.removeItem("user");
+      localStorage.removeItem("semay_org_id");
+      localStorage.removeItem("semay_org_role");
       sessionStorage.removeItem("semay_session_only");
+      sessionStorage.removeItem("semay_shell_cache");
       window.location.href = "/login";
     }
   };
