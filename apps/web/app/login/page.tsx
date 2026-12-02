@@ -23,6 +23,7 @@ function LoginContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const isVerified = searchParams.get("verified") === "true";
+  const oauthErrParam = searchParams.get("oauth_error") || "";
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -31,7 +32,7 @@ function LoginContent() {
   const [loading, setLoading] = useState(false);
   const [resending, setResending] = useState(false);
   const [resendMsg, setResendMsg] = useState("");
-  const [error, setError] = useState("");
+  const [error, setError] = useState(oauthErrParam);
   const [needsVerification, setNeedsVerification] = useState(false);
 
   const handleLogin = async (e: FormEvent) => {
@@ -51,11 +52,19 @@ function LoginContent() {
       if (!user) {
         throw new Error("Missing user profile in login response.");
       }
+      localStorage.removeItem("semay_org_id");
+      localStorage.removeItem("semay_org_role");
+      sessionStorage.removeItem("semay_shell_cache");
       localStorage.setItem("user", JSON.stringify(user));
       if (!remember) {
         sessionStorage.setItem("semay_session_only", "1");
       }
-      router.push("/dashboard");
+      const nextPath = searchParams.get("next");
+      const safeNext =
+        nextPath && nextPath.startsWith("/") && !nextPath.startsWith("//")
+          ? nextPath
+          : "/dashboard";
+      router.push(safeNext);
     } catch (err: unknown) {
       const text = getErrorMessage(err, "Invalid email or password. Please try again.");
       setError(text);

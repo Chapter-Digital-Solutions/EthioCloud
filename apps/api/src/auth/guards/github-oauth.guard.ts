@@ -1,5 +1,10 @@
 import { Injectable } from '@nestjs/common';
-import { AuthGuard } from '@nestjs/passport';
+import { JwtService } from '@nestjs/jwt';
+import { createOAuthGuard } from './oauth-base.guard';
 
 @Injectable()
-export class GithubOauthGuard extends AuthGuard('github') {}
+export class GithubOauthGuard extends createOAuthGuard('github') {
+  constructor(jwtService: JwtService) {
+    super(jwtService);
+  }
+}

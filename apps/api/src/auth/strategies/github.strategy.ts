@@ -26,6 +26,7 @@ export class GithubStrategy extends PassportStrategy(Strategy, 'github') {
 
     const user = {
       email,
+      username: username || '',
       firstName: nameParts[0] || '',
       lastName: nameParts.slice(1).join(' ') || '',
       avatarUrl: photos?.[0]?.value || null,

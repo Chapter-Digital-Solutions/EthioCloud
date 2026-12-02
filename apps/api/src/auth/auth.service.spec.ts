@@ -16,11 +16,13 @@ describe('AuthService', () => {
   let usersByEmail: Record<string, any>;
   let refreshTokensByHash: Record<string, any>;
   let verificationTokens: any[];
+  let oauthAccounts: any[];
 
   beforeEach(() => {
     usersByEmail = {};
     refreshTokensByHash = {};
     verificationTokens = [];
+    oauthAccounts = [];
 
     usersServiceMock = {
       user: jest.fn(({ email, id }) => {
@@ -71,10 +73,52 @@ describe('AuthService', () => {
         }),
       },
       user: {
+        findUnique: jest.fn(({ where }) => {
+          const u = where.id
+            ? Object.values(usersByEmail).find((x) => x.id === where.id)
+            : usersByEmail[where.email];
+          return Promise.resolve(u || null);
+        }),
         update: jest.fn(({ where, data }) => {
-          const u = usersByEmail[where.email];
+          const u = where.id
+            ? Object.values(usersByEmail).find((x) => x.id === where.id)
+            : usersByEmail[where.email];
           if (u) Object.assign(u, data);
           return Promise.resolve(u);
+        }),
+      },
+      oAuthAccount: {
+        findUnique: jest.fn(({ where, include }) => {
+          const key = where.provider_providerAccountId;
+          const found = oauthAccounts.find(
+            (a) =>
+              a.provider === key?.provider &&
+              a.providerAccountId === key?.providerAccountId,
+          );
+          if (!found) return Promise.resolve(null);
+          if (include?.user) {
+            const user = Object.values(usersByEmail).find(
+              (u) => u.id === found.userId,
+            );
+            return Promise.resolve({ ...found, user });
+          }
+          return Promise.resolve(found);
+        }),
+        findFirst: jest.fn(({ where }) => {
+          const found = oauthAccounts.find(
+            (a) => a.userId === where.userId && a.provider === where.provider,
+          );
+          return Promise.resolve(found || null);
+        }),
+        create: jest.fn(({ data }) => {
+          const row = { id: `oa-${oauthAccounts.length + 1}`, ...data };
+          oauthAccounts.push(row);
+          return Promise.resolve(row);
+        }),
+        update: jest.fn(({ where, data }) => {
+          const row = oauthAccounts.find((a) => a.id === where.id);
+          if (row) Object.assign(row, data);
+          return Promise.resolve(row);
         }),
       },
       refreshToken: {
@@ -199,5 +243,50 @@ describe('AuthService', () => {
     await expect(
       service.refreshAccessToken(rotated.refresh_token),
     ).rejects.toThrow(UnauthorizedException);
+  });
+
+  it('links OAuth provider strictly to the logged-in user and blocks hijacking another user', async () => {
+    const userA = await service.register({
+      firstName: 'Tsedenia',
+      lastName: 'Worku',
+      email: 'tsedenia@semay.et',
+      password: 'StrongPassword123!',
+    });
+    const userB = await service.register({
+      firstName: 'Mieraf',
+      lastName: 'Abebe',
+      email: 'mieraf@semay.et',
+      password: 'StrongPassword123!',
+    });
+
+    // User A links their own GitHub account (even if GitHub email differs from tsedenia@semay.et)
+    const linkRes = await service.linkOAuthAccount(
+      userA.id,
+      {
+        email: 'different-gh-email@users.noreply.github.com',
+        username: 'tsedi',
+        providerId: 'gh-101',
+        accessToken: 'gho_aaa',
+      },
+      'GITHUB',
+    );
+    expect(linkRes).toEqual({ linked: true, provider: 'GITHUB' });
+    expect(oauthAccounts).toHaveLength(1);
+    expect(oauthAccounts[0].userId).toBe(userA.id);
+
+    // User B tries to connect the same GitHub account (gh-101) while logged in as User B -> ConflictException
+    await expect(
+      service.linkOAuthAccount(
+        userB.id,
+        {
+          email: 'tsedenia@semay.et',
+          username: 'tsedi',
+          providerId: 'gh-101',
+          accessToken: 'gho_aaa',
+        },
+        'GITHUB',
+      ),
+    ).rejects.toThrow(ConflictException);
+    expect(oauthAccounts[0].userId).toBe(userA.id);
   });
 });

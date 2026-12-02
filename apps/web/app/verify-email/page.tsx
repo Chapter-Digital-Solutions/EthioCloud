@@ -49,6 +49,9 @@ function VerifyEmailContent() {
             { withCredentials: true },
           );
           const { user } = response.data.data;
+          localStorage.removeItem("semay_org_id");
+          localStorage.removeItem("semay_org_role");
+          sessionStorage.removeItem("semay_shell_cache");
           localStorage.setItem("user", JSON.stringify(user));
           setStatus("success");
           setTimeout(() => {
@@ -59,6 +62,9 @@ function VerifyEmailContent() {
             headers: { Authorization: `Bearer ${token}` },
             withCredentials: true,
           });
+          localStorage.removeItem("semay_org_id");
+          localStorage.removeItem("semay_org_role");
+          sessionStorage.removeItem("semay_shell_cache");
           localStorage.setItem("user", JSON.stringify(res.data.data));
           setStatus("success");
           setTimeout(() => {
