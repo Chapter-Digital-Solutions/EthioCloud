@@ -39,6 +39,7 @@ export class DatabasesController {
   }
 
   @Get(':id/metrics')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
   getMetrics(@Request() req: any, @Param('id') id: string) {
     return this.databasesService.getMetrics(req.user.id, id);
   }
@@ -68,6 +69,7 @@ export class DatabasesController {
   }
 
   @Post(':id/backups/:backupId/restore')
+  @RequireRole('OWNER', 'DEVELOPER')
   restoreBackup(
     @Request() req: any,
     @Param('id') id: string,
@@ -77,6 +79,7 @@ export class DatabasesController {
   }
 
   @Delete(':id/backups/:backupId')
+  @RequireRole('OWNER', 'DEVELOPER')
   deleteBackup(
     @Request() req: any,
     @Param('id') id: string,
@@ -86,6 +89,7 @@ export class DatabasesController {
   }
 
   @Patch(':id/access')
+  @RequireRole('OWNER', 'DEVELOPER')
   updateAccess(
     @Request() req: any,
     @Param('id') id: string,
@@ -99,6 +103,7 @@ export class DatabasesController {
   }
 
   @Patch(':id/resources')
+  @RequireRole('OWNER', 'DEVELOPER')
   updateResources(
     @Request() req: any,
     @Param('id') id: string,
