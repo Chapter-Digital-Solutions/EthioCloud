@@ -77,6 +77,8 @@ interface Project {
     verified: boolean;
     sslStatus: string;
     verificationToken: string;
+    redirectTo?: string | null;
+    redirectStatusCode?: number | null;
   }>;
   status: string;
   repositoryUrl: string | null;
@@ -205,6 +207,10 @@ export default function ProjectDashboard({
 
   const [newDomain, setNewDomain] = useState("");
   const [addingDomain, setAddingDomain] = useState(false);
+  const [editingRedirectDomainId, setEditingRedirectDomainId] = useState<string | null>(null);
+  const [redirectTargetInput, setRedirectTargetInput] = useState("");
+  const [redirectStatusInput, setRedirectStatusInput] = useState<301 | 302>(301);
+  const [savingRedirect, setSavingRedirect] = useState(false);
   const [actionMsg, setActionMsg] = useState("");
 
   const webhookUrl = `${API_URL}/github/webhook`;
@@ -1232,6 +1238,38 @@ export default function ProjectDashboard({
           {/* Tab 3: Custom Domains & SSL */}
           {activeTab === "domains" && (
             <div className="space-y-6 max-w-3xl">
+              {/* Automatic Semay Domain */}
+              <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Globe className="w-4 h-4 text-[#10B981]" />
+                    <a
+                      href={liveUrl.startsWith("http") ? liveUrl : `https://${liveUrl}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-mono text-xs font-semibold text-[var(--text-primary)] hover:text-[#10B981] hover:underline truncate"
+                    >
+                      {liveUrl.replace(/^https?:\/\//, "")}
+                    </a>
+                    <span className="px-2 py-0.5 rounded border border-[#10B981]/35 bg-[#10B981]/10 font-mono text-[10px] text-[#10B981]">
+                      Active
+                    </span>
+                  </div>
+                  <p className="font-mono text-[11px] text-[var(--text-muted)]">
+                    Automatic Semay domain assigned to {project.name}
+                  </p>
+                </div>
+                <a
+                  href={liveUrl.startsWith("http") ? liveUrl : `https://${liveUrl}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 font-mono text-xs text-[#0EA5E9] hover:underline shrink-0"
+                >
+                  <span>Visit</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              </div>
+
               <form onSubmit={handleAddDomain} className="flex flex-col sm:flex-row gap-2.5">
                 <input
                   type="text"
@@ -1258,32 +1296,110 @@ export default function ProjectDashboard({
                   project.domains.map((dom) => (
                     <div key={dom.id} className="p-5 space-y-3">
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-2 font-mono text-xs font-semibold text-[var(--text-primary)]">
-                          <Globe className="w-4 h-4 text-[var(--text-muted)]" />
-                          <span>{dom.domain}</span>
-                        </span>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="inline-flex items-center gap-2 font-mono text-xs font-semibold text-[var(--text-primary)]">
+                            <Globe className="w-4 h-4 text-[var(--text-muted)]" />
+                            <span>{dom.domain}</span>
+                          </span>
+                          {dom.redirectTo && (
+                            <span className="px-2 py-0.5 rounded border border-[#0EA5E9]/35 bg-[#0EA5E9]/10 font-mono text-[10px] text-[#0EA5E9]">
+                              {dom.redirectStatusCode || 301} &rarr; {dom.redirectTo}
+                            </span>
+                          )}
+                        </div>
 
                         <span
                           className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border font-mono text-[11px] w-fit ${
                             dom.verified
-                              ? "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]"
+                              ? dom.sslStatus === "LOCAL_INTERNAL"
+                                ? "border-[#0EA5E9]/35 bg-[#0EA5E9]/10 text-[#0EA5E9]"
+                                : "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]"
                               : "border-[#F59E0B]/35 bg-[#F59E0B]/10 text-[#F59E0B]"
                           }`}
                         >
-                          {dom.verified ? "ACTIVE · Caddy TLS 1.3" : "PENDING_DNS"}
+                          {dom.verified
+                            ? dom.sslStatus === "LOCAL_INTERNAL"
+                              ? "ACTIVE · Local Internal TLS"
+                              : "ACTIVE · Caddy TLS 1.3"
+                            : "PENDING_DNS"}
                         </span>
                       </div>
 
                       {!dom.verified && (
                         <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3 font-mono text-[11px] text-[var(--text-muted)] space-y-1">
-                          <p>Add a TXT record to verify ownership:</p>
-                          <p className="text-[var(--text-primary)] break-all">
-                            semay-verify={dom.verificationToken}
-                          </p>
+                          {dom.domain.endsWith(".localhost") || dom.domain.endsWith(".local") ? (
+                            <p>Local dev domain — click Verify DNS to bind in Caddy.</p>
+                          ) : (
+                            <>
+                              <p>Add a TXT record at host <span className="text-[var(--text-primary)]">_semay.{dom.domain}</span> (or CNAME to <span className="text-[var(--text-primary)]">{project.name.toLowerCase()}.localhost</span>):</p>
+                              <p className="text-[var(--text-primary)] break-all">
+                                {dom.verificationToken}
+                              </p>
+                            </>
+                          )}
                         </div>
                       )}
 
-                      <div className="flex items-center gap-3 font-mono text-xs">
+                      {editingRedirectDomainId === dom.id && (
+                        <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3 flex flex-col sm:flex-row gap-2 items-stretch sm:items-center">
+                          <input
+                            type="text"
+                            value={redirectTargetInput}
+                            onChange={(e) => setRedirectTargetInput(e.target.value)}
+                            placeholder="www.shegerpay.et or https://app.example.com"
+                            className="flex-1 h-9 px-3 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono text-xs text-[var(--text-primary)]"
+                          />
+                          <select
+                            value={redirectStatusInput}
+                            onChange={(e) =>
+                              setRedirectStatusInput(Number(e.target.value) === 302 ? 302 : 301)
+                            }
+                            aria-label="HTTP redirect status"
+                            className="h-9 px-2.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono text-xs text-[var(--text-primary)]"
+                          >
+                            <option value={301}>301 Permanent</option>
+                            <option value={302}>302 Temporary</option>
+                          </select>
+                          <button
+                            type="button"
+                            disabled={savingRedirect || !redirectTargetInput.trim()}
+                            onClick={async () => {
+                              setSavingRedirect(true);
+                              setError("");
+                              try {
+                                await api.post(`/domains/${dom.id}/redirect`, {
+                                  targetDomain: redirectTargetInput.trim(),
+                                  statusCode: redirectStatusInput,
+                                });
+                                setActionMsg(
+                                  `Redirect ${redirectStatusInput} configured: ${dom.domain} -> ${redirectTargetInput.trim()}`,
+                                );
+                                setEditingRedirectDomainId(null);
+                                await fetchProject();
+                              } catch (err: unknown) {
+                                const msg = (
+                                  err as { response?: { data?: { message?: string } } }
+                                )?.response?.data?.message;
+                                setError(msg || "Failed to configure redirect.");
+                              } finally {
+                                setSavingRedirect(false);
+                              }
+                            }}
+                            className="h-9 px-3 rounded semay-btn-primary font-mono text-xs font-semibold cursor-pointer disabled:opacity-50"
+                          >
+                            {savingRedirect ? "Saving..." : "Save"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingRedirectDomainId(null)}
+                            className="h-9 px-3 rounded border border-[var(--border-hairline)] font-mono text-xs text-[var(--text-muted)] cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center gap-3 font-mono text-xs">
                         {!dom.verified && (
                           <button
                             type="button"
@@ -1301,6 +1417,43 @@ export default function ProjectDashboard({
                             className="text-[#10B981] hover:underline cursor-pointer"
                           >
                             Verify DNS
+                          </button>
+                        )}
+                        {dom.verified && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingRedirectDomainId(dom.id);
+                              setRedirectTargetInput(dom.redirectTo || "");
+                              setRedirectStatusInput(dom.redirectStatusCode === 302 ? 302 : 301);
+                            }}
+                            className="text-[#0EA5E9] hover:underline cursor-pointer"
+                          >
+                            {dom.redirectTo ? "Edit Redirect" : "Configure Redirect"}
+                          </button>
+                        )}
+                        {dom.redirectTo && (
+                          <button
+                            type="button"
+                            disabled={savingRedirect}
+                            onClick={async () => {
+                              setSavingRedirect(true);
+                              try {
+                                await api.delete(`/domains/${dom.id}/redirect`);
+                                setActionMsg(`Cleared redirect on '${dom.domain}'.`);
+                                await fetchProject();
+                              } catch (err: unknown) {
+                                const msg = (
+                                  err as { response?: { data?: { message?: string } } }
+                                )?.response?.data?.message;
+                                setError(msg || "Failed to clear redirect.");
+                              } finally {
+                                setSavingRedirect(false);
+                              }
+                            }}
+                            className="text-amber-400 hover:underline cursor-pointer disabled:opacity-50"
+                          >
+                            Clear Redirect
                           </button>
                         )}
                         <button

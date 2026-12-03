@@ -234,6 +234,171 @@ export class DeploymentsService implements OnModuleInit {
     };
   }
 
+  /**
+   * Stops/removes all running preview containers, cancels queued builds,
+   * and deletes Caddy preview routes for a closed or merged GitHub PR.
+   */
+  async cleanupPrPreviewDeployments(
+    projectId: string,
+    prNumber: number,
+    branch?: string,
+  ) {
+    const project = await this.prisma.project.findUnique({
+      where: { id: projectId },
+      select: { id: true, name: true, branch: true },
+    });
+    if (!project) {
+      throw new NotFoundException('Project not found');
+    }
+
+    const previewScope =
+      branch && branch !== project.branch
+        ? { OR: [{ prNumber }, { prNumber: null, branch }] }
+        : { prNumber };
+
+    const activePreviews = await this.prisma.deployment.findMany({
+      where: {
+        projectId,
+        environment: 'PREVIEW',
+        ...previewScope,
+        OR: [
+          { status: { in: ['QUEUED', 'BUILDING', 'READY'] } },
+          { containerId: { not: null } },
+          { url: { not: null } },
+        ],
+      },
+    });
+
+    const stoppedDeploymentIds: string[] = [];
+    const cancelledDeploymentIds: string[] = [];
+    const containerIds: Array<string | null> = [];
+    const extraUrls: Array<string | null> = [];
+
+    for (const dep of activePreviews) {
+      if (dep.containerId) containerIds.push(dep.containerId);
+      if (dep.url) extraUrls.push(dep.url);
+
+      if (dep.status === 'QUEUED' || dep.status === 'BUILDING') {
+        try {
+          const job = await this.buildsQueue.getJob(dep.id);
+          if (job) {
+            await job.remove();
+          }
+        } catch (err: any) {
+          this.logger.warn(
+            `Could not remove queued preview job ${dep.id}: ${err.message}`,
+          );
+        }
+      }
+    }
+
+    const safeBranchTag =
+      branch && branch !== project.branch
+        ? branch.replace(/[^a-z0-9-]/gi, '-')
+        : null;
+
+    await this.appRunner.teardownPreview(
+      project.name,
+      `pr-${prNumber}`,
+      containerIds,
+      extraUrls,
+    );
+    if (safeBranchTag) {
+      await this.appRunner.teardownPreview(project.name, safeBranchTag, [], []);
+    }
+
+    const cleanupNote = `\n[CLEANUP] PR #${prNumber} closed; preview container and proxy route removed at ${new Date().toISOString()}.\n`;
+
+    for (const dep of activePreviews) {
+      const wasPending = dep.status === 'QUEUED' || dep.status === 'BUILDING';
+      const nextStatus = wasPending ? 'CANCELLED' : 'STOPPED';
+
+      await this.prisma.deployment.update({
+        where: { id: dep.id },
+        data: {
+          status: nextStatus,
+          containerId: null,
+          url: null,
+          buildLogs: `${dep.buildLogs || ''}${cleanupNote}`,
+        },
+      });
+
+      this.gateway.emitLog(
+        dep.id,
+        `[CLEANUP] PR #${prNumber} closed; preview environment torn down.`,
+      );
+      this.gateway.emitStatus(dep.id, nextStatus);
+
+      if (wasPending) {
+        cancelledDeploymentIds.push(dep.id);
+      } else {
+        stoppedDeploymentIds.push(dep.id);
+      }
+    }
+
+    return {
+      cleanedCount: activePreviews.length,
+      stoppedDeploymentIds,
+      cancelledDeploymentIds,
+    };
+  }
+
+  /**
+   * Tears down all active preview containers and routes belonging to a project
+   * (used when the project itself is deleted).
+   */
+  async cleanupAllProjectPreviews(projectId: string, projectName: string) {
+    const activePreviews = await this.prisma.deployment.findMany({
+      where: {
+        projectId,
+        environment: 'PREVIEW',
+        OR: [
+          { status: { in: ['QUEUED', 'BUILDING', 'READY'] } },
+          { containerId: { not: null } },
+          { url: { not: null } },
+        ],
+      },
+      select: {
+        id: true,
+        status: true,
+        containerId: true,
+        url: true,
+        prNumber: true,
+        branch: true,
+      },
+    });
+
+    const containerIds: Array<string | null> = [];
+    const extraUrls: Array<string | null> = [];
+    const previewTags = new Set<string>();
+
+    for (const dep of activePreviews) {
+      if (dep.containerId) containerIds.push(dep.containerId);
+      if (dep.url) extraUrls.push(dep.url);
+      if (dep.prNumber) previewTags.add(`pr-${dep.prNumber}`);
+      else if (dep.branch)
+        previewTags.add(dep.branch.replace(/[^a-z0-9-]/gi, '-'));
+
+      if (dep.status === 'QUEUED' || dep.status === 'BUILDING') {
+        try {
+          const job = await this.buildsQueue.getJob(dep.id);
+          if (job) await job.remove();
+        } catch {}
+      }
+    }
+
+    const firstTag = Array.from(previewTags)[0] || null;
+    await this.appRunner.teardownPreview(
+      projectName,
+      firstTag,
+      containerIds,
+      extraUrls,
+    );
+    for (const tag of Array.from(previewTags).slice(1)) {
+      await this.appRunner.teardownPreview(projectName, tag, [], []);
+    }
+  }
+
   async redeploy(userId: string, deploymentId: string) {
     const deployment = await this.prisma.deployment.findUnique({
       where: { id: deploymentId },
@@ -426,7 +591,13 @@ export class DeploymentsService implements OnModuleInit {
 
     const project = await this.prisma.project.findUnique({
       where: { id: projectId },
-      include: { envVars: true },
+      include: {
+        envVars: true,
+        domains: {
+          where: { verified: true, redirectTo: null },
+          select: { domain: true },
+        },
+      },
     });
 
     if (!project) {
@@ -569,6 +740,32 @@ export class DeploymentsService implements OnModuleInit {
           where: { id: project.id },
           data: { containerId: result.containerId },
         });
+      } else if (typeof this.prisma.deployment.findMany === 'function') {
+        // Retire previous live preview containers for the same PR or preview branch
+        const supersedeWhere = initialCheck.prNumber
+          ? { prNumber: initialCheck.prNumber }
+          : { prNumber: null, branch };
+        const previousPreviews = await this.prisma.deployment.findMany({
+          where: {
+            projectId: project.id,
+            environment: 'PREVIEW',
+            id: { not: deploymentId },
+            status: 'READY',
+            ...supersedeWhere,
+          },
+          select: { id: true, containerId: true },
+        });
+
+        for (const prev of previousPreviews) {
+          if (prev.containerId && prev.containerId !== result.containerId) {
+            await this.appRunner.stopContainer(prev.containerId);
+          }
+          await this.prisma.deployment.update({
+            where: { id: prev.id },
+            data: { status: 'STOPPED', containerId: null, url: null },
+          });
+          this.gateway.emitStatus(prev.id, 'STOPPED');
+        }
       }
 
       this.gateway.emitStatus(deploymentId, 'READY', result.url);

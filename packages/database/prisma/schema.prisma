@@ -179,16 +179,18 @@ model Project {
 }
 
 model CustomDomain {
-  id                String   @id @default(uuid())
-  projectId         String   @map("project_id")
-  domain            String   @unique @db.VarChar(255)
-  verified          Boolean  @default(false)
-  sslStatus         String   @default("PENDING") @map("ssl_status") @db.VarChar(50)
-  verificationToken String   @map("verification_token") @db.VarChar(128)
-  createdAt         DateTime @default(now()) @map("created_at")
-  updatedAt         DateTime @updatedAt @map("updated_at")
+  id                 String   @id @default(uuid())
+  projectId          String   @map("project_id")
+  domain             String   @unique @db.VarChar(255)
+  verified           Boolean  @default(false)
+  sslStatus          String   @default("PENDING") @map("ssl_status") @db.VarChar(50)
+  verificationToken  String   @map("verification_token") @db.VarChar(128)
+  redirectTo         String?  @map("redirect_to") @db.VarChar(255)
+  redirectStatusCode Int?     @map("redirect_status_code")
+  createdAt          DateTime @default(now()) @map("created_at")
+  updatedAt          DateTime @updatedAt @map("updated_at")
 
-  project           Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  project            Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
   @@map("custom_domains")
 }
@@ -235,32 +237,39 @@ model EnvironmentVariable {
 }
 
 model DatabaseInstance {
-  id               String        @id @default(uuid())
-  ownerId          String        @map("owner_id")
-  organizationId   String?       @map("organization_id")
-  name             String        @db.VarChar(150)
-  type             String    @db.VarChar(50) // 'POSTGRES', 'REDIS', 'MYSQL', 'MONGODB'
-  status           String    @db.VarChar(50) // 'PROVISIONING', 'ACTIVE', 'SUSPENDED'
-  host             String    @db.VarChar(255)
-  port             Int
-  dbName           String    @map("db_name") @db.VarChar(150)
-  username         String    @db.VarChar(150)
-  password         String    @db.VarChar(255)
-  connectionString String    @map("connection_string") @db.Text
-  containerId      String?   @map("container_id") @db.VarChar(128)
-  volumeName       String?   @map("volume_name") @db.VarChar(150)
-  cpuLimit         Float     @default(0.5) @map("cpu_limit")
-  memoryLimitMb    Int       @default(512) @map("memory_limit_mb")
-  storageUsedMb    Float     @default(0.0) @map("storage_used_mb")
-  ipWhitelist      String?   @default("0.0.0.0/0") @map("ip_whitelist") @db.Text
-  lastBackupAt     DateTime? @map("last_backup_at")
+  id                       String        @id @default(uuid())
+  ownerId                  String        @map("owner_id")
+  organizationId           String?       @map("organization_id")
+  name                     String        @db.VarChar(150)
+  type                     String        @db.VarChar(50) // 'POSTGRES', 'REDIS', 'MYSQL', 'MONGODB'
+  engineVersion            String?       @map("engine_version") @db.VarChar(32)
+  region                   String        @default("addis-ababa-1") @db.VarChar(64)
+  status                   String        @db.VarChar(50) // 'PROVISIONING', 'ACTIVE', 'SUSPENDED'
+  publicAccess             Boolean       @default(false) @map("public_access")
+  host                     String        @db.VarChar(255)
+  port                     Int?
+  internalHost             String?       @map("internal_host") @db.VarChar(255)
+  internalPort             Int?          @map("internal_port")
+  dbName                   String        @map("db_name") @db.VarChar(150)
+  username                 String        @db.VarChar(150)
+  password                 String        @db.VarChar(255)
+  connectionString         String        @map("connection_string") @db.Text
+  internalConnectionString String?       @map("internal_connection_string") @db.Text
+  containerId              String?       @map("container_id") @db.VarChar(128)
+  volumeName               String?       @map("volume_name") @db.VarChar(150)
+  cpuLimit                 Float         @default(0.5) @map("cpu_limit")
+  memoryLimitMb            Int           @default(512) @map("memory_limit_mb")
+  storageUsedMb            Float         @default(0.0) @map("storage_used_mb")
+  ipWhitelist              String?       @default("") @map("ip_whitelist") @db.Text
+  accessEnforced           Boolean       @default(true) @map("access_enforced")
+  lastBackupAt             DateTime?     @map("last_backup_at")
 
-  createdAt        DateTime  @default(now()) @map("created_at")
-  updatedAt        DateTime  @updatedAt @map("updated_at")
+  createdAt                DateTime      @default(now()) @map("created_at")
+  updatedAt                DateTime      @updatedAt @map("updated_at")
 
-  owner            User          @relation(fields: [ownerId], references: [id], onDelete: Cascade)
-  organization     Organization? @relation(fields: [organizationId], references: [id])
-  backups          DatabaseBackup[]
+  owner                    User          @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  organization             Organization? @relation(fields: [organizationId], references: [id])
+  backups                  DatabaseBackup[]
 
   @@map("database_instances")
 }

@@ -15,6 +15,7 @@ import {
   Cpu,
   Server,
   Layers,
+  Database,
 } from "lucide-react";
 import { api } from "../../lib/api";
 import { ConsoleShell } from "../../components/console/ConsoleShell";
@@ -138,6 +139,14 @@ export default function NewProject() {
   const [newKey, setNewKey] = useState("");
   const [newValue, setNewValue] = useState("");
 
+  const [dbMode, setDbMode] = useState<"none" | "existing" | "new">("none");
+  const [existingDatabases, setExistingDatabases] = useState<
+    Array<{ id: string; name: string; type: string }>
+  >([]);
+  const [selectedDbId, setSelectedDbId] = useState("");
+  const [newDbName, setNewDbName] = useState("");
+  const [newDbType, setNewDbType] = useState<"POSTGRES" | "REDIS" | "MYSQL" | "MONGODB">("POSTGRES");
+
   const [submitting, setSubmitting] = useState(false);
   const [deployingTemplate, setDeployingTemplate] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -200,6 +209,17 @@ export default function NewProject() {
       }
     };
     fetchRepos();
+    api
+      .get("/databases")
+      .then((dbRes) => {
+        if (Array.isArray(dbRes.data)) {
+          setExistingDatabases(dbRes.data);
+          if (dbRes.data.length > 0) {
+            setSelectedDbId(dbRes.data[0].id);
+          }
+        }
+      })
+      .catch(() => {});
   }, []);
 
   const handleConnectGitHub = async () => {
@@ -315,6 +335,18 @@ export default function NewProject() {
       : selectedRepo?.url;
 
     try {
+      let attachDbId = dbMode === "existing" ? selectedDbId : "";
+      if (dbMode === "new") {
+        const dbRes = await api.post("/databases", {
+          name: (newDbName.trim() || `${projectName.trim()}-db`).replace(/[^a-zA-Z0-9_-]/g, "_"),
+          type: newDbType,
+          engineVersion: newDbType === "POSTGRES" ? "16" : undefined,
+          publicAccess: false,
+          ipWhitelist: "",
+        });
+        attachDbId = dbRes.data?.id ?? dbRes.data?.data?.id ?? "";
+      }
+
       const res = await api.post("/projects", {
         name: projectName.trim(),
         framework,
@@ -333,6 +365,9 @@ export default function NewProject() {
         envVars,
       });
       const projectId = res.data?.id ?? res.data?.data?.id;
+      if (attachDbId && projectId) {
+        await api.post(`/databases/${attachDbId}/attach`, { projectId }).catch(() => {});
+      }
       window.location.href = `/projects/${projectId}`;
     } catch (err: unknown) {
       const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
@@ -778,6 +813,82 @@ export default function NewProject() {
                       className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
                     />
                   </div>
+                </div>
+              )}
+            </div>
+
+            {/* Database Connection (Optional) */}
+            <div className="border-t border-[var(--border-hairline)] pt-4 space-y-3">
+              <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                Connect Database (Private Network)
+              </label>
+              <div className="grid grid-cols-3 gap-2 font-mono text-xs">
+                {(
+                  [
+                    { id: "none", label: "None" },
+                    { id: "existing", label: "Connect Existing" },
+                    { id: "new", label: "Create New DB" },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setDbMode(opt.id)}
+                    className={`h-9 px-3 rounded-md border text-xs cursor-pointer transition-colors inline-flex items-center justify-center gap-1.5 ${
+                      dbMode === opt.id
+                        ? "border-[#10B981] bg-[#10B981]/10 text-[#10B981]"
+                        : "border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-muted)]"
+                    }`}
+                  >
+                    {opt.id !== "none" && <Database className="w-3.5 h-3.5" />}
+                    <span>{opt.label}</span>
+                  </button>
+                ))}
+              </div>
+
+              {dbMode === "existing" && (
+                <div>
+                  {existingDatabases.length === 0 ? (
+                    <p className="font-mono text-[11px] text-[var(--text-muted)]">
+                      No databases provisioned yet. Switch to &quot;Create New DB&quot; to provision one automatically.
+                    </p>
+                  ) : (
+                    <select
+                      value={selectedDbId}
+                      onChange={(e) => setSelectedDbId(e.target.value)}
+                      className="w-full h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                    >
+                      {existingDatabases.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.name} ({d.type})
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+              )}
+
+              {dbMode === "new" && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <input
+                    type="text"
+                    value={newDbName}
+                    onChange={(e) => setNewDbName(e.target.value)}
+                    placeholder={`${projectName || "online_shop"}_db`}
+                    className="h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                  />
+                  <select
+                    value={newDbType}
+                    onChange={(e) =>
+                      setNewDbType(e.target.value as "POSTGRES" | "REDIS" | "MYSQL" | "MONGODB")
+                    }
+                    className="h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                  >
+                    <option value="POSTGRES">PostgreSQL 16 (Private)</option>
+                    <option value="REDIS">Redis 7 (Private)</option>
+                    <option value="MYSQL">MySQL 8 (Private)</option>
+                    <option value="MONGODB">MongoDB 7 (Private)</option>
+                  </select>
                 </div>
               )}
             </div>

@@ -8,7 +8,7 @@ import {
   UseGuards,
   Request,
 } from '@nestjs/common';
-import { IsInt, IsNotEmpty, IsOptional, IsString } from 'class-validator';
+import { IsIn, IsInt, IsNotEmpty, IsOptional, IsString } from 'class-validator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { OrgRoleGuard, RequireRole } from '../auth/guards/org-role.guard';
 import { DomainsService } from './domains.service';
@@ -26,6 +26,7 @@ class RedirectDomainDto {
 
   @IsOptional()
   @IsInt()
+  @IsIn([301, 302])
   statusCode?: number;
 }
 
@@ -33,6 +34,12 @@ class RedirectDomainDto {
 @Controller('domains')
 export class DomainsController {
   constructor(private readonly domainsService: DomainsService) {}
+
+  @Get('tls-status')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  getTlsStatus() {
+    return this.domainsService.getTlsStatus();
+  }
 
   @Get()
   @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
@@ -62,6 +69,12 @@ export class DomainsController {
     return this.domainsService.verifyDomain(req.user.id, id);
   }
 
+  @Post(':id/sync')
+  @RequireRole('OWNER', 'DEVELOPER')
+  syncDomainRoute(@Request() req: any, @Param('id') id: string) {
+    return this.domainsService.syncDomainRoute(req.user.id, id);
+  }
+
   @Post(':id/redirect')
   @RequireRole('OWNER', 'DEVELOPER')
   setRedirect(
@@ -75,6 +88,12 @@ export class DomainsController {
       dto.targetDomain,
       dto.statusCode,
     );
+  }
+
+  @Delete(':id/redirect')
+  @RequireRole('OWNER', 'DEVELOPER')
+  clearRedirect(@Request() req: any, @Param('id') id: string) {
+    return this.domainsService.clearRedirect(req.user.id, id);
   }
 
   @Delete(':id')

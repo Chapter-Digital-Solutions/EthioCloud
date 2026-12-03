@@ -12,6 +12,7 @@ import {
 import { DatabasesService } from './databases.service';
 import { CreateDatabaseDto } from './dto/create-database.dto';
 import { AttachDatabaseDto } from './dto/attach-database.dto';
+import { UpdateDatabaseAccessDto } from './dto/update-database-access.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { OrgRoleGuard, RequireRole } from '../auth/guards/org-role.guard';
 
@@ -93,13 +94,9 @@ export class DatabasesController {
   updateAccess(
     @Request() req: any,
     @Param('id') id: string,
-    @Body() body: { ipWhitelist: string },
+    @Body() body: UpdateDatabaseAccessDto,
   ) {
-    return this.databasesService.updateAccess(
-      req.user.id,
-      id,
-      body.ipWhitelist,
-    );
+    return this.databasesService.updateAccess(req.user.id, id, body);
   }
 
   @Patch(':id/resources')

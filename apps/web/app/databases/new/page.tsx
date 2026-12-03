@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { ArrowRight, AlertCircle } from "lucide-react";
+import { ArrowRight, AlertCircle, Lock, Globe } from "lucide-react";
 import { api } from "../../../lib/api";
 import { PageContainer } from "../../../components/console/PageContainer";
 import { PageHeader } from "../../../components/console/PageHeader";
@@ -14,30 +14,40 @@ const ENGINES: Array<{
   id: EngineType;
   name: string;
   tag: string;
+  versions: string[];
+  defaultVersion: string;
   desc: string;
 }> = [
   {
     id: "POSTGRES",
-    name: "PostgreSQL 15",
+    name: "PostgreSQL",
     tag: "Relational",
-    desc: "ACID relational engine with JSONB, extensions, and MinIO snapshots.",
+    versions: ["16", "15"],
+    defaultVersion: "16",
+    desc: "ACID relational engine with pg_hba.conf CIDR enforcement and MinIO snapshots.",
   },
   {
     id: "REDIS",
-    name: "Redis 7",
+    name: "Redis",
     tag: "In-Memory",
+    versions: ["7"],
+    defaultVersion: "7",
     desc: "Sub-millisecond key-value cache, sessions, and BullMQ queues.",
   },
   {
     id: "MYSQL",
-    name: "MySQL 8",
+    name: "MySQL",
     tag: "Relational",
-    desc: "High-throughput relational store for web and legacy workloads.",
+    versions: ["8"],
+    defaultVersion: "8",
+    desc: "High-throughput relational store on an isolated Docker bridge network.",
   },
   {
     id: "MONGODB",
-    name: "MongoDB 7",
+    name: "MongoDB",
     tag: "Document",
+    versions: ["7"],
+    defaultVersion: "7",
     desc: "Flexible JSON document store for rapid iteration.",
   },
 ];
@@ -46,9 +56,12 @@ export default function NewDatabase() {
   const { canMutate } = useOrgRole();
   const [name, setName] = useState("");
   const [type, setType] = useState<EngineType>("POSTGRES");
+  const [engineVersion, setEngineVersion] = useState("16");
+  const [region, setRegion] = useState("addis-ababa-1");
   const [cpuLimit, setCpuLimit] = useState(0.5);
   const [memoryLimitMb, setMemoryLimitMb] = useState(512);
-  const [ipWhitelist, setIpWhitelist] = useState("0.0.0.0/0");
+  const [publicAccess, setPublicAccess] = useState(false);
+  const [ipWhitelist, setIpWhitelist] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
@@ -57,6 +70,13 @@ export default function NewDatabase() {
       window.location.href = "/login";
     }
   }, []);
+
+  const currentEngine = ENGINES.find((e) => e.id === type) || ENGINES[0];
+
+  const handleEngineSelect = (eng: (typeof ENGINES)[number]) => {
+    setType(eng.id);
+    setEngineVersion(eng.defaultVersion);
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -70,16 +90,19 @@ export default function NewDatabase() {
       const res = await api.post("/databases", {
         name: name.trim(),
         type,
+        engineVersion,
+        region,
         cpuLimit: Number(cpuLimit),
         memoryLimitMb: Number(memoryLimitMb),
-        ipWhitelist: ipWhitelist.trim() || "0.0.0.0/0",
+        publicAccess,
+        ipWhitelist: publicAccess ? ipWhitelist.trim() : "",
       });
       const id = res.data?.id ?? res.data?.data?.id;
       window.location.href = `/databases/${id}`;
     } catch (err: unknown) {
-      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
-        ?.message;
-      setError(msg || "Failed to provision database.");
+      const msg = (err as { response?: { data?: { message?: string | string[] } } })
+        ?.response?.data?.message;
+      setError(Array.isArray(msg) ? msg.join(", ") : msg || "Failed to provision database.");
     } finally {
       setSubmitting(false);
     }
@@ -90,7 +113,7 @@ export default function NewDatabase() {
       <div className="max-w-3xl space-y-6">
         <PageHeader
           title="Provision database"
-          description="Select an engine, allocate compute & RAM, and configure network access."
+          description="Select an engine, allocate compute & RAM, and configure private/public network isolation."
           action={
             <Link
               href="/databases"
@@ -129,7 +152,7 @@ export default function NewDatabase() {
                   <button
                     key={eng.id}
                     type="button"
-                    onClick={() => setType(eng.id)}
+                    onClick={() => handleEngineSelect(eng)}
                     className={`p-4 rounded-md border text-left transition-colors cursor-pointer space-y-1 ${
                       active
                         ? "border-[#10B981] bg-[#10B981]/10"
@@ -153,18 +176,50 @@ export default function NewDatabase() {
             </div>
           </div>
 
-          <div className="space-y-1.5">
-            <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
-              Instance Name
-            </label>
-            <input
-              type="text"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="shegerpay-prod-db"
-              required
-              className="w-full h-11 px-3.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)]/60 focus:outline-none focus:border-[var(--border-strong)]"
-            />
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="sm:col-span-1 space-y-1.5">
+              <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                Instance Name
+              </label>
+              <input
+                type="text"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="online_shop_db"
+                required
+                className="w-full h-10 px-3.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)]/60 focus:outline-none focus:border-[var(--border-strong)]"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                Version
+              </label>
+              <select
+                value={engineVersion}
+                onChange={(e) => setEngineVersion(e.target.value)}
+                className="w-full h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+              >
+                {currentEngine.versions.map((v) => (
+                  <option key={v} value={v}>
+                    {currentEngine.name} {v}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                Region
+              </label>
+              <select
+                value={region}
+                onChange={(e) => setRegion(e.target.value)}
+                className="w-full h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+              >
+                <option value="addis-ababa-1">Addis Ababa (et-addis-1)</option>
+              </select>
+            </div>
           </div>
 
           <div className="border-t border-[var(--border-hairline)] pt-4 space-y-4">
@@ -203,20 +258,54 @@ export default function NewDatabase() {
               </div>
             </div>
 
-            <div className="space-y-1">
-              <label className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
-                Access Whitelist (CIDRs or IPs)
-              </label>
-              <input
-                type="text"
-                value={ipWhitelist}
-                onChange={(e) => setIpWhitelist(e.target.value)}
-                placeholder="0.0.0.0/0 (or specific IPs: 192.168.1.1, 10.0.0.0/16)"
-                className="w-full h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
-              />
-              <span className="text-[10px] text-[var(--text-muted)]">
-                Default 0.0.0.0/0 allows connections from any authorized client with credentials.
-              </span>
+            {/* Network Access Policy (Private by Default) */}
+            <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <span className="font-mono text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5">
+                    {publicAccess ? (
+                      <Globe className="w-3.5 h-3.5 text-amber-400" />
+                    ) : (
+                      <Lock className="w-3.5 h-3.5 text-[#10B981]" />
+                    )}
+                    <span>Public Network Access</span>
+                  </span>
+                  <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                    {publicAccess
+                      ? "Publishes a host port and enforces your IP/CIDR whitelist on external connections."
+                      : "Disabled (recommended). Database is only reachable privately by attached Semay apps."}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPublicAccess(!publicAccess)}
+                  className={`h-8 px-3 rounded-md border font-mono text-[11px] cursor-pointer shrink-0 ${
+                    publicAccess
+                      ? "border-amber-500/40 bg-amber-500/10 text-amber-400"
+                      : "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]"
+                  }`}
+                >
+                  {publicAccess ? "Enabled (Public + Whitelist)" : "Disabled (Private Only)"}
+                </button>
+              </div>
+
+              {publicAccess && (
+                <div className="space-y-1 pt-2 border-t border-[var(--border-hairline)]">
+                  <label className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                    Allowed External IPs / CIDRs
+                  </label>
+                  <input
+                    type="text"
+                    value={ipWhitelist}
+                    onChange={(e) => setIpWhitelist(e.target.value)}
+                    placeholder="203.0.113.10, 198.51.100.0/24 (leave empty to deny all external IPs)"
+                    className="w-full h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono text-xs text-[var(--text-primary)]"
+                  />
+                  <span className="text-[10px] text-[var(--text-muted)] block">
+                    Enforced via Docker network isolation{type === "POSTGRES" ? " and PostgreSQL pg_hba.conf" : ""}. Attached Semay apps always connect privately.
+                  </span>
+                </div>
+              )}
             </div>
           </div>
 
@@ -225,7 +314,7 @@ export default function NewDatabase() {
             disabled={submitting || !canMutate}
             className="w-full h-11 rounded-md semay-btn-primary inline-flex items-center justify-center gap-2 text-xs font-semibold cursor-pointer disabled:opacity-50"
           >
-            <span>{submitting ? "Provisioning..." : "Provision Database"}</span>
+            <span>{submitting ? "Provisioning..." : "Create Database"}</span>
             {!submitting && <ArrowRight className="w-4 h-4" />}
           </button>
         </form>

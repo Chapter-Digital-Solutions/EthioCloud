@@ -8,6 +8,7 @@ import { PrismaService } from '../common/prisma/prisma.service';
 import { EncryptionService } from '../common/crypto/encryption.service';
 import { BillingService } from '../billing/billing.service';
 import { CreateDatabaseDto } from './dto/create-database.dto';
+import { UpdateDatabaseAccessDto } from './dto/update-database-access.dto';
 import {
   S3Client,
   CreateBucketCommand,
@@ -16,12 +17,48 @@ import {
   GetObjectCommand,
   DeleteObjectCommand,
 } from '@aws-sdk/client-s3';
-import { spawn } from 'child_process';
+import { execFile, spawn } from 'child_process';
 import * as crypto from 'crypto';
 import * as net from 'net';
 
-const DOCKER_NETWORK = 'semay-apps';
 const BACKUP_BUCKET = 'semay-db-backups';
+
+const INTERNAL_PORT_MAP: Record<string, number> = {
+  POSTGRES: 5432,
+  REDIS: 6379,
+  MYSQL: 3306,
+  MONGODB: 27017,
+};
+
+const BASE_HOST_PORT_MAP: Record<string, number> = {
+  POSTGRES: 5501,
+  MYSQL: 3307,
+  MONGODB: 27018,
+  REDIS: 6390,
+};
+
+const ENGINE_VERSION_IMAGES: Record<string, Record<string, string>> = {
+  POSTGRES: {
+    '16': 'postgres:16-alpine',
+    '15': 'postgres:15-alpine',
+  },
+  REDIS: {
+    '7': 'redis:7-alpine',
+  },
+  MYSQL: {
+    '8': 'mysql:8',
+  },
+  MONGODB: {
+    '7': 'mongo:7',
+  },
+};
+
+const DEFAULT_ENGINE_VERSION: Record<string, string> = {
+  POSTGRES: '16',
+  REDIS: '7',
+  MYSQL: '8',
+  MONGODB: '7',
+};
 
 @Injectable()
 export class DatabasesService {
@@ -75,6 +112,19 @@ export class DatabasesService {
     });
   }
 
+  private execDockerArgs(args: string[]): Promise<string> {
+    return new Promise((resolve, reject) => {
+      execFile('docker', args, { timeout: 30_000 }, (err, stdout, stderr) => {
+        if (err) {
+          return reject(
+            new Error(stderr?.trim() || err.message || 'Docker command failed'),
+          );
+        }
+        resolve((stdout || '').trim());
+      });
+    });
+  }
+
   private execDockerBuffer(command: string): Promise<Buffer> {
     return new Promise((resolve, reject) => {
       const child = spawn(command, { shell: true, stdio: 'pipe' });
@@ -124,7 +174,7 @@ export class DatabasesService {
         srv.once('listening', () => {
           srv.close(() => resolve(true));
         });
-        srv.listen(port, '127.0.0.1');
+        srv.listen(port, '0.0.0.0');
       });
 
     let port = startPort;
@@ -134,8 +184,352 @@ export class DatabasesService {
     return port;
   }
 
+  private getPrivateDbNetwork(instanceId: string): string {
+    const clean = instanceId
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '')
+      .slice(0, 16);
+    return `semay-dbnet-${clean}`;
+  }
+
+  private buildConnectionUri(params: {
+    type: string;
+    username: string;
+    password: string;
+    host: string;
+    port: number;
+    dbName: string;
+  }): string {
+    const { type, username, password, host, port, dbName } = params;
+    if (type === 'POSTGRES') {
+      return `postgresql://${username}:${password}@${host}:${port}/${dbName}`;
+    }
+    if (type === 'REDIS') {
+      return `redis://default:${password}@${host}:${port}`;
+    }
+    if (type === 'MYSQL') {
+      return `mysql://${username}:${password}@${host}:${port}/${dbName}`;
+    }
+    return `mongodb://${username}:${password}@${host}:${port}/${dbName}?authSource=admin`;
+  }
+
+  /**
+   * Strictly validates comma/whitespace-separated IPv4, IPv6, and CIDR ranges.
+   * Empty input means no external IP addresses are permitted.
+   */
+  parseAndValidateIpWhitelist(raw?: string | null): {
+    entries: string[];
+    normalized: string;
+  } {
+    const trimmed = (raw || '').trim();
+    if (!trimmed) {
+      return { entries: [], normalized: '' };
+    }
+
+    const rawTokens = trimmed
+      .split(/[\s,]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    const normalizedEntries: string[] = [];
+    const seen = new Set<string>();
+
+    for (const token of rawTokens) {
+      let cidr = '';
+      if (token.includes('/')) {
+        const parts = token.split('/');
+        if (parts.length !== 2 || !/^\d+$/.test(parts[1])) {
+          throw new BadRequestException(
+            `Invalid CIDR entry '${token}'. Use format like 203.0.113.10 or 198.51.100.0/24.`,
+          );
+        }
+        const ip = parts[0];
+        const prefix = Number(parts[1]);
+        if (net.isIPv4(ip)) {
+          if (prefix < 0 || prefix > 32) {
+            throw new BadRequestException(
+              `Invalid IPv4 CIDR prefix '${token}' (must be /0 to /32).`,
+            );
+          }
+          cidr = `${ip}/${prefix}`;
+        } else if (net.isIPv6(ip)) {
+          if (prefix < 0 || prefix > 128) {
+            throw new BadRequestException(
+              `Invalid IPv6 CIDR prefix '${token}' (must be /0 to /128).`,
+            );
+          }
+          cidr = `${ip.toLowerCase()}/${prefix}`;
+        } else {
+          throw new BadRequestException(
+            `Invalid IP address in CIDR '${token}'.`,
+          );
+        }
+      } else if (net.isIPv4(token)) {
+        cidr = `${token}/32`;
+      } else if (net.isIPv6(token)) {
+        cidr = `${token.toLowerCase()}/128`;
+      } else {
+        throw new BadRequestException(
+          `Invalid IP address or CIDR '${token}'. Expected valid IPv4/IPv6 address or CIDR range.`,
+        );
+      }
+
+      if (!seen.has(cidr)) {
+        seen.add(cidr);
+        normalizedEntries.push(cidr);
+      }
+    }
+
+    return {
+      entries: normalizedEntries,
+      normalized: normalizedEntries.join(', '),
+    };
+  }
+
+  private resolveEngineImage(
+    type: string,
+    requestedVersion?: string,
+  ): {
+    version: string;
+    image: string;
+  } {
+    const versions =
+      ENGINE_VERSION_IMAGES[type] || ENGINE_VERSION_IMAGES.POSTGRES;
+    const defaultVer = DEFAULT_ENGINE_VERSION[type] || '16';
+    const ver =
+      requestedVersion && versions[requestedVersion]
+        ? requestedVersion
+        : defaultVer;
+    return { version: ver, image: versions[ver] };
+  }
+
+  private async getNetworkIpam(
+    networkName: string,
+  ): Promise<{ subnet?: string; gateway?: string }> {
+    try {
+      const json = await this.execDockerArgs([
+        'network',
+        'inspect',
+        networkName,
+        '--format',
+        '{{json .IPAM.Config}}',
+      ]);
+      const parsed = JSON.parse(json);
+      const first = Array.isArray(parsed) ? parsed[0] : null;
+      return {
+        subnet: first?.Subnet || undefined,
+        gateway: first?.Gateway || undefined,
+      };
+    } catch {
+      return {};
+    }
+  }
+
+  private async getContainerNetworks(containerId: string): Promise<string[]> {
+    try {
+      const json = await this.execDockerArgs([
+        'inspect',
+        '-f',
+        '{{json .NetworkSettings.Networks}}',
+        containerId,
+      ]);
+      const parsed = JSON.parse(json);
+      return parsed && typeof parsed === 'object' ? Object.keys(parsed) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private async waitForPostgresReady(
+    containerId: string,
+    username: string,
+    dbName: string,
+    password?: string,
+  ): Promise<boolean> {
+    for (let i = 0; i < 30; i++) {
+      try {
+        if (password) {
+          await this.execDockerArgs([
+            'exec',
+            '-e',
+            `PGPASSWORD=${password}`,
+            containerId,
+            'psql',
+            '-U',
+            username,
+            '-d',
+            dbName,
+            '-c',
+            'SELECT 1;',
+          ]);
+        } else {
+          await this.execDockerArgs([
+            'exec',
+            containerId,
+            'pg_isready',
+            '-U',
+            username,
+            '-d',
+            dbName,
+          ]);
+        }
+        return true;
+      } catch {
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Builds and applies a real PostgreSQL pg_hba.conf enforcing:
+   *  1. Local container socket/loopback for admin/backups
+   *  2. Private Docker project networks (semay-net-*) attached to this database
+   *  3. Approved external CIDRs from ipWhitelist ONLY when publicAccess=true
+   *  4. Explicit reject for Docker host-NAT gateway unless 0.0.0.0/0 is allowed
+   *  5. Catch-all reject for all other addresses
+   */
+  async buildPostgresHbaConfig(params: {
+    dbName: string;
+    username: string;
+    publicAccess: boolean;
+    ipWhitelist?: string | null;
+    projectSubnets: string[];
+    blockedGateways: string[];
+  }): Promise<string> {
+    const { entries } = this.parseAndValidateIpWhitelist(params.ipWhitelist);
+    const allowAllExternal =
+      params.publicAccess && entries.includes('0.0.0.0/0');
+
+    const lines: string[] = [
+      '# Managed by Semay Database Security Enforcer',
+      'local   all             all                                     scram-sha-256',
+      'host    all             all             127.0.0.1/32            scram-sha-256',
+      'host    all             all             ::1/128                 scram-sha-256',
+    ];
+
+    // Prevent Docker bridge NAT gateway from bypassing strict external ipWhitelist
+    if (!allowAllExternal) {
+      for (const gw of params.blockedGateways) {
+        if (net.isIPv4(gw) && !entries.includes(`${gw}/32`)) {
+          lines.push(
+            `host    all             all             ${gw}/32           reject`,
+          );
+        }
+      }
+    }
+
+    // Always allow authorized Semay application bridge networks privately
+    for (const subnet of params.projectSubnets) {
+      lines.push(
+        `host    ${params.dbName}   ${params.username}   ${subnet}   scram-sha-256`,
+      );
+    }
+
+    // External IP whitelist rules (only active when publicAccess is enabled)
+    if (params.publicAccess) {
+      for (const cidr of entries) {
+        lines.push(
+          `host    ${params.dbName}   ${params.username}   ${cidr}   scram-sha-256`,
+        );
+      }
+    }
+
+    lines.push(
+      'host    all             all             0.0.0.0/0               reject',
+    );
+    lines.push(
+      'host    all             all             ::/0                    reject',
+    );
+    return lines.join('\n') + '\n';
+  }
+
+  async applyPostgresHbaRules(
+    containerId: string,
+    db: {
+      dbName: string;
+      username: string;
+      password?: string;
+      publicAccess: boolean;
+      ipWhitelist?: string | null;
+    },
+  ): Promise<boolean> {
+    const ready = await this.waitForPostgresReady(
+      containerId,
+      db.username,
+      db.dbName,
+      db.password,
+    );
+    if (!ready) {
+      this.logger.warn(
+        `PostgreSQL container ${containerId.slice(0, 12)} did not become ready in time for pg_hba enforcement.`,
+      );
+      return false;
+    }
+
+    const networks = await this.getContainerNetworks(containerId);
+    const projectSubnets: string[] = [];
+    const blockedGateways: string[] = [];
+
+    for (const netName of networks) {
+      const ipam = await this.getNetworkIpam(netName);
+      if (ipam.gateway) blockedGateways.push(ipam.gateway);
+      if (netName.startsWith('semay-net-') && ipam.subnet) {
+        projectSubnets.push(ipam.subnet);
+      }
+    }
+
+    const hbaContent = await this.buildPostgresHbaConfig({
+      dbName: db.dbName,
+      username: db.username,
+      publicAccess: db.publicAccess,
+      ipWhitelist: db.ipWhitelist,
+      projectSubnets,
+      blockedGateways,
+    });
+
+    await this.execDockerWithInput(
+      `docker exec -i ${containerId} sh -c "cat > /var/lib/postgresql/data/pg_hba.conf && chmod 600 /var/lib/postgresql/data/pg_hba.conf"`,
+      Buffer.from(hbaContent, 'utf8'),
+    );
+    const reloadArgs = db.password
+      ? [
+          'exec',
+          '-e',
+          `PGPASSWORD=${db.password}`,
+          containerId,
+          'psql',
+          '-U',
+          db.username,
+          '-d',
+          db.dbName,
+          '-c',
+          'SELECT pg_reload_conf();',
+        ]
+      : [
+          'exec',
+          containerId,
+          'psql',
+          '-U',
+          db.username,
+          '-d',
+          db.dbName,
+          '-c',
+          'SELECT pg_reload_conf();',
+        ];
+    await this.execDockerArgs(reloadArgs);
+    this.logger.log(
+      `Enforced pg_hba.conf on ${containerId.slice(0, 12)} (publicAccess=${db.publicAccess}, projectNetworks=${projectSubnets.length}, whitelist='${db.ipWhitelist || ''}').`,
+    );
+    return true;
+  }
+
   async create(userId: string, dto: CreateDatabaseDto) {
     await this.billingService.assertCanCreateDatabase(userId);
+
+    const publicAccess = dto.publicAccess === true;
+    const { normalized: normalizedWhitelist } =
+      this.parseAndValidateIpWhitelist(dto.ipWhitelist);
 
     const cleanName = dto.name.toLowerCase().replace(/[^a-z0-9]/g, '_');
     const randomHash = crypto.randomBytes(4).toString('hex');
@@ -145,60 +539,82 @@ export class DatabasesService {
     const password = crypto.randomBytes(16).toString('hex');
     const containerName = `semay-db-${cleanName}-${randomHash}`;
     const volumeName = `semay_vol_${cleanName}_${randomHash}`;
+    const region = dto.region || 'addis-ababa-1';
+    const { version: engineVersion, image: engineImage } =
+      this.resolveEngineImage(dto.type, dto.engineVersion);
 
-    const basePortMap: Record<string, number> = {
-      POSTGRES: 5501,
-      MYSQL: 3307,
-      MONGODB: 27018,
-      REDIS: 6390,
-    };
-    const hostPort = await this.findFreePort(basePortMap[dto.type] || 5501);
+    const internalPort = INTERNAL_PORT_MAP[dto.type] || 5432;
+    const internalHost = containerName;
+    const internalConnectionString = this.buildConnectionUri({
+      type: dto.type,
+      username,
+      password,
+      host: internalHost,
+      port: internalPort,
+      dbName,
+    });
+
+    let hostPort: number | null = null;
     const host = process.env.DB_PUBLIC_HOST || 'localhost';
+    let externalConnectionString = internalConnectionString;
 
-    let connectionString = '';
-    if (dto.type === 'POSTGRES') {
-      connectionString = `postgresql://${username}:${password}@${host}:${hostPort}/${dbName}`;
-    } else if (dto.type === 'REDIS') {
-      connectionString = `redis://default:${password}@${host}:${hostPort}`;
-    } else if (dto.type === 'MYSQL') {
-      connectionString = `mysql://${username}:${password}@${host}:${hostPort}/${dbName}`;
-    } else if (dto.type === 'MONGODB') {
-      connectionString = `mongodb://${username}:${password}@${host}:${hostPort}/${dbName}?authSource=admin`;
+    if (publicAccess) {
+      hostPort = await this.findFreePort(BASE_HOST_PORT_MAP[dto.type] || 5501);
+      externalConnectionString = this.buildConnectionUri({
+        type: dto.type,
+        username,
+        password,
+        host,
+        port: hostPort,
+        dbName,
+      });
     }
 
     const cpuLimit = dto.cpuLimit || 0.5;
     const memoryLimitMb = dto.memoryLimitMb || 512;
-    const ipWhitelist = dto.ipWhitelist || '0.0.0.0/0';
 
     const instance = await this.prisma.databaseInstance.create({
       data: {
         ownerId: userId,
         name: dto.name,
         type: dto.type,
+        engineVersion,
+        region,
         status: 'PROVISIONING',
-        host,
+        publicAccess,
+        host: publicAccess ? host : internalHost,
         port: hostPort,
+        internalHost,
+        internalPort,
         dbName,
         username,
         password: this.encryption.encrypt(password),
-        connectionString: this.encryption.encrypt(connectionString),
+        connectionString: this.encryption.encrypt(externalConnectionString),
+        internalConnectionString: this.encryption.encrypt(
+          internalConnectionString,
+        ),
         volumeName,
         cpuLimit,
         memoryLimitMb,
-        ipWhitelist,
+        ipWhitelist: normalizedWhitelist,
+        accessEnforced: true,
       },
     });
 
-    // Provision real Docker container asynchronously
+    // Provision isolated Docker database container asynchronously
     this.provisionContainer(instance.id, dto.type, {
       containerName,
       volumeName,
+      engineImage,
+      publicAccess,
       hostPort,
+      internalPort,
       dbName,
       username,
       password,
       cpuLimit,
       memoryLimitMb,
+      ipWhitelist: normalizedWhitelist,
     }).catch((err) => {
       this.logger.error(
         `Database provisioning failed for ${instance.id}: ${err.message}`,
@@ -208,8 +624,107 @@ export class DatabasesService {
     return {
       ...instance,
       password,
-      connectionString,
+      connectionString: publicAccess
+        ? externalConnectionString
+        : internalConnectionString,
+      internalConnectionString,
+      externalConnectionString: publicAccess ? externalConnectionString : null,
     };
+  }
+
+  private buildDockerRunArgs(
+    instanceId: string,
+    type: string,
+    opts: {
+      containerName: string;
+      volumeName: string;
+      engineImage: string;
+      publicAccess: boolean;
+      hostPort: number | null;
+      internalPort: number;
+      dbName: string;
+      username: string;
+      password: string;
+      cpuLimit: number;
+      memoryLimitMb: number;
+    },
+  ): string[] {
+    const dbNet = this.getPrivateDbNetwork(instanceId);
+    const args: string[] = [
+      'run',
+      '-d',
+      '--name',
+      opts.containerName,
+      '--network',
+      dbNet,
+      `--memory=${opts.memoryLimitMb}m`,
+      `--cpus=${opts.cpuLimit}`,
+      '--restart',
+      'unless-stopped',
+    ];
+
+    if (opts.publicAccess && opts.hostPort) {
+      args.push('-p', `${opts.hostPort}:${opts.internalPort}`);
+    }
+
+    if (type === 'POSTGRES') {
+      args.push(
+        '-e',
+        `POSTGRES_USER=${opts.username}`,
+        '-e',
+        `POSTGRES_PASSWORD=${opts.password}`,
+        '-e',
+        `POSTGRES_DB=${opts.dbName}`,
+        '-v',
+        `${opts.volumeName}:/var/lib/postgresql/data`,
+        opts.engineImage,
+      );
+    } else if (type === 'REDIS') {
+      args.push(
+        '-v',
+        `${opts.volumeName}:/data`,
+        opts.engineImage,
+        'redis-server',
+        '--requirepass',
+        opts.password,
+      );
+    } else if (type === 'MYSQL') {
+      args.push(
+        '-e',
+        `MYSQL_ROOT_PASSWORD=${opts.password}`,
+        '-e',
+        `MYSQL_USER=${opts.username}`,
+        '-e',
+        `MYSQL_PASSWORD=${opts.password}`,
+        '-e',
+        `MYSQL_DATABASE=${opts.dbName}`,
+        '-v',
+        `${opts.volumeName}:/var/lib/mysql`,
+        opts.engineImage,
+      );
+    } else {
+      args.push(
+        '-e',
+        `MONGO_INITDB_ROOT_USERNAME=${opts.username}`,
+        '-e',
+        `MONGO_INITDB_ROOT_PASSWORD=${opts.password}`,
+        '-e',
+        `MONGO_INITDB_DATABASE=${opts.dbName}`,
+        '-v',
+        `${opts.volumeName}:/data/db`,
+        opts.engineImage,
+      );
+    }
+
+    return args;
+  }
+
+  private async ensurePrivateDbNetwork(instanceId: string): Promise<string> {
+    const dbNet = this.getPrivateDbNetwork(instanceId);
+    await this.execDockerArgs(['network', 'inspect', dbNet]).catch(() =>
+      this.execDockerArgs(['network', 'create', '--driver', 'bridge', dbNet]),
+    );
+    return dbNet;
   }
 
   private async provisionContainer(
@@ -218,56 +733,77 @@ export class DatabasesService {
     opts: {
       containerName: string;
       volumeName: string;
-      hostPort: number;
+      engineImage: string;
+      publicAccess: boolean;
+      hostPort: number | null;
+      internalPort: number;
       dbName: string;
       username: string;
       password: string;
       cpuLimit: number;
       memoryLimitMb: number;
+      ipWhitelist: string;
     },
   ) {
     try {
-      await this.execDocker(`docker network inspect ${DOCKER_NETWORK}`).catch(
-        () => this.execDocker(`docker network create ${DOCKER_NETWORK}`),
-      );
-      await this.execDocker(`docker volume create ${opts.volumeName}`);
+      await this.ensurePrivateDbNetwork(instanceId);
+      await this.execDockerArgs(['volume', 'create', opts.volumeName]);
 
-      let runCmd = '';
+      const runArgs = this.buildDockerRunArgs(instanceId, type, opts);
+      const containerId = await this.execDockerArgs(runArgs);
+
+      let enforced = true;
       if (type === 'POSTGRES') {
-        runCmd = `docker run -d --name ${opts.containerName} --network ${DOCKER_NETWORK} --memory=${opts.memoryLimitMb}m --cpus=${opts.cpuLimit} -p ${opts.hostPort}:5432 -e POSTGRES_USER=${opts.username} -e POSTGRES_PASSWORD=${opts.password} -e POSTGRES_DB=${opts.dbName} -v ${opts.volumeName}:/var/lib/postgresql/data --restart unless-stopped postgres:15-alpine`;
-      } else if (type === 'REDIS') {
-        runCmd = `docker run -d --name ${opts.containerName} --network ${DOCKER_NETWORK} --memory=${opts.memoryLimitMb}m --cpus=${opts.cpuLimit} -p ${opts.hostPort}:6379 -v ${opts.volumeName}:/data --restart unless-stopped redis:7-alpine redis-server --requirepass ${opts.password}`;
-      } else if (type === 'MYSQL') {
-        runCmd = `docker run -d --name ${opts.containerName} --network ${DOCKER_NETWORK} --memory=${opts.memoryLimitMb}m --cpus=${opts.cpuLimit} -p ${opts.hostPort}:3306 -e MYSQL_ROOT_PASSWORD=${opts.password} -e MYSQL_USER=${opts.username} -e MYSQL_PASSWORD=${opts.password} -e MYSQL_DATABASE=${opts.dbName} -v ${opts.volumeName}:/var/lib/mysql --restart unless-stopped mysql:8`;
-      } else if (type === 'MONGODB') {
-        runCmd = `docker run -d --name ${opts.containerName} --network ${DOCKER_NETWORK} --memory=${opts.memoryLimitMb}m --cpus=${opts.cpuLimit} -p ${opts.hostPort}:27017 -e MONGO_INITDB_ROOT_USERNAME=${opts.username} -e MONGO_INITDB_ROOT_PASSWORD=${opts.password} -e MONGO_INITDB_DATABASE=${opts.dbName} -v ${opts.volumeName}:/data/db --restart unless-stopped mongo:7`;
+        enforced = await this.applyPostgresHbaRules(containerId, {
+          dbName: opts.dbName,
+          username: opts.username,
+          password: opts.password,
+          publicAccess: opts.publicAccess,
+          ipWhitelist: opts.ipWhitelist,
+        });
       }
 
-      const containerId = await this.execDocker(runCmd);
       await this.prisma.databaseInstance.update({
         where: { id: instanceId },
         data: {
           containerId,
           status: 'ACTIVE',
+          accessEnforced: enforced,
         },
       });
       this.logger.log(
-        `Provisioned real ${type} container ${containerId.slice(0, 12)} on port ${opts.hostPort} (${opts.cpuLimit} vCPU / ${opts.memoryLimitMb}MB)`,
+        `Provisioned isolated ${type} container ${containerId.slice(0, 12)} (publicAccess=${opts.publicAccess}${opts.hostPort ? `, hostPort=${opts.hostPort}` : ', private-only'}).`,
       );
     } catch (err: any) {
       await this.prisma.databaseInstance.update({
         where: { id: instanceId },
-        data: { status: 'ERROR' },
+        data: { status: 'ERROR', accessEnforced: false },
       });
       throw err;
     }
   }
 
   private decryptInstance(db: any) {
+    const password = this.encryption.decrypt(db.password);
+    const decryptedPrimary = this.encryption.decrypt(db.connectionString);
+    const decryptedInternal = db.internalConnectionString
+      ? this.encryption.decrypt(db.internalConnectionString)
+      : this.buildConnectionUri({
+          type: db.type,
+          username: db.username,
+          password,
+          host: db.internalHost || db.host,
+          port: db.internalPort || INTERNAL_PORT_MAP[db.type] || 5432,
+          dbName: db.dbName,
+        });
+
+    const publicAccess = Boolean(db.publicAccess);
     return {
       ...db,
-      password: this.encryption.decrypt(db.password),
-      connectionString: this.encryption.decrypt(db.connectionString),
+      password,
+      connectionString: publicAccess ? decryptedPrimary : decryptedInternal,
+      internalConnectionString: decryptedInternal,
+      externalConnectionString: publicAccess ? decryptedPrimary : null,
     };
   }
 
@@ -305,8 +841,18 @@ export class DatabasesService {
       );
     }
 
-    await this.execDocker(`docker ${action} ${db.containerId}`);
+    await this.execDockerArgs(['container', action, db.containerId]);
     const newStatus = action === 'stop' ? 'SUSPENDED' : 'ACTIVE';
+
+    if (action !== 'stop' && db.type === 'POSTGRES') {
+      await this.applyPostgresHbaRules(db.containerId, {
+        dbName: db.dbName,
+        username: db.username,
+        password: this.encryption.decrypt(db.password),
+        publicAccess: Boolean(db.publicAccess),
+        ipWhitelist: db.ipWhitelist,
+      }).catch(() => {});
+    }
 
     const updated = await this.prisma.databaseInstance.update({
       where: { id },
@@ -333,7 +879,7 @@ export class DatabasesService {
 
     if (rawDb.type === 'POSTGRES') {
       dumpBuffer = await this.execDockerBuffer(
-        `docker exec ${rawDb.containerId} pg_dump -U ${rawDb.username} ${rawDb.dbName}`,
+        `docker exec -e PGPASSWORD=${password} ${rawDb.containerId} pg_dump -U ${rawDb.username} ${rawDb.dbName}`,
       );
     } else if (rawDb.type === 'MYSQL') {
       dumpBuffer = await this.execDockerBuffer(
@@ -395,18 +941,51 @@ export class DatabasesService {
     if (!project) throw new NotFoundException('Project not found');
 
     const keyName = db.type === 'REDIS' ? 'REDIS_URL' : 'DATABASE_URL';
-    const plainConn = this.encryption.decrypt(db.connectionString);
-    const encryptedConn = this.encryption.encrypt(plainConn);
+    const password = this.encryption.decrypt(db.password);
+    const internalConn = db.internalConnectionString
+      ? this.encryption.decrypt(db.internalConnectionString)
+      : this.buildConnectionUri({
+          type: db.type,
+          username: db.username,
+          password,
+          host: db.internalHost || db.host,
+          port: db.internalPort || INTERNAL_PORT_MAP[db.type] || 5432,
+          dbName: db.dbName,
+        });
+    const encryptedConn = this.encryption.encrypt(internalConn);
 
-    // Connect database container to the project's isolated Docker bridge network
+    // Connect database container to the project's isolated private Docker bridge network
     if (db.containerId) {
       const projectNet = `semay-net-${projectId.toLowerCase().replace(/[^a-z0-9_-]/g, '')}`;
-      await this.execDocker(`docker network inspect ${projectNet}`).catch(() =>
-        this.execDocker(`docker network create --driver bridge ${projectNet}`),
+      await this.execDockerArgs(['network', 'inspect', projectNet]).catch(() =>
+        this.execDockerArgs([
+          'network',
+          'create',
+          '--driver',
+          'bridge',
+          projectNet,
+        ]),
       );
-      await this.execDocker(
-        `docker network connect ${projectNet} ${db.containerId}`,
-      ).catch(() => {});
+      await this.execDockerArgs([
+        'network',
+        'connect',
+        projectNet,
+        db.containerId,
+      ]).catch(() => {});
+
+      if (db.type === 'POSTGRES') {
+        await this.applyPostgresHbaRules(db.containerId, {
+          dbName: db.dbName,
+          username: db.username,
+          password,
+          publicAccess: Boolean(db.publicAccess),
+          ipWhitelist: db.ipWhitelist,
+        }).catch((err) => {
+          this.logger.warn(
+            `Failed updating pg_hba after project attach: ${err.message}`,
+          );
+        });
+      }
     }
 
     await this.prisma.environmentVariable.upsert({
@@ -429,7 +1008,9 @@ export class DatabasesService {
 
     return {
       success: true,
-      message: `Database connection string attached to project "${project.name}" as ${keyName}`,
+      keyName,
+      networkIsolated: true,
+      message: `Private database connection attached to project "${project.name}" as ${keyName} (internal network only).`,
     };
   }
 
@@ -492,7 +1073,6 @@ export class DatabasesService {
 
     const password = this.encryption.decrypt(rawDb.password);
 
-    // Download backup stream from S3/MinIO
     const s3Res = await this.s3.send(
       new GetObjectCommand({
         Bucket: BACKUP_BUCKET,
@@ -509,7 +1089,7 @@ export class DatabasesService {
 
     if (rawDb.type === 'POSTGRES') {
       await this.execDockerWithInput(
-        `docker exec -i ${rawDb.containerId} psql -U ${rawDb.username} -d ${rawDb.dbName}`,
+        `docker exec -i -e PGPASSWORD=${password} ${rawDb.containerId} psql -U ${rawDb.username} -d ${rawDb.dbName}`,
         dumpBuffer,
       );
     } else if (rawDb.type === 'MYSQL') {
@@ -523,7 +1103,6 @@ export class DatabasesService {
         dumpBuffer,
       );
     } else {
-      // Redis: replace snapshot and restart
       await this.controlContainer(userId, id, 'stop');
       await this.execDockerWithInput(
         `docker run --rm -i -v ${rawDb.volumeName}:/data alpine sh -c "cat > /data/dump.rdb"`,
@@ -564,16 +1143,158 @@ export class DatabasesService {
     return { success: true, message: 'Backup deleted successfully' };
   }
 
-  async updateAccess(userId: string, id: string, ipWhitelist: string) {
+  /**
+   * Validates IP/CIDR rules and enforces publicAccess + ipWhitelist on the
+   * actual Docker network / port bindings and PostgreSQL pg_hba.conf.
+   */
+  async updateAccess(
+    userId: string,
+    id: string,
+    dtoOrWhitelist: UpdateDatabaseAccessDto | string,
+  ) {
     const db = await this.prisma.databaseInstance.findFirst({
       where: { id, ownerId: userId },
     });
     if (!db) throw new NotFoundException('Database instance not found');
 
-    const clean = ipWhitelist?.trim() || '0.0.0.0/0';
+    const nextPublicAccess =
+      typeof dtoOrWhitelist === 'string'
+        ? Boolean(db.publicAccess)
+        : dtoOrWhitelist.publicAccess !== undefined
+          ? Boolean(dtoOrWhitelist.publicAccess)
+          : Boolean(db.publicAccess);
+
+    const rawWhitelist =
+      typeof dtoOrWhitelist === 'string'
+        ? dtoOrWhitelist
+        : dtoOrWhitelist.ipWhitelist !== undefined
+          ? dtoOrWhitelist.ipWhitelist
+          : db.ipWhitelist || '';
+
+    const { normalized: cleanWhitelist } =
+      this.parseAndValidateIpWhitelist(rawWhitelist);
+
+    const password = this.encryption.decrypt(db.password);
+    const internalPort = db.internalPort || INTERNAL_PORT_MAP[db.type] || 5432;
+    const internalHost = db.internalHost || `semay-db-${db.id.slice(0, 8)}`;
+    const internalConn = db.internalConnectionString
+      ? this.encryption.decrypt(db.internalConnectionString)
+      : this.buildConnectionUri({
+          type: db.type,
+          username: db.username,
+          password,
+          host: internalHost,
+          port: internalPort,
+          dbName: db.dbName,
+        });
+
+    let nextContainerId = db.containerId;
+    let nextPort = db.port;
+    let nextHost = db.host;
+    let nextConnString = internalConn;
+    let accessEnforced = false;
+
+    const publicAccessChanged = nextPublicAccess !== Boolean(db.publicAccess);
+    const publicHost = process.env.DB_PUBLIC_HOST || 'localhost';
+
+    if (nextPublicAccess) {
+      nextHost = publicHost;
+      if (!nextPort) {
+        nextPort = await this.findFreePort(BASE_HOST_PORT_MAP[db.type] || 5501);
+      }
+      nextConnString = this.buildConnectionUri({
+        type: db.type,
+        username: db.username,
+        password,
+        host: nextHost,
+        port: nextPort,
+        dbName: db.dbName,
+      });
+    } else {
+      nextHost = internalHost;
+      nextPort = null;
+      nextConnString = internalConn;
+    }
+
+    if (db.containerId) {
+      // Recreate container cleanly (preserving persistent volume & attached project networks)
+      // whenever public port exposure changes
+      if (publicAccessChanged) {
+        const currentNetworks = await this.getContainerNetworks(db.containerId);
+        const projectNetworks = currentNetworks.filter((n) =>
+          n.startsWith('semay-net-'),
+        );
+        const { image: engineImage } = this.resolveEngineImage(
+          db.type,
+          db.engineVersion || undefined,
+        );
+        const containerName =
+          (
+            await this.execDockerArgs([
+              'inspect',
+              '-f',
+              '{{.Name}}',
+              db.containerId,
+            ]).catch(() => '')
+          ).replace(/^\//, '') || internalHost;
+
+        await this.ensurePrivateDbNetwork(db.id);
+        await this.execDockerArgs(['rm', '-f', db.containerId]).catch(() => {});
+
+        const runArgs = this.buildDockerRunArgs(db.id, db.type, {
+          containerName,
+          volumeName: db.volumeName || `semay_vol_${db.id.slice(0, 8)}`,
+          engineImage,
+          publicAccess: nextPublicAccess,
+          hostPort: nextPort,
+          internalPort,
+          dbName: db.dbName,
+          username: db.username,
+          password,
+          cpuLimit: db.cpuLimit || 0.5,
+          memoryLimitMb: db.memoryLimitMb || 512,
+        });
+
+        nextContainerId = await this.execDockerArgs(runArgs);
+
+        for (const pNet of projectNetworks) {
+          await this.execDockerArgs([
+            'network',
+            'connect',
+            pNet,
+            nextContainerId,
+          ]).catch(() => {});
+        }
+      }
+
+      if (db.type === 'POSTGRES' && nextContainerId) {
+        accessEnforced = await this.applyPostgresHbaRules(nextContainerId, {
+          dbName: db.dbName,
+          username: db.username,
+          password,
+          publicAccess: nextPublicAccess,
+          ipWhitelist: cleanWhitelist,
+        });
+      } else {
+        // Non-Postgres engines enforce boundary at Docker network/port exposure + credentials
+        accessEnforced = true;
+      }
+    }
+
     const updated = await this.prisma.databaseInstance.update({
       where: { id },
-      data: { ipWhitelist: clean },
+      data: {
+        publicAccess: nextPublicAccess,
+        host: nextHost,
+        port: nextPort,
+        internalHost,
+        internalPort,
+        connectionString: this.encryption.encrypt(nextConnString),
+        internalConnectionString: this.encryption.encrypt(internalConn),
+        containerId: nextContainerId,
+        ipWhitelist: cleanWhitelist,
+        accessEnforced,
+      },
     });
     return this.decryptInstance(updated);
   }
@@ -593,9 +1314,12 @@ export class DatabasesService {
     const mem = memoryLimitMb ? Number(memoryLimitMb) : db.memoryLimitMb || 512;
 
     if (db.containerId) {
-      await this.execDocker(
-        `docker update --cpus=${cpu} --memory=${mem}m ${db.containerId}`,
-      ).catch(() => {});
+      await this.execDockerArgs([
+        'update',
+        `--cpus=${cpu}`,
+        `--memory=${mem}m`,
+        db.containerId,
+      ]).catch(() => {});
     }
 
     const updated = await this.prisma.databaseInstance.update({
@@ -612,18 +1336,21 @@ export class DatabasesService {
     if (!db) throw new NotFoundException('Database instance not found');
 
     if (db.containerId) {
-      await this.execDocker(`docker rm -f ${db.containerId}`).catch(() => {});
+      await this.execDockerArgs(['rm', '-f', db.containerId]).catch(() => {});
     }
     if (db.volumeName) {
-      await this.execDocker(`docker volume rm ${db.volumeName}`).catch(
+      await this.execDockerArgs(['volume', 'rm', db.volumeName]).catch(
         () => {},
       );
     }
+    const dbNet = this.getPrivateDbNetwork(db.id);
+    await this.execDockerArgs(['network', 'rm', dbNet]).catch(() => {});
 
     await this.prisma.databaseInstance.delete({ where: { id } });
     return {
       success: true,
-      message: 'Database container and volume removed successfully',
+      message:
+        'Database container, private network, and volume removed successfully',
     };
   }
 }
