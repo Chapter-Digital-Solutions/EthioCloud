@@ -14,9 +14,14 @@ interface DatabaseInstance {
   id: string;
   name: string;
   type: "POSTGRES" | "REDIS" | "MYSQL" | "MONGODB";
+  engineVersion?: string;
+  region?: string;
   status: string;
+  publicAccess?: boolean;
   host: string;
-  port: number;
+  port: number | null;
+  internalHost?: string;
+  internalPort?: number;
   dbName: string;
   createdAt: string;
 }
@@ -112,7 +117,11 @@ export default function DatabasesList() {
                     </span>
                   </div>
                   <p className="font-mono text-xs text-[var(--text-muted)]">
-                    {db.type} · {db.host}:{db.port}
+                    {db.type}
+                    {db.engineVersion ? ` ${db.engineVersion}` : ""} ·{" "}
+                    {db.publicAccess && db.port
+                      ? `${db.host}:${db.port} (Public)`
+                      : `${db.internalHost || db.host}:${db.internalPort || 5432} (Private)`}
                   </p>
                   <p
                     className="text-xs text-[var(--text-muted)]"

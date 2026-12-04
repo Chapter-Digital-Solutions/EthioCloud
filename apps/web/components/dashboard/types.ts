@@ -24,7 +24,9 @@ export interface CustomDomainItem {
   domain: string;
   target: string;
   status: "ACTIVE" | "PENDING_DNS";
-  sslStatus: "SECURED" | "PROVISIONING";
+  sslStatus: "SECURED" | "LOCAL_INTERNAL" | "PROVISIONING" | "PENDING" | string;
+  redirectTo?: string | null;
+  redirectStatusCode?: number | null;
 }
 
 export interface OverviewMetrics {

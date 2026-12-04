@@ -1,4 +1,6 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import * as http from 'http';
+import * as https from 'https';
 
 @Injectable()
 export class ProxyService implements OnModuleInit {
@@ -11,78 +13,268 @@ export class ProxyService implements OnModuleInit {
     await this.ensureCaddyServer();
   }
 
-  private async ensureCaddyServer() {
-    try {
-      const baseDomain = process.env.BASE_DOMAIN || 'localhost';
-      const cfToken = process.env.CLOUDFLARE_API_TOKEN || '';
-      const wildcardTlsEnabled =
-        Boolean(cfToken) &&
-        baseDomain !== 'localhost' &&
-        !baseDomain.endsWith('.local');
-
-      const res = await fetch(
-        `${this.caddyAdminUrl}/config/apps/http/servers/${this.serverName}`,
+  /**
+   * Uses Node's native http/https module instead of global fetch() (undici),
+   * because undici injects `Sec-Fetch-Mode: cors` without an Origin header,
+   * which Caddy's Admin API rejects with 403 Forbidden.
+   */
+  private caddyRequest(
+    method: string,
+    endpointPath: string,
+    body?: unknown,
+  ): Promise<{ ok: boolean; status: number; text: string }> {
+    return new Promise((resolve, reject) => {
+      const target = new URL(
+        endpointPath.startsWith('http')
+          ? endpointPath
+          : `${this.caddyAdminUrl}${endpointPath.startsWith('/') ? '' : '/'}${endpointPath}`,
       );
-      if (!res.ok) {
-        await fetch(`${this.caddyAdminUrl}/config/apps/http`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
+      const client = target.protocol === 'https:' ? https : http;
+      const payload = body !== undefined ? JSON.stringify(body) : undefined;
+      const headers: Record<string, string | number> = {
+        Accept: 'application/json',
+      };
+      if (payload !== undefined) {
+        headers['Content-Type'] = 'application/json';
+        headers['Content-Length'] = Buffer.byteLength(payload);
+      }
+
+      const req = client.request(
+        {
+          hostname: target.hostname,
+          port: target.port || (target.protocol === 'https:' ? 443 : 80),
+          path: `${target.pathname}${target.search}`,
+          method,
+          headers,
+          timeout: 5000,
+        },
+        (res) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (c) => chunks.push(Buffer.from(c)));
+          res.on('end', () => {
+            const status = res.statusCode || 0;
+            const text = Buffer.concat(chunks).toString('utf8');
+            resolve({
+              ok: status >= 200 && status < 300,
+              status,
+              text,
+            });
+          });
+        },
+      );
+
+      req.on('timeout', () => {
+        req.destroy(new Error('Caddy Admin API request timed out'));
+      });
+      req.on('error', reject);
+      if (payload !== undefined) {
+        req.write(payload);
+      }
+      req.end();
+    });
+  }
+
+  isLocalDomain(host: string): boolean {
+    const lower = (host || '').trim().toLowerCase();
+    return (
+      lower === 'localhost' ||
+      lower.endsWith('.localhost') ||
+      lower.endsWith('.local')
+    );
+  }
+
+  getTlsConfig() {
+    const baseDomain = process.env.BASE_DOMAIN || 'localhost';
+    const cfToken = process.env.CLOUDFLARE_API_TOKEN || '';
+    const wildcardTlsEnabled =
+      Boolean(cfToken) && !this.isLocalDomain(baseDomain);
+
+    const mode: 'CLOUDFLARE_DNS' | 'ACME_HTTP' | 'INTERNAL_TLS' =
+      wildcardTlsEnabled
+        ? 'CLOUDFLARE_DNS'
+        : !this.isLocalDomain(baseDomain)
+          ? 'ACME_HTTP'
+          : 'INTERNAL_TLS';
+
+    return {
+      baseDomain,
+      cloudflareConfigured: Boolean(cfToken),
+      wildcardTlsEnabled,
+      mode,
+      httpPort: Number(process.env.CADDY_PUBLIC_PORT || 8080),
+      httpsPort: Number(process.env.CADDY_HTTPS_PORT || 8443),
+    };
+  }
+
+  async isCaddyReachable(): Promise<boolean> {
+    try {
+      const res = await this.caddyRequest('GET', '/config/');
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  async ensureCaddyServer(): Promise<boolean> {
+    try {
+      const tlsCfg = this.getTlsConfig();
+      const cfToken = process.env.CLOUDFLARE_API_TOKEN || '';
+
+      const policies: any[] = [
+        {
+          subjects: ['localhost', '*.localhost', '*.local'],
+          issuers: [{ module: 'internal' }],
+        },
+      ];
+
+      if (tlsCfg.wildcardTlsEnabled) {
+        policies.unshift({
+          subjects: [`*.${tlsCfg.baseDomain}`, tlsCfg.baseDomain],
+          issuers: [
+            {
+              module: 'acme',
+              challenges: {
+                dns: {
+                  provider: {
+                    name: 'cloudflare',
+                    api_token: cfToken,
+                  },
+                },
+              },
+            },
+          ],
+        });
+      }
+
+      const rootRes = await this.caddyRequest('GET', '/config/');
+      if (!rootRes.ok) {
+        this.logger.warn(
+          `Caddy Admin API returned HTTP ${rootRes.status}: ${rootRes.text}`,
+        );
+        return false;
+      }
+
+      let currentConfig: any = null;
+      try {
+        currentConfig = rootRes.text ? JSON.parse(rootRes.text) : null;
+      } catch {
+        currentConfig = null;
+      }
+
+      const disableRedirects = tlsCfg.mode === 'INTERNAL_TLS';
+
+      if (
+        !currentConfig ||
+        typeof currentConfig !== 'object' ||
+        !currentConfig.apps
+      ) {
+        const loadRes = await this.caddyRequest('POST', '/load', {
+          apps: {
+            http: {
+              servers: {
+                [this.serverName]: {
+                  listen: [':80', ':443'],
+                  automatic_https: { disable_redirects: disableRedirects },
+                  routes: [],
+                },
+              },
+            },
+            tls: {
+              automation: { policies },
+            },
+          },
+        });
+        if (!loadRes.ok) {
+          this.logger.warn(
+            `Failed to bootstrap Caddy config (${loadRes.status}): ${loadRes.text}`,
+          );
+          return false;
+        }
+        this.logger.log(
+          `Initialized Caddy HTTP proxy server '${this.serverName}' (HTTP :80 + HTTPS :443, mode=${tlsCfg.mode}).`,
+        );
+        return true;
+      }
+
+      const serverRes = await this.caddyRequest(
+        'GET',
+        `/config/apps/http/servers/${this.serverName}`,
+      );
+      if (!serverRes.ok) {
+        const createServerRes = await this.caddyRequest(
+          'PUT',
+          `/config/apps/http/servers/${this.serverName}`,
+          {
+            listen: [':80', ':443'],
+            automatic_https: { disable_redirects: disableRedirects },
+            routes: [],
+          },
+        );
+        if (!createServerRes.ok) {
+          // Fallback if apps.http itself didn't exist yet
+          await this.caddyRequest('PUT', '/config/apps/http', {
             servers: {
               [this.serverName]: {
-                listen: wildcardTlsEnabled ? [':80', ':443'] : [':80'],
+                listen: [':80', ':443'],
+                automatic_https: { disable_redirects: disableRedirects },
                 routes: [],
               },
             },
-          }),
-        });
+          });
+        }
         this.logger.log(
-          `Initialized Caddy HTTP proxy server '${this.serverName}'${wildcardTlsEnabled ? ' (HTTPS wildcard enabled)' : ''}.`,
+          `Initialized Caddy HTTP proxy server '${this.serverName}' (HTTP :80 + HTTPS :443, mode=${tlsCfg.mode}).`,
         );
+      } else {
+        let existing: any = null;
+        try {
+          existing = JSON.parse(serverRes.text);
+        } catch {
+          existing = null;
+        }
+        const listenList: string[] = Array.isArray(existing?.listen)
+          ? existing.listen
+          : [];
+        const currentDisableRedirects = Boolean(
+          existing?.automatic_https?.disable_redirects,
+        );
+        if (
+          !listenList.includes(':443') ||
+          currentDisableRedirects !== disableRedirects
+        ) {
+          await this.caddyRequest(
+            'PUT',
+            `/config/apps/http/servers/${this.serverName}/listen`,
+            [':80', ':443'],
+          );
+          await this.caddyRequest(
+            'PUT',
+            `/config/apps/http/servers/${this.serverName}/automatic_https`,
+            { disable_redirects: disableRedirects },
+          );
+        }
       }
 
-      if (wildcardTlsEnabled) {
-        await fetch(`${this.caddyAdminUrl}/config/apps/tls/automation`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            policies: [
-              {
-                subjects: [`*.${baseDomain}`, baseDomain],
-                issuers: [
-                  {
-                    module: 'acme',
-                    challenges: {
-                      dns: {
-                        provider: {
-                          name: 'cloudflare',
-                          api_token: cfToken,
-                        },
-                      },
-                    },
-                  },
-                ],
-              },
-            ],
-          }),
-        }).catch(() => {});
-      }
+      await this.caddyRequest('PUT', '/config/apps/tls', {
+        automation: { policies },
+      });
+      return true;
     } catch (err: any) {
       this.logger.warn(
         `Caddy Admin API not reachable yet (${err.message}). Routes will sync when Caddy is up.`,
       );
+      return false;
     }
   }
 
   async registerRoute(host: string, upstreamPort: number): Promise<boolean> {
     try {
-      await this.ensureCaddyServer();
+      const ready = await this.ensureCaddyServer();
+      if (!ready) return false;
       const routeId = `route-${host.replace(/[^a-z0-9]/gi, '-')}`;
 
       // Remove existing route with same @id if present
-      await fetch(`${this.caddyAdminUrl}/id/${routeId}`, {
-        method: 'DELETE',
-      }).catch(() => {});
+      await this.caddyRequest('DELETE', `/id/${routeId}`).catch(() => {});
 
       const routePayload = {
         '@id': routeId,
@@ -96,19 +288,15 @@ export class ProxyService implements OnModuleInit {
         terminal: true,
       };
 
-      const res = await fetch(
-        `${this.caddyAdminUrl}/config/apps/http/servers/${this.serverName}/routes`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(routePayload),
-        },
+      const res = await this.caddyRequest(
+        'POST',
+        `/config/apps/http/servers/${this.serverName}/routes`,
+        routePayload,
       );
 
       if (!res.ok) {
-        const text = await res.text();
         this.logger.warn(
-          `Caddy route registration failed for ${host}: ${text}`,
+          `Caddy route registration failed for ${host}: ${res.text}`,
         );
         return false;
       }
@@ -128,7 +316,7 @@ export class ProxyService implements OnModuleInit {
   async removeRoute(host: string): Promise<void> {
     try {
       const routeId = `route-${host.replace(/[^a-z0-9]/gi, '-')}`;
-      await fetch(`${this.caddyAdminUrl}/id/${routeId}`, { method: 'DELETE' });
+      await this.caddyRequest('DELETE', `/id/${routeId}`);
     } catch {}
   }
 
@@ -138,11 +326,10 @@ export class ProxyService implements OnModuleInit {
     statusCode = 301,
   ): Promise<boolean> {
     try {
-      await this.ensureCaddyServer();
+      const ready = await this.ensureCaddyServer();
+      if (!ready) return false;
       const routeId = `route-${host.replace(/[^a-z0-9]/gi, '-')}`;
-      await fetch(`${this.caddyAdminUrl}/id/${routeId}`, {
-        method: 'DELETE',
-      }).catch(() => {});
+      await this.caddyRequest('DELETE', `/id/${routeId}`).catch(() => {});
 
       const location =
         targetDomain.startsWith('http://') ||
@@ -165,19 +352,15 @@ export class ProxyService implements OnModuleInit {
         terminal: true,
       };
 
-      const res = await fetch(
-        `${this.caddyAdminUrl}/config/apps/http/servers/${this.serverName}/routes`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(routePayload),
-        },
+      const res = await this.caddyRequest(
+        'POST',
+        `/config/apps/http/servers/${this.serverName}/routes`,
+        routePayload,
       );
 
       if (!res.ok) {
-        const text = await res.text();
         this.logger.warn(
-          `Caddy redirect registration failed for ${host}: ${text}`,
+          `Caddy redirect registration failed for ${host}: ${res.text}`,
         );
         return false;
       }

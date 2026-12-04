@@ -323,7 +323,12 @@ export class GithubService {
     return null;
   }
 
-  async handleWebhook(event: string, payload: any, signature?: string) {
+  async handleWebhook(
+    event: string,
+    payload: any,
+    signature?: string,
+    rawBody?: Buffer | string,
+  ) {
     if (event === 'ping') {
       this.logger.log(
         `Received GitHub ping for repository: ${payload?.repository?.full_name}`,
@@ -374,11 +379,13 @@ export class GithubService {
           'Missing GitHub webhook signature (X-Hub-Signature-256).',
         );
       }
+      const payloadToVerify =
+        rawBody !== undefined ? rawBody : JSON.stringify(payload);
       const expected =
         'sha256=' +
         crypto
           .createHmac('sha256', secret)
-          .update(JSON.stringify(payload))
+          .update(payloadToVerify)
           .digest('hex');
       const sigBuf = Buffer.from(signature);
       const expBuf = Buffer.from(expected);
@@ -436,12 +443,27 @@ export class GithubService {
       const author = payload?.pull_request?.user?.login || 'GitHub PR';
 
       if (action === 'closed') {
+        if (!prNumber) {
+          return {
+            success: true,
+            message: 'PR closed event missing pull_request.number.',
+          };
+        }
+        const cleanup =
+          await this.deploymentsService.cleanupPrPreviewDeployments(
+            project.id,
+            Number(prNumber),
+            branch,
+          );
         this.logger.log(
-          `GitHub PR #${prNumber} closed for repo ${repoFullName}.`,
+          `GitHub PR #${prNumber} closed for repo ${repoFullName}; cleaned ${cleanup.cleanedCount} preview deployment(s).`,
         );
         return {
           success: true,
-          message: `PR #${prNumber} closed.`,
+          message: `PR #${prNumber} closed. Cleaned up ${cleanup.cleanedCount} preview deployment(s) and removed preview proxy route.`,
+          cleanedDeployments: cleanup.cleanedCount,
+          stoppedDeploymentIds: cleanup.stoppedDeploymentIds,
+          cancelledDeploymentIds: cleanup.cancelledDeploymentIds,
         };
       }
 

@@ -346,6 +346,7 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
     if (!project) {
       throw new NotFoundException('Project not found');
     }
+    await this.deploymentsService.cleanupAllProjectPreviews(id, project.name);
     await this.appRunner.stopApp(id, project.containerId);
     await this.appRunner.removeProjectNetwork(id);
     await this.prisma.project.delete({
@@ -585,6 +586,8 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
             domain: true,
             verified: true,
             sslStatus: true,
+            redirectTo: true,
+            redirectStatusCode: true,
             createdAt: true,
             project: { select: { name: true } },
           },
@@ -765,6 +768,8 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
           : 'edge.semay.et',
         status: d.verified ? 'ACTIVE' : 'PENDING_DNS',
         sslStatus: d.sslStatus || (d.verified ? 'SECURED' : 'PROVISIONING'),
+        redirectTo: d.redirectTo ?? null,
+        redirectStatusCode: d.redirectStatusCode ?? null,
       })),
       monitoring: {
         successRate,

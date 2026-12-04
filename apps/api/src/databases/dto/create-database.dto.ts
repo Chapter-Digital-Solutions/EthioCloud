@@ -1,9 +1,10 @@
 import {
-  IsString,
-  IsNotEmpty,
+  IsBoolean,
   IsIn,
-  IsOptional,
+  IsNotEmpty,
   IsNumber,
+  IsOptional,
+  IsString,
 } from 'class-validator';
 
 export class CreateDatabaseDto {
@@ -15,6 +16,14 @@ export class CreateDatabaseDto {
   @IsIn(['POSTGRES', 'REDIS', 'MYSQL', 'MONGODB'])
   type: 'POSTGRES' | 'REDIS' | 'MYSQL' | 'MONGODB';
 
+  @IsString()
+  @IsOptional()
+  engineVersion?: string;
+
+  @IsString()
+  @IsOptional()
+  region?: string;
+
   @IsNumber()
   @IsOptional()
   cpuLimit?: number;
@@ -22,6 +31,10 @@ export class CreateDatabaseDto {
   @IsNumber()
   @IsOptional()
   memoryLimitMb?: number;
+
+  @IsBoolean()
+  @IsOptional()
+  publicAccess?: boolean;
 
   @IsString()
   @IsOptional()

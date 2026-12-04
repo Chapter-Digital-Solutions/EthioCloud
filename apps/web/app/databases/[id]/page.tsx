@@ -34,17 +34,25 @@ interface DatabaseInstance {
   id: string;
   name: string;
   type: string;
+  engineVersion?: string;
+  region?: string;
   status: string;
+  publicAccess?: boolean;
   host: string;
-  port: number;
+  port: number | null;
+  internalHost?: string;
+  internalPort?: number;
   dbName: string;
   username: string;
   password: string;
   connectionString: string;
+  internalConnectionString?: string;
+  externalConnectionString?: string | null;
   cpuLimit?: number;
   memoryLimitMb?: number;
   storageUsedMb?: number;
   ipWhitelist?: string;
+  accessEnforced?: boolean;
   lastBackupAt?: string;
   backups?: DatabaseBackupItem[];
   createdAt: string;
@@ -93,7 +101,8 @@ export default function DatabaseConsole({
   const [deleting, setDeleting] = useState(false);
 
   // Access & Resources state
-  const [ipWhitelistInput, setIpWhitelistInput] = useState("0.0.0.0/0");
+  const [publicAccessInput, setPublicAccessInput] = useState(false);
+  const [ipWhitelistInput, setIpWhitelistInput] = useState("");
   const [savingAccess, setSavingAccess] = useState(false);
   const [cpuLimitInput, setCpuLimitInput] = useState(0.5);
   const [memoryLimitMbInput, setMemoryLimitMbInput] = useState(512);
@@ -112,7 +121,8 @@ export default function DatabaseConsole({
       ]);
       const data: DatabaseInstance = dbRes.data;
       setDb(data);
-      setIpWhitelistInput(data.ipWhitelist || "0.0.0.0/0");
+      setPublicAccessInput(Boolean(data.publicAccess));
+      setIpWhitelistInput(data.ipWhitelist || "");
       setCpuLimitInput(data.cpuLimit || 0.5);
       setMemoryLimitMbInput(data.memoryLimitMb || 512);
 
@@ -236,14 +246,19 @@ export default function DatabaseConsole({
     setMsg("");
     try {
       await api.patch(`/databases/${db.id}/access`, {
-        ipWhitelist: ipWhitelistInput.trim() || "0.0.0.0/0",
+        publicAccess: publicAccessInput,
+        ipWhitelist: publicAccessInput ? ipWhitelistInput.trim() : "",
       });
-      setMsg("Access whitelist updated successfully.");
+      setMsg(
+        publicAccessInput
+          ? `Public access enabled and IP rules enforced (${ipWhitelistInput.trim() || "deny all external IPs"}).`
+          : "Public access disabled. Database is now private-network only.",
+      );
       await fetchData();
     } catch (err: unknown) {
-      const m = (err as { response?: { data?: { message?: string } } })?.response?.data
-        ?.message;
-      setError(m || "Failed to update access control.");
+      const m = (err as { response?: { data?: { message?: string | string[] } } })
+        ?.response?.data?.message;
+      setError(Array.isArray(m) ? m.join(", ") : m || "Failed to update access control.");
     } finally {
       setSavingAccess(false);
     }
@@ -343,10 +358,16 @@ export default function DatabaseConsole({
                   {db.status}
                 </span>
                 <span className="font-mono text-[11px] px-2 py-0.5 rounded-md border border-[var(--border-hairline)] text-[var(--text-muted)]">
-                  {db.type}
+                  {db.type}{db.engineVersion ? ` ${db.engineVersion}` : ""}
                 </span>
-                <span className="font-mono text-[11px] px-2 py-0.5 rounded-md border border-[var(--border-hairline)] text-[var(--text-muted)]">
-                  Port: {db.port}
+                <span
+                  className={`font-mono text-[11px] px-2 py-0.5 rounded-md border ${
+                    db.publicAccess
+                      ? "border-amber-500/35 bg-amber-500/10 text-amber-400"
+                      : "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]"
+                  }`}
+                >
+                  {db.publicAccess ? `Public :${db.port}` : "Private Network Only"}
                 </span>
               </div>
               <h1
@@ -499,34 +520,86 @@ export default function DatabaseConsole({
               </button>
             </div>
 
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs">
-              <span className="truncate text-[var(--text-primary)]">
-                {showSecrets
-                  ? db.connectionString
-                  : `${db.type.toLowerCase()}://${db.username}:••••••••@${db.host}:${db.port}/${db.dbName}`}
-              </span>
-              <button
-                type="button"
-                onClick={() => copyText(db.connectionString, "conn")}
-                className="h-8 px-3 rounded-md semay-btn-secondary inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
-              >
-                {copiedField === "conn" ? (
-                  <Check className="w-3.5 h-3.5 text-[#10B981]" />
-                ) : (
-                  <Copy className="w-3.5 h-3.5" />
-                )}
-                <span>{copiedField === "conn" ? "Copied" : "Copy URI"}</span>
-              </button>
+            {/* Internal Private Connection String */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] font-mono">
+                <span className="text-[var(--text-muted)] uppercase">
+                  Internal Connection String (Private Network)
+                </span>
+                <span className="text-[#10B981]">Private network access enabled</span>
+              </div>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs">
+                <span className="truncate text-[var(--text-primary)]">
+                  {showSecrets
+                    ? db.internalConnectionString || db.connectionString
+                    : `${db.type.toLowerCase()}://${db.username}:••••••••@${db.internalHost || db.host}:${db.internalPort || 5432}/${db.dbName}`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    copyText("internal", db.internalConnectionString || db.connectionString)
+                  }
+                  className="h-8 px-3 rounded-md semay-btn-secondary inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                >
+                  {copiedField === "internal" ? (
+                    <Check className="w-3.5 h-3.5 text-[#10B981]" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  <span>{copiedField === "internal" ? "Copied" : "Copy Internal"}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* External Connection String (Only when Public Access is Enabled) */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] font-mono">
+                <span className="text-[var(--text-muted)] uppercase">
+                  External Connection String
+                </span>
+                <span className={db.publicAccess ? "text-amber-400" : "text-[var(--text-muted)]"}>
+                  {db.publicAccess ? "Public access enabled" : "Public access disabled"}
+                </span>
+              </div>
+              {db.publicAccess && db.externalConnectionString ? (
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs">
+                  <span className="truncate text-[var(--text-primary)]">
+                    {showSecrets
+                      ? db.externalConnectionString
+                      : `${db.type.toLowerCase()}://${db.username}:••••••••@${db.host}:${db.port}/${db.dbName}`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => copyText("conn", db.externalConnectionString!)}
+                    className="h-8 px-3 rounded-md semay-btn-secondary inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                  >
+                    {copiedField === "conn" ? (
+                      <Check className="w-3.5 h-3.5 text-[#10B981]" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                    <span>{copiedField === "conn" ? "Copied" : "Copy External"}</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="p-3.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-muted)]">
+                  External host port is disabled. Attached Semay apps connect privately via the internal connection string above.
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 font-mono text-xs pt-2">
               <div className="p-2.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
-                <span className="text-[10px] text-[var(--text-muted)] block">HOST</span>
-                <span className="text-[var(--text-primary)] font-medium">{db.host}</span>
+                <span className="text-[10px] text-[var(--text-muted)] block">INTERNAL HOST</span>
+                <span className="text-[var(--text-primary)] font-medium truncate block">
+                  {db.internalHost || db.host}
+                </span>
               </div>
               <div className="p-2.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
                 <span className="text-[10px] text-[var(--text-muted)] block">PORT</span>
-                <span className="text-[var(--text-primary)] font-medium">{db.port}</span>
+                <span className="text-[var(--text-primary)] font-medium">
+                  {db.publicAccess && db.port ? `${db.port} (Public)` : `${db.internalPort || 5432} (Internal)`}
+                </span>
               </div>
               <div className="p-2.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
                 <span className="text-[10px] text-[var(--text-muted)] block">DATABASE</span>
@@ -586,34 +659,71 @@ export default function DatabaseConsole({
 
             {/* Access Management / IP Whitelist */}
             <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-4">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <h2 className="font-display text-sm font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5">
                   <Shield className="w-4 h-4 text-[#10B981]" />
-                  <span>Access Control &amp; IP Whitelist</span>
+                  <span>Network Security &amp; IP Whitelist</span>
                 </h2>
+                <span className="font-mono text-[10px] px-2 py-0.5 rounded border border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]">
+                  {db.accessEnforced !== false
+                    ? db.type === "POSTGRES"
+                      ? "Enforced (pg_hba + Docker)"
+                      : "Enforced (Docker Boundary)"
+                    : "Pending Sync"}
+                </span>
               </div>
               <p className="text-xs text-[var(--text-muted)]">
-                Restricts inbound connections to specific CIDR ranges or trusted IPs. Default{" "}
-                <code className="font-mono text-[#10B981]">0.0.0.0/0</code> allows all authenticated connections.
+                Attached Semay apps always connect privately. External access is{" "}
+                <strong className="text-[var(--text-primary)]">disabled by default</strong>{" "}
+                and only permits approved IPs/CIDRs when Public Access is enabled.
               </p>
-              <form onSubmit={handleSaveAccess} className="flex gap-2">
-                <input
-                  type="text"
-                  value={ipWhitelistInput}
-                  onChange={(e) => setIpWhitelistInput(e.target.value)}
-                  disabled={!canMutate}
-                  placeholder="0.0.0.0/0 (or 192.168.1.1, 10.0.0.0/16)"
-                  className="flex-1 h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
-                />
-                {canMutate && (
+
+              <form onSubmit={handleSaveAccess} className="space-y-3">
+                <div className="flex items-center justify-between rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2.5">
+                  <span className="font-mono text-xs text-[var(--text-primary)]">
+                    Public Network Access
+                  </span>
                   <button
-                    type="submit"
-                    disabled={savingAccess}
-                    className="h-9 px-4 rounded-md semay-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-50 shrink-0 inline-flex items-center gap-1"
+                    type="button"
+                    disabled={!canMutate}
+                    onClick={() => setPublicAccessInput(!publicAccessInput)}
+                    className={`h-7 px-2.5 rounded border font-mono text-[11px] cursor-pointer disabled:opacity-50 ${
+                      publicAccessInput
+                        ? "border-amber-500/40 bg-amber-500/10 text-amber-400"
+                        : "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]"
+                    }`}
                   >
-                    <Save className="w-3.5 h-3.5" />
-                    <span>{savingAccess ? "Saving..." : "Save"}</span>
+                    {publicAccessInput ? "Enabled" : "Disabled (Private Only)"}
                   </button>
+                </div>
+
+                {publicAccessInput && (
+                  <div className="space-y-1">
+                    <label className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                      Approved External IP Addresses / CIDRs
+                    </label>
+                    <input
+                      type="text"
+                      value={ipWhitelistInput}
+                      onChange={(e) => setIpWhitelistInput(e.target.value)}
+                      disabled={!canMutate}
+                      placeholder="203.0.113.10, 198.51.100.0/24"
+                      className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                    />
+                  </div>
+                )}
+
+                {canMutate && (
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={savingAccess}
+                      className="h-9 px-4 rounded-md semay-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-50 shrink-0 inline-flex items-center gap-1"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>{savingAccess ? "Enforcing..." : "Apply Security Rules"}</span>
+                    </button>
+                  </div>
                 )}
               </form>
             </section>

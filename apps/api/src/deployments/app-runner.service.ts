@@ -117,7 +117,63 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
         );
       }
     }
-    this.runningApps.delete(projectId);
+
+    if (!explicitContainerId || tracked?.containerId === explicitContainerId) {
+      this.runningApps.delete(projectId);
+    }
+  }
+
+  async stopContainer(containerId?: string | null): Promise<void> {
+    if (!containerId) return;
+    try {
+      await this.execCapture(`docker rm -f ${containerId}`, this.buildsDir);
+    } catch (err: any) {
+      this.logger.warn(
+        `Failed to remove container ${containerId}: ${err.message}`,
+      );
+    }
+  }
+
+  async teardownPreview(
+    projectName: string,
+    previewTag?: string | null,
+    containerIds: Array<string | null | undefined> = [],
+    extraUrlsOrHosts: Array<string | null | undefined> = [],
+  ): Promise<void> {
+    const uniqueContainers = Array.from(
+      new Set(
+        containerIds.filter((id): id is string => Boolean(id && id.trim())),
+      ),
+    );
+    for (const containerId of uniqueContainers) {
+      await this.stopContainer(containerId);
+    }
+
+    const hosts = new Set<string>();
+    if (previewTag) {
+      hosts.add(this.proxy.getPreviewSubdomainHost(projectName, previewTag));
+    }
+    for (const raw of extraUrlsOrHosts) {
+      if (!raw) continue;
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+      try {
+        const parsed = new URL(
+          trimmed.startsWith('http://') || trimmed.startsWith('https://')
+            ? trimmed
+            : `http://${trimmed}`,
+        );
+        if (parsed.hostname) {
+          hosts.add(parsed.hostname);
+        }
+      } catch {
+        // Ignore malformed preview URLs
+      }
+    }
+
+    for (const host of hosts) {
+      await this.proxy.removeRoute(host);
+    }
   }
 
   private execCapture(command: string, cwd: string): Promise<string> {
@@ -235,12 +291,18 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
     return allowed.has(p) ? p : 'unless-stopped';
   }
 
-  private async checkPortHealthy(port: number, healthPath = '/'): Promise<boolean> {
+  private async checkPortHealthy(
+    port: number,
+    healthPath = '/',
+  ): Promise<boolean> {
     const normalizedPath = this.normalizeHealthPath(healthPath);
     return new Promise((resolve) => {
-      const req = http.get(`http://localhost:${port}${normalizedPath}`, (res) => {
-        resolve(res.statusCode !== undefined && res.statusCode < 500);
-      });
+      const req = http.get(
+        `http://localhost:${port}${normalizedPath}`,
+        (res) => {
+          resolve(res.statusCode !== undefined && res.statusCode < 500);
+        },
+      );
       req.on('error', () => resolve(false));
       req.setTimeout(1200, () => {
         req.destroy();
@@ -885,6 +947,21 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
       onLog(
         `[PROXY] Live ${isPreview ? 'preview' : 'production'} subdomain routed: ${publicUrl} -> localhost:${hostPort}`,
       );
+      if (!isPreview && Array.isArray(project.domains)) {
+        for (const customDom of project.domains) {
+          if (customDom?.domain) {
+            const customRouted = await this.proxy.registerRoute(
+              customDom.domain,
+              hostPort,
+            );
+            if (customRouted) {
+              onLog(
+                `[PROXY] Synced custom domain: ${customDom.domain} -> localhost:${hostPort}`,
+              );
+            }
+          }
+        }
+      }
     }
 
     if (!isPreview && oldContainerId && oldContainerId !== containerId) {
@@ -922,7 +999,11 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
     const memoryMb = project.memoryLimitMb || 512;
     const pidsLimit = 128;
     const isStatic = project.appType === 'FRONTEND_STATIC';
-    const containerPort = isStatic ? 80 : Number(project.port) > 0 ? Number(project.port) : 3000;
+    const containerPort = isStatic
+      ? 80
+      : Number(project.port) > 0
+        ? Number(project.port)
+        : 3000;
     const restartPolicy = this.safeRestartPolicy(project.restartPolicy);
     const healthPath = this.normalizeHealthPath(project.healthCheckPath);
 
