@@ -105,7 +105,22 @@ export class DeploymentsService implements OnModuleInit {
     this.gateway.emitStatus(deploymentId, 'FAILED');
   }
 
-  async triggerDeployment(projectId: string, dto?: TriggerDeployDto) {
+  private hasProjectAccess(
+    project: { ownerId: string; organizationId?: string | null },
+    userId: string,
+    organizationId?: string,
+  ): boolean {
+    if (organizationId) {
+      return project.organizationId === organizationId;
+    }
+    return project.ownerId === userId;
+  }
+
+  async triggerDeployment(
+    projectId: string,
+    dto?: TriggerDeployDto,
+    organizationId?: string,
+  ) {
     const project = await this.prisma.project.findUnique({
       where: { id: projectId },
       include: {
@@ -119,6 +134,9 @@ export class DeploymentsService implements OnModuleInit {
 
     if (!project) {
       throw new NotFoundException('Project not found');
+    }
+    if (organizationId && project.organizationId !== organizationId) {
+      throw new ForbiddenException('Project does not belong to this workspace');
     }
 
     const branch = dto?.branch || project.branch || 'main';
@@ -178,7 +196,7 @@ export class DeploymentsService implements OnModuleInit {
     return deployment;
   }
 
-  async cancel(userId: string, deploymentId: string) {
+  async cancel(userId: string, deploymentId: string, organizationId?: string) {
     const deployment = await this.prisma.deployment.findUnique({
       where: { id: deploymentId },
       include: { project: true },
@@ -188,7 +206,7 @@ export class DeploymentsService implements OnModuleInit {
       throw new NotFoundException('Deployment not found');
     }
 
-    if (deployment.project.ownerId !== userId) {
+    if (!this.hasProjectAccess(deployment.project, userId, organizationId)) {
       throw new ForbiddenException('Not authorized to cancel this deployment');
     }
 
@@ -399,7 +417,11 @@ export class DeploymentsService implements OnModuleInit {
     }
   }
 
-  async redeploy(userId: string, deploymentId: string) {
+  async redeploy(
+    userId: string,
+    deploymentId: string,
+    organizationId?: string,
+  ) {
     const deployment = await this.prisma.deployment.findUnique({
       where: { id: deploymentId },
       include: { project: true },
@@ -409,7 +431,7 @@ export class DeploymentsService implements OnModuleInit {
       throw new NotFoundException('Deployment not found');
     }
 
-    if (deployment.project.ownerId !== userId) {
+    if (!this.hasProjectAccess(deployment.project, userId, organizationId)) {
       throw new ForbiddenException(
         'Not authorized to redeploy this deployment',
       );
@@ -424,7 +446,11 @@ export class DeploymentsService implements OnModuleInit {
     });
   }
 
-  async rollback(userId: string, deploymentId: string) {
+  async rollback(
+    userId: string,
+    deploymentId: string,
+    organizationId?: string,
+  ) {
     const targetDeployment = await this.prisma.deployment.findUnique({
       where: { id: deploymentId },
       include: { project: true },
@@ -434,7 +460,9 @@ export class DeploymentsService implements OnModuleInit {
       throw new NotFoundException('Deployment not found');
     }
 
-    if (targetDeployment.project.ownerId !== userId) {
+    if (
+      !this.hasProjectAccess(targetDeployment.project, userId, organizationId)
+    ) {
       throw new ForbiddenException('Not authorized to rollback this project');
     }
 
@@ -500,7 +528,11 @@ export class DeploymentsService implements OnModuleInit {
     });
   }
 
-  async restart(userId: string, deploymentId: string) {
+  async restart(
+    userId: string,
+    deploymentId: string,
+    organizationId?: string,
+  ) {
     const deployment = await this.prisma.deployment.findUnique({
       where: { id: deploymentId },
       include: { project: true },
@@ -510,7 +542,7 @@ export class DeploymentsService implements OnModuleInit {
       throw new NotFoundException('Deployment not found');
     }
 
-    if (deployment.project.ownerId !== userId) {
+    if (!this.hasProjectAccess(deployment.project, userId, organizationId)) {
       throw new ForbiddenException('Not authorized to restart this deployment');
     }
 
@@ -522,7 +554,7 @@ export class DeploymentsService implements OnModuleInit {
     });
   }
 
-  async getOne(userId: string, deploymentId: string) {
+  async getOne(userId: string, deploymentId: string, organizationId?: string) {
     const deployment = await this.prisma.deployment.findUnique({
       where: { id: deploymentId },
       include: {
@@ -531,6 +563,7 @@ export class DeploymentsService implements OnModuleInit {
             id: true,
             name: true,
             ownerId: true,
+            organizationId: true,
             framework: true,
             appType: true,
             branch: true,
@@ -543,14 +576,18 @@ export class DeploymentsService implements OnModuleInit {
       throw new NotFoundException('Deployment not found');
     }
 
-    if (deployment.project.ownerId !== userId) {
+    if (!this.hasProjectAccess(deployment.project, userId, organizationId)) {
       throw new ForbiddenException('Not authorized');
     }
 
     return deployment;
   }
 
-  async getLogs(userId: string, deploymentId: string) {
+  async getLogs(
+    userId: string,
+    deploymentId: string,
+    organizationId?: string,
+  ) {
     const deployment = await this.prisma.deployment.findUnique({
       where: { id: deploymentId },
       include: { project: true },
@@ -560,7 +597,7 @@ export class DeploymentsService implements OnModuleInit {
       throw new NotFoundException('Deployment not found');
     }
 
-    if (deployment.project.ownerId !== userId) {
+    if (!this.hasProjectAccess(deployment.project, userId, organizationId)) {
       throw new ForbiddenException('Not authorized');
     }
 

@@ -1,0 +1,192 @@
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { PrismaService } from '../common/prisma/prisma.service';
+
+export type ActivityCategory =
+  | 'auth'
+  | 'team'
+  | 'api_key'
+  | 'billing'
+  | 'admin'
+  | 'deploy'
+  | 'database'
+  | 'storage'
+  | 'domain';
+
+export interface RecordAuditInput {
+  organizationId?: string | null;
+  actorUserId?: string | null;
+  actorEmail?: string | null;
+  category: ActivityCategory;
+  action: string;
+  title: string;
+  subtitle: string;
+  metadata?: Record<string, any>;
+}
+
+export interface NotifyUserInput {
+  userId: string;
+  organizationId?: string | null;
+  category: ActivityCategory;
+  title: string;
+  subtitle: string;
+}
+
+@Injectable()
+export class ActivityService {
+  private readonly logger = new Logger(ActivityService.name);
+
+  constructor(private readonly prisma: PrismaService) {}
+
+  async recordAudit(input: RecordAuditInput): Promise<void> {
+    try {
+      await this.prisma.auditLog.create({
+        data: {
+          organizationId: input.organizationId ?? null,
+          actorUserId: input.actorUserId ?? null,
+          actorEmail: input.actorEmail ?? null,
+          category: input.category,
+          action: input.action,
+          title: input.title,
+          subtitle: input.subtitle,
+          metadata: input.metadata ?? undefined,
+        },
+      });
+    } catch (err: any) {
+      this.logger.warn(`Failed to write audit log: ${err?.message || err}`);
+    }
+  }
+
+  async notifyUser(input: NotifyUserInput): Promise<void> {
+    try {
+      await this.prisma.notification.create({
+        data: {
+          userId: input.userId,
+          organizationId: input.organizationId ?? null,
+          category: input.category,
+          title: input.title,
+          subtitle: input.subtitle,
+        },
+      });
+    } catch (err: any) {
+      this.logger.warn(`Failed to create notification: ${err?.message || err}`);
+    }
+  }
+
+  async notifyWorkspace(input: {
+    organizationId: string;
+    category: ActivityCategory;
+    title: string;
+    subtitle: string;
+  }): Promise<void> {
+    try {
+      const members = await this.prisma.organizationMember.findMany({
+        where: { organizationId: input.organizationId },
+        select: { userId: true },
+      });
+      if (members.length === 0) return;
+
+      await this.prisma.notification.createMany({
+        data: members.map((m) => ({
+          userId: m.userId,
+          organizationId: input.organizationId,
+          category: input.category,
+          title: input.title,
+          subtitle: input.subtitle,
+        })),
+      });
+    } catch (err: any) {
+      this.logger.warn(
+        `Failed to create workspace notifications: ${err?.message || err}`,
+      );
+    }
+  }
+
+  async listAuditLogs(
+    userId: string,
+    organizationId?: string,
+    category?: string,
+    limit = 50,
+  ) {
+    const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 200);
+    const scopeFilter = organizationId
+      ? {
+          OR: [
+            { organizationId },
+            { organizationId: null, actorUserId: userId },
+          ],
+        }
+      : { actorUserId: userId };
+
+    return this.prisma.auditLog.findMany({
+      where: {
+        ...scopeFilter,
+        ...(category && category !== 'all' ? { category } : {}),
+      },
+      orderBy: { createdAt: 'desc' },
+      take: safeLimit,
+    });
+  }
+
+  async listNotifications(
+    userId: string,
+    organizationId?: string,
+    onlyUnread = false,
+  ) {
+    const where: any = {
+      userId,
+      ...(organizationId
+        ? { OR: [{ organizationId }, { organizationId: null }] }
+        : {}),
+      ...(onlyUnread ? { readAt: null } : {}),
+    };
+
+    const [items, unreadCount] = await Promise.all([
+      this.prisma.notification.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        take: 60,
+      }),
+      this.prisma.notification.count({
+        where: {
+          userId,
+          readAt: null,
+          ...(organizationId
+            ? { OR: [{ organizationId }, { organizationId: null }] }
+            : {}),
+        },
+      }),
+    ]);
+
+    return { items, unreadCount };
+  }
+
+  async markNotificationRead(userId: string, id: string) {
+    const existing = await this.prisma.notification.findFirst({
+      where: { id, userId },
+    });
+    if (!existing) {
+      throw new NotFoundException('Notification not found.');
+    }
+    if (existing.readAt) {
+      return existing;
+    }
+    return this.prisma.notification.update({
+      where: { id },
+      data: { readAt: new Date() },
+    });
+  }
+
+  async markAllNotificationsRead(userId: string, organizationId?: string) {
+    const result = await this.prisma.notification.updateMany({
+      where: {
+        userId,
+        readAt: null,
+        ...(organizationId
+          ? { OR: [{ organizationId }, { organizationId: null }] }
+          : {}),
+      },
+      data: { readAt: new Date() },
+    });
+    return { updated: result.count };
+  }
+}

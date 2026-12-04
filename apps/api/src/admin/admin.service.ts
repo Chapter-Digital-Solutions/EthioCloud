@@ -2,12 +2,17 @@ import {
   BadRequestException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../common/prisma/prisma.service';
+import { ActivityService } from '../activity/activity.service';
 
 @Injectable()
 export class AdminService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly activity?: ActivityService,
+  ) {}
 
   async getOverview() {
     const [
@@ -102,7 +107,7 @@ export class AdminService {
       throw new NotFoundException('User not found.');
     }
 
-    return this.prisma.user.update({
+    const updated = await this.prisma.user.update({
       where: { id: targetUserId },
       data: { status },
       select: {
@@ -112,5 +117,13 @@ export class AdminService {
         status: true,
       },
     });
+    void this.activity?.recordAudit({
+      actorUserId: adminId,
+      category: 'admin',
+      action: status === 'SUSPENDED' ? 'USER_SUSPENDED' : 'USER_ACTIVATED',
+      title: status === 'SUSPENDED' ? 'User suspended by admin' : 'User activated by admin',
+      subtitle: `${updated.email} -> ${status}`,
+    });
+    return updated;
   }
 }

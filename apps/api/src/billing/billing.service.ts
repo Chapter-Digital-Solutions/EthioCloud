@@ -5,11 +5,14 @@ import {
   Logger,
   NotFoundException,
   OnModuleInit,
+  Optional,
   UnauthorizedException,
 } from '@nestjs/common';
 import * as crypto from 'crypto';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { CreateCheckoutDto } from './dto/create-checkout.dto';
+import { workspaceWhere } from '../common/workspace/workspace-scope';
+import { ActivityService } from '../activity/activity.service';
 
 export interface PlanDefinition {
   id: string;
@@ -63,7 +66,10 @@ export const DEFAULT_PLANS: PlanDefinition[] = [
 export class BillingService implements OnModuleInit {
   private readonly logger = new Logger(BillingService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly activity?: ActivityService,
+  ) {}
 
   async onModuleInit() {
     try {
@@ -103,17 +109,43 @@ export class BillingService implements OnModuleInit {
     return plans;
   }
 
-  async getOrCreateSubscription(userId: string) {
-    let sub = await this.prisma.subscription.findUnique({
-      where: { userId },
-      include: { plan: true },
-    });
+  async getOrCreateSubscription(userId: string, organizationId?: string) {
+    let sub: any = null;
+    if (
+      organizationId &&
+      typeof this.prisma.subscription.findFirst === 'function'
+    ) {
+      sub = await this.prisma.subscription.findFirst({
+        where: { organizationId },
+        include: { plan: true },
+      });
+    }
+
+    if (!sub) {
+      sub = await this.prisma.subscription.findUnique({
+        where: { userId },
+        include: { plan: true },
+      });
+      if (
+        sub &&
+        organizationId &&
+        !sub.organizationId &&
+        typeof this.prisma.subscription.update === 'function'
+      ) {
+        sub = await this.prisma.subscription.update({
+          where: { id: sub.id },
+          data: { organizationId },
+          include: { plan: true },
+        });
+      }
+    }
 
     if (!sub) {
       await this.seedDefaultPlans();
       sub = await this.prisma.subscription.create({
         data: {
           userId,
+          ...(organizationId ? { organizationId } : {}),
           planId: 'free',
           status: 'ACTIVE',
           provider: 'FREE',
@@ -139,14 +171,60 @@ export class BillingService implements OnModuleInit {
     return { ...sub, effectivePlanId: sub.planId };
   }
 
-  async getSubscriptionSummary(userId: string) {
-    const sub = await this.getOrCreateSubscription(userId);
+  private isChapaLiveConfigured(): boolean {
+    const key = process.env.CHAPA_SECRET_KEY;
+    return Boolean(key && key !== 'sandbox-mock');
+  }
+
+  private isChapaTestKey(key?: string): boolean {
+    if (!key) return false;
+    return key.startsWith('CHASECK_TEST') || key.startsWith('CHAPA_TEST_');
+  }
+
+  private getTelebirrConfig() {
+    return {
+      baseUrl: (
+        process.env.TELEBIRR_BASE_URL ||
+        'https://developerportal.ethiotelebirr.com:38443/apiaccess/payment/gateway'
+      ).replace(/\/+$/, ''),
+      checkoutBaseUrl: (
+        process.env.TELEBIRR_CHECKOUT_URL ||
+        'https://developerportal.ethiotelebirr.com:38443/payment/web/paygate'
+      ).replace(/\/+$/, ''),
+      fabricAppId: process.env.TELEBIRR_FABRIC_APP_ID || '',
+      appSecret: process.env.TELEBIRR_APP_SECRET || '',
+      merchantAppId: process.env.TELEBIRR_MERCHANT_APP_ID || '',
+      merchantCode: process.env.TELEBIRR_MERCHANT_CODE || '',
+      privateKey: (process.env.TELEBIRR_PRIVATE_KEY || '').replace(
+        /\\n/g,
+        '\n',
+      ),
+      publicKey: (process.env.TELEBIRR_PUBLIC_KEY || '').replace(/\\n/g, '\n'),
+    };
+  }
+
+  isTelebirrLiveConfigured(): boolean {
+    const cfg = this.getTelebirrConfig();
+    return Boolean(
+      cfg.fabricAppId &&
+        cfg.fabricAppId !== 'sandbox-mock' &&
+        cfg.appSecret &&
+        cfg.appSecret !== 'sandbox-mock' &&
+        cfg.merchantAppId &&
+        cfg.merchantCode &&
+        cfg.privateKey,
+    );
+  }
+
+  async getSubscriptionSummary(userId: string, organizationId?: string) {
+    const sub = await this.getOrCreateSubscription(userId, organizationId);
+    const scopeFilter = workspaceWhere(userId, organizationId);
     const [projectsCount, databasesCount, buckets, payments] =
       await Promise.all([
-        this.prisma.project.count({ where: { ownerId: userId } }),
-        this.prisma.databaseInstance.count({ where: { ownerId: userId } }),
+        this.prisma.project.count({ where: scopeFilter }),
+        this.prisma.databaseInstance.count({ where: scopeFilter }),
         this.prisma.storageBucket.findMany({
-          where: { ownerId: userId },
+          where: scopeFilter,
           select: { sizeMb: true, usedMb: true },
         }),
         this.prisma.paymentTransaction.findMany({
@@ -178,6 +256,18 @@ export class BillingService implements OnModuleInit {
         allocatedStorageMb,
         usedStorageMb: Number(usedStorageMb.toFixed(2)),
       },
+      providers: {
+        chapa: {
+          mode: this.isChapaLiveConfigured()
+            ? this.isChapaTestKey(process.env.CHAPA_SECRET_KEY)
+              ? 'test'
+              : 'live'
+            : 'sandbox',
+        },
+        telebirr: {
+          mode: this.isTelebirrLiveConfigured() ? 'live' : 'sandbox',
+        },
+      },
       payments,
     };
   }
@@ -186,12 +276,13 @@ export class BillingService implements OnModuleInit {
     userId: string,
     requestedMemoryMb?: number,
     requestedCpu?: number,
+    organizationId?: string,
   ) {
-    const sub = await this.getOrCreateSubscription(userId);
+    const sub = await this.getOrCreateSubscription(userId, organizationId);
     const plan = sub.plan;
 
     const currentProjects = await this.prisma.project.count({
-      where: { ownerId: userId },
+      where: workspaceWhere(userId, organizationId),
     });
 
     if (plan.maxProjects >= 0 && currentProjects >= plan.maxProjects) {
@@ -207,8 +298,9 @@ export class BillingService implements OnModuleInit {
     userId: string,
     requestedMemoryMb?: number,
     requestedCpu?: number,
+    organizationId?: string,
   ) {
-    const sub = await this.getOrCreateSubscription(userId);
+    const sub = await this.getOrCreateSubscription(userId, organizationId);
     this.assertResourceWithinPlan(sub.plan, requestedMemoryMb, requestedCpu);
   }
 
@@ -233,12 +325,12 @@ export class BillingService implements OnModuleInit {
     }
   }
 
-  async assertCanCreateDatabase(userId: string) {
-    const sub = await this.getOrCreateSubscription(userId);
+  async assertCanCreateDatabase(userId: string, organizationId?: string) {
+    const sub = await this.getOrCreateSubscription(userId, organizationId);
     const plan = sub.plan;
 
     const currentDbs = await this.prisma.databaseInstance.count({
-      where: { ownerId: userId },
+      where: workspaceWhere(userId, organizationId),
     });
 
     if (plan.maxDatabases >= 0 && currentDbs >= plan.maxDatabases) {
@@ -248,12 +340,16 @@ export class BillingService implements OnModuleInit {
     }
   }
 
-  async assertCanAllocateStorage(userId: string, additionalMb: number) {
-    const sub = await this.getOrCreateSubscription(userId);
+  async assertCanAllocateStorage(
+    userId: string,
+    additionalMb: number,
+    organizationId?: string,
+  ) {
+    const sub = await this.getOrCreateSubscription(userId, organizationId);
     const plan = sub.plan;
 
     const buckets = await this.prisma.storageBucket.findMany({
-      where: { ownerId: userId },
+      where: workspaceWhere(userId, organizationId),
       select: { sizeMb: true },
     });
 
@@ -271,12 +367,16 @@ export class BillingService implements OnModuleInit {
     }
   }
 
-  async assertCanUploadFile(userId: string, fileSizeMb: number) {
-    const sub = await this.getOrCreateSubscription(userId);
+  async assertCanUploadFile(
+    userId: string,
+    fileSizeMb: number,
+    organizationId?: string,
+  ) {
+    const sub = await this.getOrCreateSubscription(userId, organizationId);
     const plan = sub.plan;
 
     const buckets = await this.prisma.storageBucket.findMany({
-      where: { ownerId: userId },
+      where: workspaceWhere(userId, organizationId),
       select: { usedMb: true },
     });
 
@@ -291,7 +391,138 @@ export class BillingService implements OnModuleInit {
     }
   }
 
-  async initiateCheckout(userId: string, dto: CreateCheckoutDto) {
+  private signTelebirrPayload(
+    params: Record<string, string>,
+    privateKeyPem: string,
+  ): string {
+    const canonical = Object.keys(params)
+      .filter(
+        (k) =>
+          k !== 'sign' &&
+          k !== 'sign_type' &&
+          params[k] !== undefined &&
+          params[k] !== '',
+      )
+      .sort()
+      .map((k) => `${k}=${params[k]}`)
+      .join('&');
+
+    const signer = crypto.createSign('RSA-SHA256');
+    signer.update(canonical, 'utf8');
+    signer.end();
+    return signer.sign(privateKeyPem, 'base64');
+  }
+
+  private async requestTelebirrFabricToken(): Promise<string> {
+    const cfg = this.getTelebirrConfig();
+    const res = await fetch(`${cfg.baseUrl}/payment/v1/token`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-APP-Key': cfg.fabricAppId,
+      },
+      body: JSON.stringify({ appSecret: cfg.appSecret }),
+    });
+    const data: any = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.token) {
+      throw new BadRequestException(
+        data?.errorMsg || data?.message || 'Failed to obtain Telebirr Fabric token.',
+      );
+    }
+    return data.token;
+  }
+
+  private async initiateTelebirrCheckout(
+    plan: { id: string; name: string; priceEtb: number },
+    txRef: string,
+    apiUrl: string,
+    frontendUrl: string,
+  ): Promise<{ checkoutUrl: string; isSandbox: boolean }> {
+    if (!this.isTelebirrLiveConfigured()) {
+      return {
+        checkoutUrl: `${frontendUrl}/billing?sandbox_tx=${txRef}&plan=${plan.id}&provider=TELEBIRR`,
+        isSandbox: true,
+      };
+    }
+
+    const cfg = this.getTelebirrConfig();
+    const token = await this.requestTelebirrFabricToken();
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const nonceStr = crypto.randomBytes(16).toString('hex');
+
+    const bizContent: Record<string, string> = {
+      notify_url: `${apiUrl}/api/v1/billing/webhooks/telebirr`,
+      redirect_url: `${frontendUrl}/billing?tx_ref=${txRef}&provider=TELEBIRR`,
+      appid: cfg.merchantAppId,
+      merch_code: cfg.merchantCode,
+      merch_order_id: txRef,
+      trade_type: 'Checkout',
+      title: `Semay ${plan.name} Plan`,
+      total_amount: String(plan.priceEtb),
+      trans_currency: 'ETB',
+      timeout_express: '120m',
+    };
+
+    const signFields: Record<string, string> = {
+      timestamp,
+      nonce_str: nonceStr,
+      method: 'payment.preorder',
+      version: '1.0',
+      ...bizContent,
+    };
+
+    const sign = this.signTelebirrPayload(signFields, cfg.privateKey);
+    const res = await fetch(`${cfg.baseUrl}/payment/v1/merchant/preOrder`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-APP-Key': cfg.fabricAppId,
+        Authorization: token,
+      },
+      body: JSON.stringify({
+        timestamp,
+        nonce_str: nonceStr,
+        method: 'payment.preorder',
+        version: '1.0',
+        sign_type: 'SHA256WithRSA',
+        sign,
+        biz_content: bizContent,
+      }),
+    });
+
+    const data: any = await res.json().catch(() => ({}));
+    const prepayId: string | undefined = data?.biz_content?.prepay_id;
+    if (!res.ok || data?.result !== 'SUCCESS' || !prepayId) {
+      throw new BadRequestException(
+        data?.msg || data?.errorMsg || 'Failed to initialize Telebirr checkout session.',
+      );
+    }
+
+    const rawRequestParams: Record<string, string> = {
+      appid: cfg.merchantAppId,
+      merch_code: cfg.merchantCode,
+      nonce_str: nonceStr,
+      prepay_id: prepayId,
+      timestamp,
+    };
+    const checkoutSign = this.signTelebirrPayload(rawRequestParams, cfg.privateKey);
+    const query = new URLSearchParams({
+      ...rawRequestParams,
+      sign: checkoutSign,
+      sign_type: 'SHA256WithRSA',
+    }).toString();
+
+    return {
+      checkoutUrl: `${cfg.checkoutBaseUrl}?${query}`,
+      isSandbox: false,
+    };
+  }
+
+  async initiateCheckout(
+    userId: string,
+    dto: CreateCheckoutDto,
+    organizationId?: string,
+  ) {
     const targetPlanId = (
       dto.planId ||
       dto.planTier?.toLowerCase() ||
@@ -312,6 +543,7 @@ export class BillingService implements OnModuleInit {
         where: { userId },
         update: {
           planId: plan.id,
+          ...(organizationId ? { organizationId } : {}),
           status: 'ACTIVE',
           provider: 'FREE',
           currentPeriodStart: new Date(),
@@ -319,6 +551,7 @@ export class BillingService implements OnModuleInit {
         },
         create: {
           userId,
+          ...(organizationId ? { organizationId } : {}),
           planId: plan.id,
           status: 'ACTIVE',
           provider: 'FREE',
@@ -346,47 +579,99 @@ export class BillingService implements OnModuleInit {
     const provider = dto.provider || 'CHAPA';
     const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
     const apiUrl = process.env.API_URL || 'http://localhost:3001';
-    const chapaSecret = process.env.CHAPA_SECRET_KEY;
 
-    let checkoutUrl = `${frontendUrl}/billing?sandbox_tx=${txRef}&plan=${plan.id}`;
+    let checkoutUrl = `${frontendUrl}/billing?sandbox_tx=${txRef}&plan=${plan.id}&provider=${provider}`;
     let isSandbox = true;
 
-    if (chapaSecret && chapaSecret !== 'sandbox-mock') {
-      const response = await fetch(
-        'https://api.chapa.co/v1/transaction/initialize',
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${chapaSecret}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            amount: String(plan.priceEtb),
-            currency: 'ETB',
-            email: user.email,
-            first_name: user.firstName,
-            last_name: user.lastName,
-            tx_ref: txRef,
-            callback_url: `${apiUrl}/api/v1/billing/webhooks/chapa`,
-            return_url: `${frontendUrl}/billing?tx_ref=${txRef}`,
-            'customization[title]': `Semay ${plan.name} Plan`,
-            'customization[description]': `Monthly subscription for Semay ${plan.name}`,
-          }),
-        },
+    if (provider === 'TELEBIRR') {
+      const tbResult = await this.initiateTelebirrCheckout(
+        plan,
+        txRef,
+        apiUrl,
+        frontendUrl,
       );
+      checkoutUrl = tbResult.checkoutUrl;
+      isSandbox = tbResult.isSandbox;
+    } else if (this.isChapaLiveConfigured()) {
+      const chapaSecret = process.env.CHAPA_SECRET_KEY!;
+      const isV2 = chapaSecret.startsWith('CHAPA_');
 
-      const data: any = await response.json().catch(() => ({}));
-      if (
-        !response.ok ||
-        data?.status !== 'success' ||
-        !data?.data?.checkout_url
-      ) {
-        throw new BadRequestException(
-          data?.message || 'Failed to initialize Chapa checkout session.',
+      if (isV2) {
+        const response = await fetch(
+          'https://api.chapa.global/v2/payments/hosted',
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${chapaSecret}`,
+              'Content-Type': 'application/json',
+              'Idempotency-Key': txRef,
+            },
+            body: JSON.stringify({
+              amount: plan.priceEtb * 100,
+              currency: 'ETB',
+              merchant_reference: txRef,
+              customer: {
+                email: user.email,
+                first_name: user.firstName,
+                last_name: user.lastName,
+              },
+              ...(apiUrl.startsWith('https://')
+                ? { callback_url: `${apiUrl}/api/v1/billing/webhooks/chapa` }
+                : {}),
+              ...(frontendUrl.startsWith('https://')
+                ? { return_url: `${frontendUrl}/billing?tx_ref=${txRef}` }
+                : {}),
+            }),
+          },
         );
+        const data: any = await response.json().catch(() => ({}));
+        const v2Url = data?.checkout_url || data?.data?.checkout_url;
+        if (!response.ok || !v2Url) {
+          throw new BadRequestException(
+            data?.message ||
+              data?.error?.message ||
+              'Failed to initialize Chapa v2 checkout session.',
+          );
+        }
+        checkoutUrl = v2Url;
+        isSandbox = false;
+      } else {
+        const response = await fetch(
+          'https://api.chapa.co/v1/transaction/initialize',
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${chapaSecret}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              amount: String(plan.priceEtb),
+              currency: 'ETB',
+              email: user.email,
+              first_name: user.firstName,
+              last_name: user.lastName,
+              tx_ref: txRef,
+              callback_url: `${apiUrl}/api/v1/billing/webhooks/chapa`,
+              return_url: `${frontendUrl}/billing?tx_ref=${txRef}`,
+              'customization[title]': `Semay ${plan.name} Plan`,
+              'customization[description]': `Monthly subscription for Semay ${plan.name}`,
+            }),
+          },
+        );
+
+        const data: any = await response.json().catch(() => ({}));
+        if (
+          !response.ok ||
+          data?.status !== 'success' ||
+          !data?.data?.checkout_url
+        ) {
+          throw new BadRequestException(
+            data?.message || 'Failed to initialize Chapa checkout session.',
+          );
+        }
+        checkoutUrl = data.data.checkout_url;
+        isSandbox = false;
       }
-      checkoutUrl = data.data.checkout_url;
-      isSandbox = chapaSecret.startsWith('CHASECK_TEST');
     }
 
     const transaction = await this.prisma.paymentTransaction.create({
@@ -405,6 +690,7 @@ export class BillingService implements OnModuleInit {
     return {
       upgraded: false,
       sandbox: isSandbox,
+      provider,
       txRef: transaction.txRef,
       amountEtb: transaction.amountEtb,
       currency: transaction.currency,
@@ -440,6 +726,43 @@ export class BillingService implements OnModuleInit {
     return crypto.timingSafeEqual(providedBuf, expectedBuf);
   }
 
+  private async verifyChapaWithApi(
+    txRef: string,
+    chapaSecret: string,
+  ): Promise<{ ok: boolean; reference: string | null; raw: any }> {
+    const isV2 = chapaSecret.startsWith('CHAPA_');
+    const url = isV2
+      ? `https://api.chapa.global/v2/payments/${encodeURIComponent(txRef)}/verify`
+      : `https://api.chapa.co/v1/transaction/verify/${encodeURIComponent(txRef)}`;
+
+    const response = await fetch(url, {
+      headers: {
+        Authorization: `Bearer ${chapaSecret}`,
+        'Content-Type': 'application/json',
+      },
+    });
+    const data: any = await response.json().catch(() => ({}));
+
+    if (isV2) {
+      const st = String(
+        data?.status || data?.data?.status || '',
+      ).toLowerCase();
+      const ok =
+        response.ok && (st === 'success' || st === 'succeeded' || st === 'paid');
+      return {
+        ok,
+        reference: data?.data?.reference || data?.reference || null,
+        raw: data,
+      };
+    }
+
+    const ok =
+      response.ok &&
+      data?.status === 'success' &&
+      data?.data?.status === 'success';
+    return { ok, reference: data?.data?.reference || null, raw: data };
+  }
+
   async handleChapaWebhook(
     rawBody: string | Buffer | undefined,
     body: any,
@@ -460,7 +783,8 @@ export class BillingService implements OnModuleInit {
       throw new UnauthorizedException('Invalid Chapa webhook signature.');
     }
 
-    const txRef: string | undefined = body?.tx_ref || body?.trx_ref;
+    const txRef: string | undefined =
+      body?.tx_ref || body?.trx_ref || body?.merchant_reference;
     if (!txRef) {
       throw new BadRequestException('Missing tx_ref in Chapa webhook payload.');
     }
@@ -477,19 +801,15 @@ export class BillingService implements OnModuleInit {
     }
 
     const eventStatus = String(body?.status || '').toLowerCase();
-    if (eventStatus === 'success') {
+    if (
+      eventStatus === 'success' ||
+      eventStatus === 'succeeded' ||
+      eventStatus === 'paid'
+    ) {
       const chapaSecret = process.env.CHAPA_SECRET_KEY;
       if (chapaSecret && chapaSecret !== 'sandbox-mock') {
-        const verifyRes = await fetch(
-          `https://api.chapa.co/v1/transaction/verify/${encodeURIComponent(txRef)}`,
-          { headers: { Authorization: `Bearer ${chapaSecret}` } },
-        );
-        const verifyData: any = await verifyRes.json().catch(() => ({}));
-        if (
-          !verifyRes.ok ||
-          verifyData?.status !== 'success' ||
-          verifyData?.data?.status !== 'success'
-        ) {
+        const verified = await this.verifyChapaWithApi(txRef, chapaSecret);
+        if (!verified.ok) {
           throw new UnauthorizedException(
             'Chapa transaction verification failed.',
           );
@@ -545,7 +865,7 @@ export class BillingService implements OnModuleInit {
       periodStart.getTime() + 30 * 24 * 60 * 60 * 1000,
     );
 
-    await this.prisma.subscription.upsert({
+    const sub = await this.prisma.subscription.upsert({
       where: { userId: tx.userId },
       update: {
         planId: tx.planId,
@@ -564,10 +884,191 @@ export class BillingService implements OnModuleInit {
       },
     });
 
+    void this.activity?.recordAudit({
+      organizationId: sub?.organizationId ?? null,
+      actorUserId: tx.userId,
+      category: 'billing',
+      action: 'PLAN_UPGRADED',
+      title: `Plan upgraded to ${tx.planId}`,
+      subtitle: `${tx.amountEtb} ${tx.currency} via ${tx.provider} (${tx.txRef})`,
+    });
+    void this.activity?.notifyUser({
+      userId: tx.userId,
+      organizationId: sub?.organizationId ?? null,
+      category: 'billing',
+      title: `Subscription upgraded to ${tx.planId}`,
+      subtitle: `Payment verified via ${tx.provider} (${tx.amountEtb} ETB)`,
+    });
+
     return tx;
   }
 
-  async simulateSandboxPayment(userId: string, txRef: string) {
+  verifyTelebirrSignature(
+    rawPayload: string | Buffer,
+    body: any,
+    signatureHeader?: string,
+  ): boolean {
+    const cfg = this.getTelebirrConfig();
+    if (this.isTelebirrLiveConfigured() && cfg.publicKey) {
+      const sig = signatureHeader || body?.sign;
+      if (!sig || typeof sig !== 'string') return false;
+      const canonical = Object.keys(body || {})
+        .filter(
+          (k) =>
+            k !== 'sign' &&
+            k !== 'sign_type' &&
+            body[k] !== undefined &&
+            body[k] !== '',
+        )
+        .sort()
+        .map((k) => `${k}=${body[k]}`)
+        .join('&');
+      const verifier = crypto.createVerify('RSA-SHA256');
+      verifier.update(canonical, 'utf8');
+      verifier.end();
+      try {
+        return verifier.verify(cfg.publicKey, sig, 'base64');
+      } catch {
+        return false;
+      }
+    }
+
+    // Sandbox mode uses HMAC-SHA256 verification
+    return this.verifyChapaSignature(rawPayload, signatureHeader);
+  }
+
+  async handleTelebirrWebhook(
+    rawBody: string | Buffer | undefined,
+    body: any,
+    headers: Record<string, string | string[] | undefined>,
+  ) {
+    const sigHeaderRaw =
+      headers['x-telebirr-signature'] || headers['telebirr-signature'];
+    const signature = Array.isArray(sigHeaderRaw)
+      ? sigHeaderRaw[0]
+      : sigHeaderRaw;
+
+    const payloadToVerify =
+      rawBody && (typeof rawBody === 'string' || Buffer.isBuffer(rawBody))
+        ? rawBody
+        : JSON.stringify(body || {});
+
+    if (!this.verifyTelebirrSignature(payloadToVerify, body, signature)) {
+      throw new UnauthorizedException('Invalid Telebirr webhook signature.');
+    }
+
+    const txRef: string | undefined =
+      body?.merch_order_id || body?.tx_ref || body?.trx_ref;
+    if (!txRef) {
+      throw new BadRequestException(
+        'Missing merch_order_id or tx_ref in Telebirr webhook payload.',
+      );
+    }
+
+    const tx = await this.prisma.paymentTransaction.findUnique({
+      where: { txRef },
+    });
+    if (!tx) {
+      throw new NotFoundException(`Transaction '${txRef}' not found.`);
+    }
+
+    if (tx.status === 'SUCCESS') {
+      return { received: true, alreadyProcessed: true, txRef };
+    }
+
+    const tradeStatus = String(
+      body?.trade_status || body?.status || '',
+    ).toLowerCase();
+    if (tradeStatus === 'completed' || tradeStatus === 'success') {
+      const updated = await this.markTransactionSucceeded(
+        tx.id,
+        body?.payment_order_id || body?.trans_id || body?.reference || null,
+        typeof payloadToVerify === 'string'
+          ? payloadToVerify
+          : payloadToVerify.toString('utf8'),
+      );
+      return {
+        received: true,
+        upgraded: true,
+        provider: 'TELEBIRR',
+        txRef,
+        planId: updated.planId,
+      };
+    }
+
+    await this.prisma.paymentTransaction.update({
+      where: { id: tx.id },
+      data: {
+        status: 'FAILED',
+        rawWebhookPayload:
+          typeof payloadToVerify === 'string'
+            ? payloadToVerify
+            : payloadToVerify.toString('utf8'),
+      },
+    });
+
+    return {
+      received: true,
+      upgraded: false,
+      provider: 'TELEBIRR',
+      txRef,
+      status: 'FAILED',
+    };
+  }
+
+  private async queryTelebirrOrder(txRef: string): Promise<boolean> {
+    if (!this.isTelebirrLiveConfigured()) return false;
+    const cfg = this.getTelebirrConfig();
+    const token = await this.requestTelebirrFabricToken();
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const nonceStr = crypto.randomBytes(16).toString('hex');
+
+    const bizContent: Record<string, string> = {
+      appid: cfg.merchantAppId,
+      merch_code: cfg.merchantCode,
+      merch_order_id: txRef,
+    };
+    const sign = this.signTelebirrPayload(
+      {
+        timestamp,
+        nonce_str: nonceStr,
+        method: 'payment.queryorder',
+        version: '1.0',
+        ...bizContent,
+      },
+      cfg.privateKey,
+    );
+
+    const res = await fetch(`${cfg.baseUrl}/payment/v1/merchant/queryOrder`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-APP-Key': cfg.fabricAppId,
+        Authorization: token,
+      },
+      body: JSON.stringify({
+        timestamp,
+        nonce_str: nonceStr,
+        method: 'payment.queryorder',
+        version: '1.0',
+        sign_type: 'SHA256WithRSA',
+        sign,
+        biz_content: bizContent,
+      }),
+    });
+    const data: any = await res.json().catch(() => ({}));
+    return (
+      res.ok &&
+      data?.result === 'SUCCESS' &&
+      String(data?.biz_content?.order_status || '').toUpperCase() === 'PAY_SUCCESS'
+    );
+  }
+
+  async simulateSandboxPayment(
+    userId: string,
+    txRef: string,
+    _organizationId?: string,
+  ) {
     const tx = await this.prisma.paymentTransaction.findFirst({
       where: { txRef, userId },
     });
@@ -575,10 +1076,35 @@ export class BillingService implements OnModuleInit {
       throw new NotFoundException(`Transaction '${txRef}' not found.`);
     }
 
+    if (tx.provider === 'TELEBIRR') {
+      if (this.isTelebirrLiveConfigured()) {
+        throw new ForbiddenException(
+          'Telebirr sandbox simulation is disabled in live mode.',
+        );
+      }
+
+      const payload = JSON.stringify({
+        event: 'telebirr.completed',
+        merch_order_id: tx.txRef,
+        trade_status: 'Completed',
+        total_amount: String(tx.amountEtb),
+        trans_currency: tx.currency,
+        payment_order_id: `TB-SANDBOX-${crypto.randomBytes(4).toString('hex').toUpperCase()}`,
+      });
+      const signature = crypto
+        .createHmac('sha256', this.getWebhookSecret())
+        .update(payload)
+        .digest('hex');
+
+      return this.handleTelebirrWebhook(payload, JSON.parse(payload), {
+        'x-telebirr-signature': signature,
+      });
+    }
+
     const chapaSecret = process.env.CHAPA_SECRET_KEY;
     if (
       chapaSecret &&
-      !chapaSecret.startsWith('CHASECK_TEST') &&
+      !this.isChapaTestKey(chapaSecret) &&
       chapaSecret !== 'sandbox-mock'
     ) {
       throw new ForbiddenException(
@@ -605,7 +1131,11 @@ export class BillingService implements OnModuleInit {
     });
   }
 
-  async verifyTransaction(userId: string, txRef: string) {
+  async verifyTransaction(
+    userId: string,
+    txRef: string,
+    _organizationId?: string,
+  ) {
     const tx = await this.prisma.paymentTransaction.findFirst({
       where: { txRef, userId },
     });
@@ -614,32 +1144,60 @@ export class BillingService implements OnModuleInit {
     }
 
     if (tx.status === 'SUCCESS') {
-      return { verified: true, status: 'SUCCESS', planId: tx.planId };
+      return {
+        verified: true,
+        status: 'SUCCESS',
+        planId: tx.planId,
+        provider: tx.provider,
+      };
+    }
+
+    if (tx.provider === 'TELEBIRR') {
+      const paid = await this.queryTelebirrOrder(txRef);
+      if (paid) {
+        await this.markTransactionSucceeded(
+          tx.id,
+          `TB-${txRef}`,
+          JSON.stringify({ verifiedVia: 'queryorder', txRef }),
+        );
+        return {
+          verified: true,
+          status: 'SUCCESS',
+          planId: tx.planId,
+          provider: 'TELEBIRR',
+        };
+      }
+      return {
+        verified: false,
+        status: tx.status,
+        planId: tx.planId,
+        provider: 'TELEBIRR',
+      };
     }
 
     const chapaSecret = process.env.CHAPA_SECRET_KEY;
     if (chapaSecret && chapaSecret !== 'sandbox-mock') {
-      const response = await fetch(
-        `https://api.chapa.co/v1/transaction/verify/${encodeURIComponent(txRef)}`,
-        {
-          headers: { Authorization: `Bearer ${chapaSecret}` },
-        },
-      );
-      const data: any = await response.json().catch(() => ({}));
-      if (
-        response.ok &&
-        data?.status === 'success' &&
-        data?.data?.status === 'success'
-      ) {
+      const verified = await this.verifyChapaWithApi(txRef, chapaSecret);
+      if (verified.ok) {
         await this.markTransactionSucceeded(
           tx.id,
-          data.data.reference || null,
-          JSON.stringify(data),
+          verified.reference,
+          JSON.stringify(verified.raw),
         );
-        return { verified: true, status: 'SUCCESS', planId: tx.planId };
+        return {
+          verified: true,
+          status: 'SUCCESS',
+          planId: tx.planId,
+          provider: 'CHAPA',
+        };
       }
     }
 
-    return { verified: false, status: tx.status, planId: tx.planId };
+    return {
+      verified: false,
+      status: tx.status,
+      planId: tx.planId,
+      provider: tx.provider,
+    };
   }
 }

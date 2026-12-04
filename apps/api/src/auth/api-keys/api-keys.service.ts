@@ -2,9 +2,11 @@ import {
   BadRequestException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import * as crypto from 'crypto';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { ActivityService } from '../../activity/activity.service';
 
 export const ALLOWED_API_SCOPES = [
   'projects:read',
@@ -17,7 +19,10 @@ export type ApiKeyScope = (typeof ALLOWED_API_SCOPES)[number];
 
 @Injectable()
 export class ApiKeysService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly activity?: ActivityService,
+  ) {}
 
   static hashKey(rawKey: string): string {
     return crypto.createHash('sha256').update(rawKey).digest('hex');
@@ -71,6 +76,15 @@ export class ApiKeysService {
       },
     });
 
+    void this.activity?.recordAudit({
+      organizationId,
+      actorUserId: userId,
+      category: 'api_key',
+      action: 'API_KEY_CREATED',
+      title: 'API key created',
+      subtitle: `${cleanName} (${keyPrefix}...) · scopes: ${validScopes.join(', ')}`,
+    });
+
     return {
       ...record,
       rawKey,
@@ -110,6 +124,14 @@ export class ApiKeysService {
     await this.prisma.apiKey.update({
       where: { id: keyId },
       data: { revokedAt: new Date() },
+    });
+
+    void this.activity?.recordAudit({
+      organizationId,
+      category: 'api_key',
+      action: 'API_KEY_REVOKED',
+      title: 'API key revoked',
+      subtitle: `${existing.name} (${existing.keyPrefix}...)`,
     });
 
     return { revoked: true, id: keyId };

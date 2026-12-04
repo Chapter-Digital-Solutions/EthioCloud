@@ -1,14 +1,18 @@
+
 import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  Optional,
   Logger,
 } from '@nestjs/common';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { EncryptionService } from '../common/crypto/encryption.service';
 import { BillingService } from '../billing/billing.service';
+import { ActivityService } from '../activity/activity.service';
 import { CreateDatabaseDto } from './dto/create-database.dto';
 import { UpdateDatabaseAccessDto } from './dto/update-database-access.dto';
+import { workspaceWhere } from '../common/workspace/workspace-scope';
 import {
   S3Client,
   CreateBucketCommand,
@@ -69,6 +73,7 @@ export class DatabasesService {
     private prisma: PrismaService,
     private encryption: EncryptionService,
     private billingService: BillingService,
+    @Optional() private readonly activity?: ActivityService,
   ) {
     const rawEndpoint = process.env.MINIO_ENDPOINT || 'localhost';
     const port = process.env.MINIO_PORT || '9000';
@@ -524,8 +529,12 @@ export class DatabasesService {
     return true;
   }
 
-  async create(userId: string, dto: CreateDatabaseDto) {
-    await this.billingService.assertCanCreateDatabase(userId);
+  async create(
+    userId: string,
+    dto: CreateDatabaseDto,
+    organizationId?: string,
+  ) {
+    await this.billingService.assertCanCreateDatabase(userId, organizationId);
 
     const publicAccess = dto.publicAccess === true;
     const { normalized: normalizedWhitelist } =
@@ -576,6 +585,7 @@ export class DatabasesService {
     const instance = await this.prisma.databaseInstance.create({
       data: {
         ownerId: userId,
+        ...(organizationId ? { organizationId } : {}),
         name: dto.name,
         type: dto.type,
         engineVersion,
@@ -599,6 +609,15 @@ export class DatabasesService {
         ipWhitelist: normalizedWhitelist,
         accessEnforced: true,
       },
+    });
+
+    void this.activity?.recordAudit({
+      organizationId: instance.organizationId,
+      actorUserId: userId,
+      category: 'database',
+      action: 'DATABASE_CREATED',
+      title: `Database ${dto.type.toLowerCase()} provisioned`,
+      subtitle: `${dto.name} (${dbName})`,
     });
 
     // Provision isolated Docker database container asynchronously
@@ -807,17 +826,17 @@ export class DatabasesService {
     };
   }
 
-  async findAll(userId: string) {
+  async findAll(userId: string, organizationId?: string) {
     const rows = await this.prisma.databaseInstance.findMany({
-      where: { ownerId: userId },
+      where: workspaceWhere(userId, organizationId),
       orderBy: { createdAt: 'desc' },
     });
     return rows.map((r) => this.decryptInstance(r));
   }
 
-  async findOne(userId: string, id: string) {
+  async findOne(userId: string, id: string, organizationId?: string) {
     const db = await this.prisma.databaseInstance.findFirst({
-      where: { id, ownerId: userId },
+      where: { id, ...workspaceWhere(userId, organizationId) },
       include: {
         backups: { orderBy: { createdAt: 'desc' } },
       },
@@ -830,9 +849,10 @@ export class DatabasesService {
     userId: string,
     id: string,
     action: 'start' | 'stop' | 'restart',
+    organizationId?: string,
   ) {
     const db = await this.prisma.databaseInstance.findFirst({
-      where: { id, ownerId: userId },
+      where: { id, ...workspaceWhere(userId, organizationId) },
     });
     if (!db) throw new NotFoundException('Database instance not found');
     if (!db.containerId) {
@@ -862,9 +882,9 @@ export class DatabasesService {
     return this.decryptInstance(updated);
   }
 
-  async createBackup(userId: string, id: string) {
+  async createBackup(userId: string, id: string, organizationId?: string) {
     const rawDb = await this.prisma.databaseInstance.findFirst({
-      where: { id, ownerId: userId },
+      where: { id, ...workspaceWhere(userId, organizationId) },
     });
     if (!rawDb) throw new NotFoundException('Database instance not found');
     if (!rawDb.containerId) {
@@ -929,14 +949,20 @@ export class DatabasesService {
     return backup;
   }
 
-  async attachToProject(userId: string, dbId: string, projectId: string) {
+  async attachToProject(
+    userId: string,
+    dbId: string,
+    projectId: string,
+    organizationId?: string,
+  ) {
+    const scope = workspaceWhere(userId, organizationId);
     const db = await this.prisma.databaseInstance.findFirst({
-      where: { id: dbId, ownerId: userId },
+      where: { id: dbId, ...scope },
     });
     if (!db) throw new NotFoundException('Database instance not found');
 
     const project = await this.prisma.project.findFirst({
-      where: { id: projectId, ownerId: userId },
+      where: { id: projectId, ...scope },
     });
     if (!project) throw new NotFoundException('Project not found');
 
@@ -1014,9 +1040,9 @@ export class DatabasesService {
     };
   }
 
-  async getMetrics(userId: string, id: string) {
+  async getMetrics(userId: string, id: string, organizationId?: string) {
     const db = await this.prisma.databaseInstance.findFirst({
-      where: { id, ownerId: userId },
+      where: { id, ...workspaceWhere(userId, organizationId) },
     });
     if (!db) throw new NotFoundException('Database instance not found');
 
@@ -1055,9 +1081,14 @@ export class DatabasesService {
     }
   }
 
-  async restoreBackup(userId: string, id: string, backupId: string) {
+  async restoreBackup(
+    userId: string,
+    id: string,
+    backupId: string,
+    organizationId?: string,
+  ) {
     const rawDb = await this.prisma.databaseInstance.findFirst({
-      where: { id, ownerId: userId },
+      where: { id, ...workspaceWhere(userId, organizationId) },
     });
     if (!rawDb) throw new NotFoundException('Database instance not found');
     if (!rawDb.containerId) {
@@ -1103,12 +1134,13 @@ export class DatabasesService {
         dumpBuffer,
       );
     } else {
-      await this.controlContainer(userId, id, 'stop');
+      // Redis: replace snapshot and restart
+      await this.controlContainer(userId, id, 'stop', organizationId);
       await this.execDockerWithInput(
         `docker run --rm -i -v ${rawDb.volumeName}:/data alpine sh -c "cat > /data/dump.rdb"`,
         dumpBuffer,
       );
-      await this.controlContainer(userId, id, 'start');
+      await this.controlContainer(userId, id, 'start', organizationId);
     }
 
     return {
@@ -1117,9 +1149,14 @@ export class DatabasesService {
     };
   }
 
-  async deleteBackup(userId: string, id: string, backupId: string) {
+  async deleteBackup(
+    userId: string,
+    id: string,
+    backupId: string,
+    organizationId?: string,
+  ) {
     const rawDb = await this.prisma.databaseInstance.findFirst({
-      where: { id, ownerId: userId },
+      where: { id, ...workspaceWhere(userId, organizationId) },
     });
     if (!rawDb) throw new NotFoundException('Database instance not found');
 
@@ -1151,9 +1188,10 @@ export class DatabasesService {
     userId: string,
     id: string,
     dtoOrWhitelist: UpdateDatabaseAccessDto | string,
+    organizationId?: string,
   ) {
     const db = await this.prisma.databaseInstance.findFirst({
-      where: { id, ownerId: userId },
+      where: { id, ...workspaceWhere(userId, organizationId) },
     });
     if (!db) throw new NotFoundException('Database instance not found');
 
@@ -1304,9 +1342,10 @@ export class DatabasesService {
     id: string,
     cpuLimit?: number,
     memoryLimitMb?: number,
+    organizationId?: string,
   ) {
     const db = await this.prisma.databaseInstance.findFirst({
-      where: { id, ownerId: userId },
+      where: { id, ...workspaceWhere(userId, organizationId) },
     });
     if (!db) throw new NotFoundException('Database instance not found');
 
@@ -1329,9 +1368,9 @@ export class DatabasesService {
     return this.decryptInstance(updated);
   }
 
-  async remove(userId: string, id: string) {
+  async remove(userId: string, id: string, organizationId?: string) {
     const db = await this.prisma.databaseInstance.findFirst({
-      where: { id, ownerId: userId },
+      where: { id, ...workspaceWhere(userId, organizationId) },
     });
     if (!db) throw new NotFoundException('Database instance not found');
 
@@ -1347,6 +1386,14 @@ export class DatabasesService {
     await this.execDockerArgs(['network', 'rm', dbNet]).catch(() => {});
 
     await this.prisma.databaseInstance.delete({ where: { id } });
+    void this.activity?.recordAudit({
+      organizationId: db.organizationId,
+      actorUserId: userId,
+      category: 'database',
+      action: 'DATABASE_DELETED',
+      title: 'Database deleted',
+      subtitle: `${db.name} (${db.type})`,
+    });
     return {
       success: true,
       message:

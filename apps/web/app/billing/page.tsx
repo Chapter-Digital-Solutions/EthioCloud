@@ -1,11 +1,12 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
-import { Check, Loader2, ShieldCheck } from "lucide-react";
+import { Check, Loader2, ShieldCheck, Smartphone, CreditCard, X } from "lucide-react";
 import { ConsoleShell } from "../../components/console/ConsoleShell";
 import { PageContainer } from "../../components/console/PageContainer";
 import { PageHeader } from "../../components/console/PageHeader";
 import { StatCard } from "../../components/console/StatCard";
+import { useOrgRole } from "../../hooks/useOrgRole";
 import { api } from "../../lib/api";
 import { formatFullDate, formatRelativeTime } from "../../lib/format";
 
@@ -47,6 +48,10 @@ interface SubscriptionSummary {
     allocatedStorageMb: number;
     usedStorageMb: number;
   };
+  providers?: {
+    chapa?: { mode: "live" | "test" | "sandbox" };
+    telebirr?: { mode: "live" | "sandbox" };
+  };
   payments?: PaymentItem[];
 }
 
@@ -86,16 +91,24 @@ function extractErrorMessage(err: unknown, fallback: string): string {
 }
 
 export default function BillingPage() {
+  const { role } = useOrgRole();
+  const isOwner = role === "OWNER";
+
   const [plans, setPlans] = useState<PlanItem[]>([]);
   const [summary, setSummary] = useState<SubscriptionSummary | null>(null);
   const [checkoutMsg, setCheckoutMsg] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
   const [loadingPlan, setLoadingPlan] = useState<string | null>(null);
+  const [selectedProvider, setSelectedProvider] = useState<"CHAPA" | "TELEBIRR">("CHAPA");
+  const [telebirrPhone, setTelebirrPhone] = useState("0911000000");
   const [pendingTx, setPendingTx] = useState<{
     txRef: string;
     planId: string;
+    planName: string;
     amountEtb: number;
+    provider: "CHAPA" | "TELEBIRR";
   } | null>(null);
+  const [completingTxRef, setCompletingTxRef] = useState<string | null>(null);
 
   const loadBilling = useCallback(async () => {
     try {
@@ -119,13 +132,18 @@ export default function BillingPage() {
 
     const params = new URLSearchParams(window.location.search);
     const txRef = params.get("tx_ref");
+    const urlProvider = params.get("provider");
     if (txRef) {
       api
         .get(`/billing/verify/${encodeURIComponent(txRef)}`)
         .then((res) => {
           if (res.data?.verified) {
+            const provName =
+              (res.data?.provider || urlProvider) === "TELEBIRR"
+                ? "Telebirr Direct"
+                : "Chapa";
             setCheckoutMsg(
-              `Payment verified via Chapa. Active plan upgraded to ${res.data.planId}.`,
+              `Payment verified via ${provName}. Active plan upgraded to ${res.data.planId}.`,
             );
           }
         })
@@ -146,7 +164,7 @@ export default function BillingPage() {
     try {
       const res = await api.post("/billing/checkout", {
         planId: plan.id,
-        provider: "CHAPA",
+        provider: selectedProvider,
       });
       const data = res.data;
       if (data.upgraded) {
@@ -161,14 +179,16 @@ export default function BillingPage() {
         return;
       }
 
+      const activeProv: "CHAPA" | "TELEBIRR" =
+        data.provider === "TELEBIRR" ? "TELEBIRR" : selectedProvider;
+
       setPendingTx({
         txRef: data.txRef,
         planId: plan.id,
+        planName: plan.name,
         amountEtb: data.amountEtb,
+        provider: activeProv,
       });
-      setCheckoutMsg(
-        `Chapa sandbox checkout initialized (${data.txRef}, ${data.amountEtb.toLocaleString()} ETB). Complete the sandbox payment to trigger the verified webhook.`,
-      );
     } catch (err: unknown) {
       setErrorMsg(extractErrorMessage(err, "Failed to initiate checkout."));
     } finally {
@@ -176,17 +196,21 @@ export default function BillingPage() {
     }
   };
 
-  const handleCompleteSandbox = async () => {
-    if (!pendingTx) return;
+  const handleCompleteSandbox = async (
+    txRef: string,
+    provider: string,
+    planId?: string,
+  ) => {
     setErrorMsg("");
-    setLoadingPlan(pendingTx.planId);
+    setCompletingTxRef(txRef);
     try {
       const res = await api.post(
-        `/billing/sandbox/complete/${encodeURIComponent(pendingTx.txRef)}`,
+        `/billing/sandbox/complete/${encodeURIComponent(txRef)}`,
       );
       if (res.data?.upgraded) {
+        const provLabel = provider === "TELEBIRR" ? "Telebirr Direct" : "Chapa";
         setCheckoutMsg(
-          `Chapa webhook verified. Plan upgraded and new quotas are now active.`,
+          `${provLabel} payment verified (${txRef}). Plan upgraded to ${res.data.planId || planId || "new tier"} and quotas are now active.`,
         );
         setPendingTx(null);
         await loadBilling();
@@ -194,18 +218,43 @@ export default function BillingPage() {
     } catch (err: unknown) {
       setErrorMsg(extractErrorMessage(err, "Failed to verify sandbox payment."));
     } finally {
-      setLoadingPlan(null);
+      setCompletingTxRef(null);
+    }
+  };
+
+  const handleVerifyTransaction = async (txRef: string, provider: string) => {
+    setErrorMsg("");
+    setCompletingTxRef(txRef);
+    try {
+      const res = await api.get(`/billing/verify/${encodeURIComponent(txRef)}`);
+      if (res.data?.verified) {
+        const provLabel = provider === "TELEBIRR" ? "Telebirr Direct" : "Chapa";
+        setCheckoutMsg(
+          `${provLabel} payment verified (${txRef}). Active plan upgraded to ${res.data.planId}.`,
+        );
+        await loadBilling();
+      } else {
+        setErrorMsg(
+          `Transaction ${txRef} is still ${res.data?.status || "PENDING"}. Complete payment on Chapa checkout first, then click Verify.`,
+        );
+      }
+    } catch (err: unknown) {
+      setErrorMsg(extractErrorMessage(err, "Failed to verify transaction."));
+    } finally {
+      setCompletingTxRef(null);
     }
   };
 
   const activePlanId = summary?.subscription?.planId || "free";
+  const chapaMode = summary?.providers?.chapa?.mode || "sandbox";
+  const telebirrMode = summary?.providers?.telebirr?.mode || "sandbox";
 
   return (
     <ConsoleShell breadcrumb="Billing">
       <PageContainer>
         <PageHeader
           title="Billing"
-          description="Workspace plan quotas and ETB settlement via Chapa (Telebirr, CBE Birr, Cards)."
+          description="Workspace plan quotas and ETB settlement via Chapa or Telebirr Direct."
         />
 
         {summary?.plan && summary?.usage && (
@@ -226,6 +275,12 @@ export default function BillingPage() {
           </section>
         )}
 
+        {!isOwner && (
+          <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-3 text-xs text-[var(--text-muted)]">
+            You have <span className="font-mono text-[var(--text-primary)]">{role}</span> access in this workspace. Only workspace owners can change plans or initiate ETB payments.
+          </div>
+        )}
+
         {errorMsg && (
           <div className="rounded-md border border-[#EF4444]/35 bg-[#EF4444]/10 px-4 py-3 text-xs text-[#EF4444]">
             {errorMsg}
@@ -233,21 +288,60 @@ export default function BillingPage() {
         )}
 
         {checkoutMsg && (
-          <div className="rounded-md border border-[#10B981]/35 bg-[#10B981]/10 px-4 py-3 text-xs text-[#10B981] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="rounded-md border border-[#10B981]/35 bg-[#10B981]/10 px-4 py-3 text-xs text-[#10B981] flex items-center justify-between gap-3">
             <span>{checkoutMsg}</span>
-            {pendingTx && (
-              <button
-                type="button"
-                onClick={handleCompleteSandbox}
-                disabled={loadingPlan !== null}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#10B981] text-black font-semibold text-xs cursor-pointer shrink-0"
-              >
-                <ShieldCheck className="w-3.5 h-3.5" />
-                Complete sandbox payment ({pendingTx.amountEtb} ETB)
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => setCheckoutMsg("")}
+              className="text-[#10B981]/80 hover:text-[#10B981] cursor-pointer"
+              aria-label="Dismiss"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
         )}
+
+        {/* Payment provider selector */}
+        <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)]">
+          <div className="text-xs">
+            <span className="font-medium text-[var(--text-primary)]">Payment gateway</span>
+            <span className="text-[var(--text-muted)] ml-2">
+              Choose how ETB upgrades are settled.
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSelectedProvider("CHAPA")}
+              className={`inline-flex items-center gap-2 px-3 py-1.5 rounded text-xs font-medium border transition-colors cursor-pointer ${
+                selectedProvider === "CHAPA"
+                  ? "border-[#0EA5E9] bg-[#0EA5E9]/10 text-[var(--text-primary)]"
+                  : "border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <CreditCard className="w-3.5 h-3.5 text-[#0EA5E9]" />
+              <span>Chapa</span>
+              <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                {chapaMode}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedProvider("TELEBIRR")}
+              className={`inline-flex items-center gap-2 px-3 py-1.5 rounded text-xs font-medium border transition-colors cursor-pointer ${
+                selectedProvider === "TELEBIRR"
+                  ? "border-[#0EA5E9] bg-[#0EA5E9]/10 text-[var(--text-primary)]"
+                  : "border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <Smartphone className="w-3.5 h-3.5 text-[#0EA5E9]" />
+              <span>Telebirr Direct</span>
+              <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                {telebirrMode}
+              </span>
+            </button>
+          </div>
+        </section>
 
         <section className="grid grid-cols-1 md:grid-cols-3 border border-[var(--border-hairline)] rounded-md bg-[var(--bg-surface)] divide-y md:divide-y-0 md:divide-x divide-[var(--border-hairline)]">
           {plans.map((plan) => {
@@ -298,10 +392,12 @@ export default function BillingPage() {
 
                 <button
                   type="button"
-                  disabled={isCurrent || loadingPlan === plan.id}
+                  disabled={!isOwner || isCurrent || loadingPlan === plan.id}
                   onClick={() => handleSelectPlan(plan)}
-                  className={`w-full h-10 rounded-md text-xs font-semibold cursor-pointer inline-flex items-center justify-center gap-2 ${
-                    isCurrent ? "semay-btn-secondary" : "semay-btn-primary"
+                  className={`w-full h-10 rounded-md text-xs font-semibold inline-flex items-center justify-center gap-2 ${
+                    !isOwner || isCurrent
+                      ? "semay-btn-secondary opacity-60 cursor-not-allowed"
+                      : "semay-btn-primary cursor-pointer"
                   }`}
                 >
                   {loadingPlan === plan.id && (
@@ -309,9 +405,13 @@ export default function BillingPage() {
                   )}
                   {isCurrent
                     ? "Current plan"
-                    : plan.priceEtb === 0
-                      ? "Switch to Free"
-                      : "Pay with Chapa (Telebirr, CBE Birr, Cards)"}
+                    : !isOwner
+                      ? "Owner only"
+                      : plan.priceEtb === 0
+                        ? "Switch to Free"
+                        : selectedProvider === "TELEBIRR"
+                          ? "Pay with Telebirr Direct"
+                          : "Pay with Chapa (Telebirr, CBE Birr, Cards)"}
                 </button>
               </div>
             );
@@ -326,7 +426,7 @@ export default function BillingPage() {
                 Payment history
               </h2>
               <p className="text-xs text-[var(--text-muted)]">
-                Verified Chapa settlement transactions.
+                ETB settlement transactions via Chapa and Telebirr Direct.
               </p>
             </div>
             <span className="text-xs text-[var(--text-muted)]">
@@ -339,45 +439,89 @@ export default function BillingPage() {
                 <thead className="border-b border-[var(--border-hairline)] text-[11px] font-medium text-[var(--text-muted)]">
                   <tr>
                     <th className="px-5 py-3">Transaction ref</th>
+                    <th className="px-5 py-3">Provider</th>
                     <th className="px-5 py-3">Plan</th>
                     <th className="px-5 py-3">Amount</th>
                     <th className="px-5 py-3">Status</th>
                     <th className="px-5 py-3">Date</th>
+                    <th className="px-5 py-3 text-right">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border-hairline)]">
-                  {summary.payments.map((tx) => (
-                    <tr key={tx.id}>
-                      <td className="px-5 py-3 font-mono text-[11px] text-[var(--text-primary)]">
-                        {tx.txRef}
-                      </td>
-                      <td className="px-5 py-3 capitalize text-[var(--text-primary)]">
-                        {tx.planId}
-                      </td>
-                      <td className="px-5 py-3 text-[var(--text-primary)]">
-                        {tx.amountEtb.toLocaleString()} {tx.currency}
-                      </td>
-                      <td className="px-5 py-3">
-                        <span
-                          className={`px-2 py-0.5 rounded text-[11px] font-medium border ${
-                            tx.status === "SUCCESS"
-                              ? "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]"
+                  {summary.payments.map((tx) => {
+                    const isSandboxProvider =
+                      tx.provider === "TELEBIRR"
+                        ? telebirrMode === "sandbox"
+                        : chapaMode === "sandbox";
+                    return (
+                      <tr key={tx.id}>
+                        <td className="px-5 py-3 font-mono text-[11px] text-[var(--text-primary)]">
+                          {tx.txRef}
+                        </td>
+                        <td className="px-5 py-3 font-mono text-[11px] text-[var(--text-secondary)]">
+                          {tx.provider}
+                        </td>
+                        <td className="px-5 py-3 capitalize text-[var(--text-primary)]">
+                          {tx.planId}
+                        </td>
+                        <td className="px-5 py-3 text-[var(--text-primary)]">
+                          {tx.amountEtb.toLocaleString()} {tx.currency}
+                        </td>
+                        <td className="px-5 py-3">
+                          <span
+                            className={`px-2 py-0.5 rounded text-[11px] font-medium border ${
+                              tx.status === "SUCCESS"
+                                ? "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]"
+                                : tx.status === "PENDING"
+                                  ? "border-amber-500/35 bg-amber-500/10 text-amber-400"
+                                  : "border-[#EF4444]/35 bg-[#EF4444]/10 text-[#EF4444]"
+                            }`}
+                          >
+                            {tx.status === "SUCCESS"
+                              ? "Paid"
                               : tx.status === "PENDING"
-                                ? "border-amber-500/35 bg-amber-500/10 text-amber-400"
-                                : "border-[#EF4444]/35 bg-[#EF4444]/10 text-[#EF4444]"
-                          }`}
+                                ? "Pending"
+                                : "Failed"}
+                          </span>
+                        </td>
+                        <td
+                          className="px-5 py-3 text-[var(--text-muted)]"
+                          title={formatFullDate(tx.createdAt)}
                         >
-                          {tx.status === "SUCCESS" ? "Paid" : tx.status === "PENDING" ? "Pending" : "Failed"}
-                        </span>
-                      </td>
-                      <td
-                        className="px-5 py-3 text-[var(--text-muted)]"
-                        title={formatFullDate(tx.createdAt)}
-                      >
-                        {formatRelativeTime(tx.createdAt)}
-                      </td>
-                    </tr>
-                  ))}
+                          {formatRelativeTime(tx.createdAt)}
+                        </td>
+                        <td className="px-5 py-3 text-right">
+                          {tx.status === "PENDING" && isOwner ? (
+                            isSandboxProvider ? (
+                              <button
+                                type="button"
+                                disabled={completingTxRef === tx.txRef}
+                                onClick={() =>
+                                  handleCompleteSandbox(tx.txRef, tx.provider, tx.planId)
+                                }
+                                className="text-xs font-medium text-[#0EA5E9] hover:underline cursor-pointer disabled:opacity-50"
+                              >
+                                {completingTxRef === tx.txRef ? "Verifying..." : "Complete"}
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={completingTxRef === tx.txRef}
+                                onClick={() =>
+                                  handleVerifyTransaction(tx.txRef, tx.provider)
+                                }
+                                className="text-xs font-medium text-[#0EA5E9] hover:underline cursor-pointer disabled:opacity-50"
+                              >
+                                {completingTxRef === tx.txRef ? "Checking..." : "Verify"}
+                              </button>
+                            )
+                          ) : (
+                            <span className="text-[var(--text-muted)]">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -387,6 +531,95 @@ export default function BillingPage() {
             </div>
           )}
         </section>
+
+        {/* Interactive Sandbox Checkout Modal */}
+        {pendingTx && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+            <div className="w-full max-w-md rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-5 shadow-2xl">
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <span className="font-mono text-[10px] uppercase tracking-wider text-[#0EA5E9]">
+                    {pendingTx.provider === "TELEBIRR"
+                      ? "Telebirr Direct · Sandbox"
+                      : "Chapa Checkout · Sandbox"}
+                  </span>
+                  <h3 className="font-display text-lg font-semibold text-[var(--text-primary)] mt-1">
+                    Upgrade to {pendingTx.planName}
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPendingTx(null)}
+                  className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                  aria-label="Close checkout"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4 space-y-2 text-xs">
+                <div className="flex justify-between">
+                  <span className="text-[var(--text-muted)]">Transaction ref</span>
+                  <span className="font-mono text-[var(--text-primary)]">{pendingTx.txRef}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-[var(--text-muted)]">Amount due</span>
+                  <span className="font-semibold text-[var(--text-primary)]">
+                    {pendingTx.amountEtb.toLocaleString()} ETB
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-[var(--text-muted)]">Billing cycle</span>
+                  <span className="text-[var(--text-primary)]">30 days</span>
+                </div>
+              </div>
+
+              {pendingTx.provider === "TELEBIRR" && (
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-[var(--text-primary)]">
+                    Telebirr mobile number (sandbox)
+                  </label>
+                  <input
+                    type="tel"
+                    value={telebirrPhone}
+                    onChange={(e) => setTelebirrPhone(e.target.value)}
+                    placeholder="0911000000"
+                    className="w-full h-9 px-3 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[#0EA5E9]"
+                  />
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setPendingTx(null)}
+                  className="semay-btn-secondary h-9 px-4 rounded-md text-xs font-medium cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={completingTxRef === pendingTx.txRef}
+                  onClick={() =>
+                    handleCompleteSandbox(
+                      pendingTx.txRef,
+                      pendingTx.provider,
+                      pendingTx.planId,
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 h-9 px-4 rounded-md bg-[#10B981] text-black font-semibold text-xs cursor-pointer disabled:opacity-60"
+                >
+                  {completingTxRef === pendingTx.txRef ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                  )}
+                  Confirm &amp; Pay {pendingTx.amountEtb.toLocaleString()} ETB
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </PageContainer>
     </ConsoleShell>
   );

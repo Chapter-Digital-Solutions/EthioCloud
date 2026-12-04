@@ -4,10 +4,12 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import * as crypto from 'crypto';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { EmailService } from '../common/email/email.service';
+import { ActivityService } from '../activity/activity.service';
 
 @Injectable()
 export class OrganizationsService {
@@ -16,6 +18,7 @@ export class OrganizationsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly emailService: EmailService,
+    @Optional() private readonly activity?: ActivityService,
   ) {}
 
   async ensurePersonalOrganization(userId: string) {
@@ -218,6 +221,14 @@ export class OrganizationsService {
       );
     }
 
+    void this.activity?.recordAudit({
+      organizationId: orgId,
+      category: 'team',
+      action: 'TEAM_INVITE_SENT',
+      title: 'Team invitation sent',
+      subtitle: `${cleanEmail} invited as ${role}`,
+    });
+
     return invitation;
   }
 
@@ -255,6 +266,22 @@ export class OrganizationsService {
       data: { acceptedAt: new Date() },
     });
 
+    void this.activity?.recordAudit({
+      organizationId: invitation.organizationId,
+      actorUserId: userId,
+      actorEmail: invitation.email,
+      category: 'team',
+      action: 'TEAM_INVITE_ACCEPTED',
+      title: 'Teammate joined workspace',
+      subtitle: `${invitation.email} joined ${invitation.organization.name} as ${invitation.role}`,
+    });
+    void this.activity?.notifyWorkspace({
+      organizationId: invitation.organizationId,
+      category: 'team',
+      title: 'New teammate joined',
+      subtitle: `${invitation.email} accepted the invitation (${invitation.role})`,
+    });
+
     return {
       accepted: true,
       organization: invitation.organization,
@@ -285,10 +312,18 @@ export class OrganizationsService {
       }
     }
 
-    return this.prisma.organizationMember.update({
+    const updated = await this.prisma.organizationMember.update({
       where: { id: memberId },
       data: { role },
     });
+    void this.activity?.recordAudit({
+      organizationId: orgId,
+      category: 'team',
+      action: 'TEAM_ROLE_UPDATED',
+      title: 'Member role updated',
+      subtitle: `Member ${memberId} -> ${role}`,
+    });
+    return updated;
   }
 
   async removeMember(orgId: string, memberId: string) {
@@ -304,6 +339,13 @@ export class OrganizationsService {
 
     await this.prisma.organizationMember.delete({
       where: { id: memberId },
+    });
+    void this.activity?.recordAudit({
+      organizationId: orgId,
+      category: 'team',
+      action: 'TEAM_MEMBER_REMOVED',
+      title: 'Member removed from workspace',
+      subtitle: `Member ${memberId} removed`,
     });
     return { removed: true };
   }

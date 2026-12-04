@@ -5,12 +5,15 @@ import {
   BadRequestException,
   Logger,
   OnModuleInit,
+  Optional,
 } from '@nestjs/common';
 import * as crypto from 'crypto';
 import * as dns from 'dns';
 import { execFile } from 'child_process';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { ProxyService } from './proxy.service';
+import { workspaceWhere } from '../common/workspace/workspace-scope';
+import { ActivityService } from '../activity/activity.service';
 
 @Injectable()
 export class DomainsService implements OnModuleInit {
@@ -19,6 +22,7 @@ export class DomainsService implements OnModuleInit {
   constructor(
     private prisma: PrismaService,
     private proxy: ProxyService,
+    @Optional() private readonly activity?: ActivityService,
   ) {}
 
   onModuleInit() {
@@ -140,9 +144,9 @@ export class DomainsService implements OnModuleInit {
     };
   }
 
-  async findAllForUser(userId: string) {
+  async findAllForUser(userId: string, organizationId?: string) {
     const domains = await this.prisma.customDomain.findMany({
-      where: { project: { ownerId: userId } },
+      where: { project: workspaceWhere(userId, organizationId) },
       include: { project: { select: { id: true, name: true } } },
       orderBy: { createdAt: 'desc' },
     });
@@ -153,9 +157,13 @@ export class DomainsService implements OnModuleInit {
     }));
   }
 
-  async findForProject(userId: string, projectId: string) {
+  async findForProject(
+    userId: string,
+    projectId: string,
+    organizationId?: string,
+  ) {
     const project = await this.prisma.project.findFirst({
-      where: { id: projectId, ownerId: userId },
+      where: { id: projectId, ...workspaceWhere(userId, organizationId) },
     });
     if (!project) throw new NotFoundException('Project not found');
 
@@ -165,9 +173,14 @@ export class DomainsService implements OnModuleInit {
     });
   }
 
-  async addDomain(userId: string, projectId: string, rawDomain: string) {
+  async addDomain(
+    userId: string,
+    projectId: string,
+    rawDomain: string,
+    organizationId?: string,
+  ) {
     const project = await this.prisma.project.findFirst({
-      where: { id: projectId, ownerId: userId },
+      where: { id: projectId, ...workspaceWhere(userId, organizationId) },
     });
     if (!project) throw new NotFoundException('Project not found');
 
@@ -192,7 +205,7 @@ export class DomainsService implements OnModuleInit {
 
     const verificationToken = `semay-verify=${crypto.randomBytes(12).toString('hex')}`;
 
-    return this.prisma.customDomain.create({
+    const created = await this.prisma.customDomain.create({
       data: {
         projectId,
         domain,
@@ -201,11 +214,24 @@ export class DomainsService implements OnModuleInit {
         verificationToken,
       },
     });
+    void this.activity?.recordAudit({
+      organizationId: project.organizationId,
+      actorUserId: userId,
+      category: 'domain',
+      action: 'DOMAIN_ADDED',
+      title: 'Custom domain added',
+      subtitle: `${domain} -> ${project.name}`,
+    });
+    return created;
   }
 
-  async verifyDomain(userId: string, domainId: string) {
+  async verifyDomain(
+    userId: string,
+    domainId: string,
+    organizationId?: string,
+  ) {
     const record = await this.prisma.customDomain.findFirst({
-      where: { id: domainId, project: { ownerId: userId } },
+      where: { id: domainId, project: workspaceWhere(userId, organizationId) },
       include: {
         project: {
           include: {
@@ -274,18 +300,31 @@ export class DomainsService implements OnModuleInit {
       }
     }
 
-    return this.prisma.customDomain.update({
+    const updated = await this.prisma.customDomain.update({
       where: { id: record.id },
       data: {
         verified: true,
         sslStatus: isLocal ? 'LOCAL_INTERNAL' : 'SECURED',
       },
     });
+    void this.activity?.recordAudit({
+      organizationId: record.project.organizationId,
+      actorUserId: userId,
+      category: 'domain',
+      action: 'DOMAIN_VERIFIED',
+      title: 'Domain SSL verified',
+      subtitle: `${record.domain} (TLS active)`,
+    });
+    return updated;
   }
 
-  async syncDomainRoute(userId: string, domainId: string) {
+  async syncDomainRoute(
+    userId: string,
+    domainId: string,
+    organizationId?: string,
+  ) {
     const record = await this.prisma.customDomain.findFirst({
-      where: { id: domainId, project: { ownerId: userId } },
+      where: { id: domainId, project: workspaceWhere(userId, organizationId) },
       include: {
         project: {
           include: {
@@ -330,9 +369,10 @@ export class DomainsService implements OnModuleInit {
     domainId: string,
     targetDomain: string,
     statusCode = 301,
+    organizationId?: string,
   ) {
     const record = await this.prisma.customDomain.findFirst({
-      where: { id: domainId, project: { ownerId: userId } },
+      where: { id: domainId, project: workspaceWhere(userId, organizationId) },
     });
     if (!record) throw new NotFoundException('Custom domain not found');
     if (!record.verified) {
@@ -381,9 +421,13 @@ export class DomainsService implements OnModuleInit {
     };
   }
 
-  async clearRedirect(userId: string, domainId: string) {
+  async clearRedirect(
+    userId: string,
+    domainId: string,
+    organizationId?: string,
+  ) {
     const record = await this.prisma.customDomain.findFirst({
-      where: { id: domainId, project: { ownerId: userId } },
+      where: { id: domainId, project: workspaceWhere(userId, organizationId) },
       include: {
         project: {
           include: {
@@ -424,9 +468,13 @@ export class DomainsService implements OnModuleInit {
     };
   }
 
-  async removeDomain(userId: string, domainId: string) {
+  async removeDomain(
+    userId: string,
+    domainId: string,
+    organizationId?: string,
+  ) {
     const record = await this.prisma.customDomain.findFirst({
-      where: { id: domainId, project: { ownerId: userId } },
+      where: { id: domainId, project: workspaceWhere(userId, organizationId) },
     });
     if (!record) throw new NotFoundException('Custom domain not found');
 

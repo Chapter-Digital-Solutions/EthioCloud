@@ -24,49 +24,72 @@ export class DatabasesController {
   @Post()
   @RequireRole('OWNER', 'DEVELOPER')
   create(@Request() req: any, @Body() dto: CreateDatabaseDto) {
-    return this.databasesService.create(req.user.id, dto);
+    return this.databasesService.create(req.user.id, dto, req.organizationId);
   }
 
   @Get()
   @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
   findAll(@Request() req: any) {
-    return this.databasesService.findAll(req.user.id);
+    return this.databasesService.findAll(req.user.id, req.organizationId);
   }
 
   @Get(':id')
   @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
   findOne(@Request() req: any, @Param('id') id: string) {
-    return this.databasesService.findOne(req.user.id, id);
+    return this.databasesService.findOne(req.user.id, id, req.organizationId);
   }
 
   @Get(':id/metrics')
   @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
   getMetrics(@Request() req: any, @Param('id') id: string) {
-    return this.databasesService.getMetrics(req.user.id, id);
+    return this.databasesService.getMetrics(
+      req.user.id,
+      id,
+      req.organizationId,
+    );
   }
 
   @Post(':id/start')
   @RequireRole('OWNER', 'DEVELOPER')
   start(@Request() req: any, @Param('id') id: string) {
-    return this.databasesService.controlContainer(req.user.id, id, 'start');
+    return this.databasesService.controlContainer(
+      req.user.id,
+      id,
+      'start',
+      req.organizationId,
+    );
   }
 
   @Post(':id/stop')
   @RequireRole('OWNER', 'DEVELOPER')
   stop(@Request() req: any, @Param('id') id: string) {
-    return this.databasesService.controlContainer(req.user.id, id, 'stop');
+    return this.databasesService.controlContainer(
+      req.user.id,
+      id,
+      'stop',
+      req.organizationId,
+    );
   }
 
   @Post(':id/restart')
   @RequireRole('OWNER', 'DEVELOPER')
   restart(@Request() req: any, @Param('id') id: string) {
-    return this.databasesService.controlContainer(req.user.id, id, 'restart');
+    return this.databasesService.controlContainer(
+      req.user.id,
+      id,
+      'restart',
+      req.organizationId,
+    );
   }
 
   @Post(':id/backup')
   @RequireRole('OWNER', 'DEVELOPER')
   backup(@Request() req: any, @Param('id') id: string) {
-    return this.databasesService.createBackup(req.user.id, id);
+    return this.databasesService.createBackup(
+      req.user.id,
+      id,
+      req.organizationId,
+    );
   }
 
   @Post(':id/backups/:backupId/restore')
@@ -76,7 +99,12 @@ export class DatabasesController {
     @Param('id') id: string,
     @Param('backupId') backupId: string,
   ) {
-    return this.databasesService.restoreBackup(req.user.id, id, backupId);
+    return this.databasesService.restoreBackup(
+      req.user.id,
+      id,
+      backupId,
+      req.organizationId,
+    );
   }
 
   @Delete(':id/backups/:backupId')
@@ -86,7 +114,12 @@ export class DatabasesController {
     @Param('id') id: string,
     @Param('backupId') backupId: string,
   ) {
-    return this.databasesService.deleteBackup(req.user.id, id, backupId);
+    return this.databasesService.deleteBackup(
+      req.user.id,
+      id,
+      backupId,
+      req.organizationId,
+    );
   }
 
   @Patch(':id/access')
@@ -96,7 +129,12 @@ export class DatabasesController {
     @Param('id') id: string,
     @Body() body: UpdateDatabaseAccessDto,
   ) {
-    return this.databasesService.updateAccess(req.user.id, id, body);
+    return this.databasesService.updateAccess(
+      req.user.id,
+      id,
+      body,
+      req.organizationId,
+    );
   }
 
   @Patch(':id/resources')
@@ -111,6 +149,7 @@ export class DatabasesController {
       id,
       body.cpuLimit,
       body.memoryLimitMb,
+      req.organizationId,
     );
   }
 
@@ -125,12 +164,13 @@ export class DatabasesController {
       req.user.id,
       id,
       dto.projectId,
+      req.organizationId,
     );
   }
 
   @Delete(':id')
   @RequireRole('OWNER', 'DEVELOPER')
   remove(@Request() req: any, @Param('id') id: string) {
-    return this.databasesService.remove(req.user.id, id);
+    return this.databasesService.remove(req.user.id, id, req.organizationId);
   }
 }

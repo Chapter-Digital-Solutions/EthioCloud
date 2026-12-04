@@ -229,4 +229,51 @@ describe('BillingService (Plan Limits & Chapa Sandbox Webhook)', () => {
       service.assertCanAllocateStorage('user-1', 20480),
     ).resolves.toBeUndefined();
   });
+
+  it('rejects Telebirr webhook with invalid signature and upgrades subscription on valid Telebirr sandbox completion', async () => {
+    const checkout = await service.initiateCheckout(
+      'user-1',
+      { planId: 'pro', provider: 'TELEBIRR' },
+      'org-1',
+    );
+    expect(checkout.provider).toBe('TELEBIRR');
+    expect(checkout.sandbox).toBe(true);
+    expect(checkout.checkoutUrl).toContain('provider=TELEBIRR');
+
+    const badPayload = JSON.stringify({
+      merch_order_id: checkout.txRef,
+      trade_status: 'Completed',
+    });
+    await expect(
+      service.handleTelebirrWebhook(badPayload, JSON.parse(badPayload), {
+        'x-telebirr-signature': 'invalid-sig',
+      }),
+    ).rejects.toThrow(UnauthorizedException);
+
+    const completed = await service.simulateSandboxPayment(
+      'user-1',
+      checkout.txRef!,
+      'org-1',
+    );
+    expect(completed).toMatchObject({
+      received: true,
+      upgraded: true,
+      provider: 'TELEBIRR',
+      planId: 'pro',
+    });
+  });
+
+  it('scopes quota counts by organizationId when provided', async () => {
+    await service.getSubscriptionSummary('user-1', 'org-team-1');
+    expect(prismaMock.project.count).toHaveBeenCalledWith({
+      where: { organizationId: 'org-team-1' },
+    });
+    expect(prismaMock.databaseInstance.count).toHaveBeenCalledWith({
+      where: { organizationId: 'org-team-1' },
+    });
+    expect(prismaMock.storageBucket.findMany).toHaveBeenCalledWith({
+      where: { organizationId: 'org-team-1' },
+      select: { sizeMb: true, usedMb: true },
+    });
+  });
 });
