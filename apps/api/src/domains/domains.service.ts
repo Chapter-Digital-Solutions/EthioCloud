@@ -25,8 +25,6 @@ export class DomainsService implements OnModuleInit {
     @Optional() private readonly activity?: ActivityService,
   ) {}
 
-  private readonly logger = new Logger(DomainsService.name);
-
   onModuleInit() {
     if (process.env.NODE_ENV === 'test') return;
     setTimeout(() => {
