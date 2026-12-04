@@ -37,13 +37,17 @@ export class DomainsController {
   @Get()
   @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
   findAll(@Request() req: any) {
-    return this.domainsService.findAllForUser(req.user.id);
+    return this.domainsService.findAllForUser(req.user.id, req.organizationId);
   }
 
   @Get('project/:projectId')
   @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
   findForProject(@Request() req: any, @Param('projectId') projectId: string) {
-    return this.domainsService.findForProject(req.user.id, projectId);
+    return this.domainsService.findForProject(
+      req.user.id,
+      projectId,
+      req.organizationId,
+    );
   }
 
   @Post('project/:projectId')
@@ -53,13 +57,22 @@ export class DomainsController {
     @Param('projectId') projectId: string,
     @Body() dto: AddDomainDto,
   ) {
-    return this.domainsService.addDomain(req.user.id, projectId, dto.domain);
+    return this.domainsService.addDomain(
+      req.user.id,
+      projectId,
+      dto.domain,
+      req.organizationId,
+    );
   }
 
   @Post(':id/verify')
   @RequireRole('OWNER', 'DEVELOPER')
   verifyDomain(@Request() req: any, @Param('id') id: string) {
-    return this.domainsService.verifyDomain(req.user.id, id);
+    return this.domainsService.verifyDomain(
+      req.user.id,
+      id,
+      req.organizationId,
+    );
   }
 
   @Post(':id/redirect')
@@ -74,12 +87,17 @@ export class DomainsController {
       id,
       dto.targetDomain,
       dto.statusCode,
+      req.organizationId,
     );
   }
 
   @Delete(':id')
   @RequireRole('OWNER', 'DEVELOPER')
   removeDomain(@Request() req: any, @Param('id') id: string) {
-    return this.domainsService.removeDomain(req.user.id, id);
+    return this.domainsService.removeDomain(
+      req.user.id,
+      id,
+      req.organizationId,
+    );
   }
 }

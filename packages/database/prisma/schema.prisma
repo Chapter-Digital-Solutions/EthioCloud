@@ -395,3 +395,36 @@ model ApiKey {
   @@index([organizationId, createdAt])
   @@map("api_keys")
 }
+
+model AuditLog {
+  id             String   @id @default(uuid())
+  organizationId String?  @map("organization_id")
+  actorUserId    String?  @map("actor_user_id")
+  actorEmail     String?  @map("actor_email") @db.VarChar(255)
+  category       String   @db.VarChar(50) // 'auth', 'team', 'api_key', 'billing', 'admin', 'deploy', 'database', 'storage', 'domain'
+  action         String   @db.VarChar(100)
+  title          String   @db.VarChar(255)
+  subtitle       String   @db.Text
+  metadata       Json?
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@index([organizationId, createdAt])
+  @@index([actorUserId, createdAt])
+  @@index([category, createdAt])
+  @@map("audit_logs")
+}
+
+model Notification {
+  id             String    @id @default(uuid())
+  userId         String    @map("user_id")
+  organizationId String?   @map("organization_id")
+  category       String    @db.VarChar(50)
+  title          String    @db.VarChar(255)
+  subtitle       String    @db.Text
+  readAt         DateTime? @map("read_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+
+  @@index([userId, readAt, createdAt])
+  @@index([organizationId, createdAt])
+  @@map("notifications")
+}

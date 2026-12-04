@@ -24,13 +24,17 @@ export class ProjectsController {
   @Post()
   @RequireRole('OWNER', 'DEVELOPER')
   create(@Request() req: any, @Body() createProjectDto: CreateProjectDto) {
-    return this.projectsService.create(req.user.id, createProjectDto);
+    return this.projectsService.create(
+      req.user.id,
+      createProjectDto,
+      req.organizationId,
+    );
   }
 
   @Get()
   @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
   findAll(@Request() req: any) {
-    return this.projectsService.findAll(req.user.id);
+    return this.projectsService.findAll(req.user.id, req.organizationId);
   }
 
   @Get('metrics/overview')
@@ -39,7 +43,11 @@ export class ProjectsController {
     @Request() req: any,
     @Query('range') range?: string,
   ) {
-    return this.projectsService.getOverviewMetrics(req.user.id, range);
+    return this.projectsService.getOverviewMetrics(
+      req.user.id,
+      range,
+      req.organizationId,
+    );
   }
 
   @Get('metrics/summary')
@@ -53,13 +61,14 @@ export class ProjectsController {
       req.user.id,
       range,
       projectId,
+      req.organizationId,
     );
   }
 
   @Get(':id')
   @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
   findOne(@Request() req: any, @Param('id') id: string) {
-    return this.projectsService.findOne(req.user.id, id);
+    return this.projectsService.findOne(req.user.id, id, req.organizationId);
   }
 
   @Patch(':id')
@@ -69,31 +78,36 @@ export class ProjectsController {
     @Param('id') id: string,
     @Body() updateProjectDto: UpdateProjectDto,
   ) {
-    return this.projectsService.update(req.user.id, id, updateProjectDto);
+    return this.projectsService.update(
+      req.user.id,
+      id,
+      updateProjectDto,
+      req.organizationId,
+    );
   }
 
   @Post(':id/stop')
   @RequireRole('OWNER', 'DEVELOPER')
   stop(@Request() req: any, @Param('id') id: string) {
-    return this.projectsService.stop(req.user.id, id);
+    return this.projectsService.stop(req.user.id, id, req.organizationId);
   }
 
   @Post(':id/start')
   @RequireRole('OWNER', 'DEVELOPER')
   start(@Request() req: any, @Param('id') id: string) {
-    return this.projectsService.start(req.user.id, id);
+    return this.projectsService.start(req.user.id, id, req.organizationId);
   }
 
   @Post(':id/restart')
   @RequireRole('OWNER', 'DEVELOPER')
   restart(@Request() req: any, @Param('id') id: string) {
-    return this.projectsService.restart(req.user.id, id);
+    return this.projectsService.restart(req.user.id, id, req.organizationId);
   }
 
   @Delete(':id')
   @RequireRole('OWNER', 'DEVELOPER')
   remove(@Request() req: any, @Param('id') id: string) {
-    return this.projectsService.remove(req.user.id, id);
+    return this.projectsService.remove(req.user.id, id, req.organizationId);
   }
 
   @Post(':id/env')
@@ -116,6 +130,7 @@ export class ProjectsController {
       body.value,
       body.isSecret,
       body.environment,
+      req.organizationId,
     );
   }
 
@@ -126,7 +141,12 @@ export class ProjectsController {
     @Param('id') id: string,
     @Param('key') key: string,
   ) {
-    return this.projectsService.removeEnvVar(req.user.id, id, key);
+    return this.projectsService.removeEnvVar(
+      req.user.id,
+      id,
+      key,
+      req.organizationId,
+    );
   }
 
   @Post(':id/link-service')
@@ -140,6 +160,7 @@ export class ProjectsController {
       req.user.id,
       id,
       body.targetProjectId,
+      req.organizationId,
     );
   }
 }

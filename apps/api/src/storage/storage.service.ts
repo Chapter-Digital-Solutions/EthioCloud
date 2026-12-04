@@ -3,12 +3,15 @@ import {
   NotFoundException,
   ConflictException,
   ForbiddenException,
+  Optional,
   Logger,
 } from '@nestjs/common';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { EncryptionService } from '../common/crypto/encryption.service';
 import { BillingService } from '../billing/billing.service';
+import { ActivityService } from '../activity/activity.service';
 import { CreateBucketDto } from './dto/create-bucket.dto';
+import { workspaceWhere } from '../common/workspace/workspace-scope';
 import {
   S3Client,
   CreateBucketCommand,
@@ -34,6 +37,7 @@ export class StorageService {
     private prisma: PrismaService,
     private encryption: EncryptionService,
     private billingService: BillingService,
+    @Optional() private readonly activity?: ActivityService,
   ) {
     const rawEndpoint = process.env.MINIO_ENDPOINT || 'localhost';
     const port = process.env.MINIO_PORT || '9000';
@@ -73,7 +77,11 @@ export class StorageService {
     }
   }
 
-  async createBucket(userId: string, dto: CreateBucketDto) {
+  async createBucket(
+    userId: string,
+    dto: CreateBucketDto,
+    organizationId?: string,
+  ) {
     const existing = await (this.prisma as any).storageBucket.findFirst({
       where: { name: dto.name },
     });
@@ -83,7 +91,11 @@ export class StorageService {
 
     const isPublic = dto.visibility !== 'private';
     const sizeMb = this.getTierSizeMb(dto.tier);
-    await this.billingService.assertCanAllocateStorage(userId, sizeMb);
+    await this.billingService.assertCanAllocateStorage(
+      userId,
+      sizeMb,
+      organizationId,
+    );
     const generatedAccessKey = `ak_${crypto.randomBytes(8).toString('hex')}`;
     const generatedSecretKey = crypto.randomBytes(24).toString('hex');
 
@@ -120,9 +132,10 @@ export class StorageService {
     }
 
     // Record in database
-    return (this.prisma as any).storageBucket.create({
+    const created = await (this.prisma as any).storageBucket.create({
       data: {
         ownerId: userId,
+        ...(organizationId ? { organizationId } : {}),
         name: dto.name,
         tier: dto.tier,
         sizeMb,
@@ -133,11 +146,23 @@ export class StorageService {
         isPublic,
       },
     });
+    void this.activity?.recordAudit({
+      organizationId: created.organizationId,
+      actorUserId: userId,
+      category: 'storage',
+      action: 'BUCKET_CREATED',
+      title: 'Storage bucket created',
+      subtitle: `${dto.name} (${dto.tier})`,
+    });
+    return created;
   }
 
-  async findAll(userId: string) {
+  async findAll(userId: string, organizationId?: string) {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
-    const where = user?.role === 'ADMIN' ? {} : { ownerId: userId };
+    const where =
+      user?.role === 'ADMIN' && !organizationId
+        ? {}
+        : workspaceWhere(userId, organizationId);
 
     return (this.prisma as any).storageBucket.findMany({
       where,
@@ -145,9 +170,12 @@ export class StorageService {
     });
   }
 
-  async findOne(userId: string, id: string) {
+  async findOne(userId: string, id: string, organizationId?: string) {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
-    const where = user?.role === 'ADMIN' ? { id } : { id, ownerId: userId };
+    const where =
+      user?.role === 'ADMIN' && !organizationId
+        ? { id }
+        : { id, ...workspaceWhere(userId, organizationId) };
 
     const bucket = await (this.prisma as any).storageBucket.findFirst({
       where,
@@ -195,11 +223,16 @@ export class StorageService {
     userId: string,
     bucketId: string,
     file: Express.Multer.File,
+    organizationId?: string,
   ) {
-    const bucket = await this.findOne(userId, bucketId);
+    const bucket = await this.findOne(userId, bucketId, organizationId);
     const fileSizeMb = file.size / (1024 * 1024);
 
-    await this.billingService.assertCanUploadFile(userId, fileSizeMb);
+    await this.billingService.assertCanUploadFile(
+      userId,
+      fileSizeMb,
+      organizationId,
+    );
     if (bucket.usedMb + fileSizeMb > bucket.sizeMb) {
       throw new ForbiddenException(
         `Bucket '${bucket.name}' capacity exceeded (${(bucket.usedMb + fileSizeMb).toFixed(2)} MB / ${bucket.sizeMb} MB).`,
@@ -239,8 +272,13 @@ export class StorageService {
     };
   }
 
-  async getDownloadUrl(userId: string, bucketId: string, objectKey: string) {
-    const bucket = await this.findOne(userId, bucketId);
+  async getDownloadUrl(
+    userId: string,
+    bucketId: string,
+    objectKey: string,
+    organizationId?: string,
+  ) {
+    const bucket = await this.findOne(userId, bucketId, organizationId);
     if (bucket.isPublic) {
       return { url: `${this.endpoint}/${bucket.name}/${objectKey}` };
     }
@@ -256,8 +294,13 @@ export class StorageService {
     return { url: presignedUrl };
   }
 
-  async deleteFile(userId: string, bucketId: string, objectKey: string) {
-    const bucket = await this.findOne(userId, bucketId);
+  async deleteFile(
+    userId: string,
+    bucketId: string,
+    objectKey: string,
+    organizationId?: string,
+  ) {
+    const bucket = await this.findOne(userId, bucketId, organizationId);
 
     await this.s3.send(
       new DeleteObjectCommand({
@@ -272,8 +315,8 @@ export class StorageService {
     };
   }
 
-  async deleteBucket(userId: string, bucketId: string) {
-    const bucket = await this.findOne(userId, bucketId);
+  async deleteBucket(userId: string, bucketId: string, organizationId?: string) {
+    const bucket = await this.findOne(userId, bucketId, organizationId);
 
     // Delete all objects inside bucket first
     try {
@@ -294,6 +337,14 @@ export class StorageService {
 
     await (this.prisma as any).storageBucket.delete({
       where: { id: bucket.id },
+    });
+    void this.activity?.recordAudit({
+      organizationId: bucket.organizationId,
+      actorUserId: userId,
+      category: 'storage',
+      action: 'BUCKET_DELETED',
+      title: 'Storage bucket deleted',
+      subtitle: `${bucket.name}`,
     });
     return {
       success: true,

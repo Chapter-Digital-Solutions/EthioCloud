@@ -5,6 +5,7 @@ import {
   BadRequestException,
   OnModuleInit,
   OnModuleDestroy,
+  Optional,
   Logger,
 } from '@nestjs/common';
 import * as crypto from 'crypto';
@@ -13,8 +14,10 @@ import { EncryptionService } from '../common/crypto/encryption.service';
 import { DeploymentsService } from '../deployments/deployments.service';
 import { AppRunnerService } from '../deployments/app-runner.service';
 import { BillingService } from '../billing/billing.service';
+import { ActivityService } from '../activity/activity.service';
 import { CreateProjectDto } from './dto/create-project.dto';
 import { UpdateProjectDto } from './dto/update-project.dto';
+import { workspaceWhere } from '../common/workspace/workspace-scope';
 
 @Injectable()
 export class ProjectsService implements OnModuleInit, OnModuleDestroy {
@@ -27,6 +30,7 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
     private deploymentsService: DeploymentsService,
     private appRunner: AppRunnerService,
     private billingService: BillingService,
+    @Optional() private readonly activity?: ActivityService,
   ) {}
 
   onModuleInit() {
@@ -73,12 +77,13 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async create(userId: string, dto: CreateProjectDto) {
+  async create(userId: string, dto: CreateProjectDto, organizationId?: string) {
     // Enforce plan limits (projects count, memory, CPU)
     await this.billingService.assertCanCreateProject(
       userId,
       dto.memoryLimitMb ?? 512,
       dto.cpuLimit ?? 0.5,
+      organizationId,
     );
 
     // Check if name is taken
@@ -114,6 +119,7 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
         restartPolicy: dto.restartPolicy || 'unless-stopped',
         status: 'ACTIVE',
         ownerId: userId,
+        ...(organizationId ? { organizationId } : {}),
         envVars: dto.envVars
           ? {
               create: dto.envVars.map((v) => ({
@@ -135,12 +141,32 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
       commitMessage: 'Initial Deploy via Semay',
     });
 
+    void this.activity?.recordAudit({
+      organizationId: project.organizationId,
+      actorUserId: userId,
+      category: 'deploy',
+      action: 'PROJECT_CREATED',
+      title: 'Application created',
+      subtitle: `${project.name} (${project.framework})`,
+    });
+    if (project.organizationId) {
+      void this.activity?.notifyWorkspace({
+        organizationId: project.organizationId,
+        category: 'deploy',
+        title: `New application: ${project.name}`,
+        subtitle: `Initial deployment triggered (${branch})`,
+      });
+    }
+
     return project;
   }
 
-  async findAll(userId: string) {
+  async findAll(userId: string, organizationId?: string) {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
-    const whereClause = user?.role === 'ADMIN' ? {} : { ownerId: userId };
+    const whereClause =
+      user?.role === 'ADMIN' && !organizationId
+        ? {}
+        : workspaceWhere(userId, organizationId);
 
     return this.prisma.project.findMany({
       where: whereClause,
@@ -154,10 +180,12 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  async findOne(userId: string, id: string) {
+  async findOne(userId: string, id: string, organizationId?: string) {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     const whereClause =
-      user?.role === 'ADMIN' ? { id } : { id, ownerId: userId };
+      user?.role === 'ADMIN' && !organizationId
+        ? { id }
+        : { id, ...workspaceWhere(userId, organizationId) };
 
     const project = await this.prisma.project.findFirst({
       where: whereClause,
@@ -183,9 +211,14 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  async update(userId: string, id: string, dto: UpdateProjectDto) {
+  async update(
+    userId: string,
+    id: string,
+    dto: UpdateProjectDto,
+    organizationId?: string,
+  ) {
     const project = await this.prisma.project.findFirst({
-      where: { id, ownerId: userId },
+      where: { id, ...workspaceWhere(userId, organizationId) },
     });
     if (!project) {
       throw new NotFoundException('Project not found');
@@ -196,6 +229,7 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
         userId,
         dto.memoryLimitMb,
         dto.cpuLimit,
+        organizationId,
       );
     }
 
@@ -249,9 +283,9 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  async stop(userId: string, id: string) {
+  async stop(userId: string, id: string, organizationId?: string) {
     const project = await this.prisma.project.findFirst({
-      where: { id, ownerId: userId },
+      where: { id, ...workspaceWhere(userId, organizationId) },
     });
     if (!project) {
       throw new NotFoundException('Project not found');
@@ -272,9 +306,9 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  async start(userId: string, id: string) {
+  async start(userId: string, id: string, organizationId?: string) {
     const project = await this.prisma.project.findFirst({
-      where: { id, ownerId: userId },
+      where: { id, ...workspaceWhere(userId, organizationId) },
     });
     if (!project) {
       throw new NotFoundException('Project not found');
@@ -291,9 +325,9 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  async restart(userId: string, id: string) {
+  async restart(userId: string, id: string, organizationId?: string) {
     const project = await this.prisma.project.findFirst({
-      where: { id, ownerId: userId },
+      where: { id, ...workspaceWhere(userId, organizationId) },
     });
     if (!project) {
       throw new NotFoundException('Project not found');
@@ -305,9 +339,9 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  async remove(userId: string, id: string) {
+  async remove(userId: string, id: string, organizationId?: string) {
     const project = await this.prisma.project.findFirst({
-      where: { id, ownerId: userId },
+      where: { id, ...workspaceWhere(userId, organizationId) },
     });
     if (!project) {
       throw new NotFoundException('Project not found');
@@ -316,6 +350,14 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
     await this.appRunner.removeProjectNetwork(id);
     await this.prisma.project.delete({
       where: { id },
+    });
+    void this.activity?.recordAudit({
+      organizationId: project.organizationId,
+      actorUserId: userId,
+      category: 'deploy',
+      action: 'PROJECT_DELETED',
+      title: 'Application deleted',
+      subtitle: `${project.name}`,
     });
     return { success: true, message: 'Project deleted successfully' };
   }
@@ -327,9 +369,10 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
     value: string,
     isSecret = true,
     environment = 'ALL',
+    organizationId?: string,
   ) {
     const project = await this.prisma.project.findFirst({
-      where: { id: projectId, ownerId: userId },
+      where: { id: projectId, ...workspaceWhere(userId, organizationId) },
     });
     if (!project) {
       throw new NotFoundException('Project not found');
@@ -370,9 +413,14 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  async removeEnvVar(userId: string, projectId: string, key: string) {
+  async removeEnvVar(
+    userId: string,
+    projectId: string,
+    key: string,
+    organizationId?: string,
+  ) {
     const project = await this.prisma.project.findFirst({
-      where: { id: projectId, ownerId: userId },
+      where: { id: projectId, ...workspaceWhere(userId, organizationId) },
     });
     if (!project) {
       throw new NotFoundException('Project not found');
@@ -409,14 +457,15 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
     userId: string,
     frontendProjectId: string,
     backendProjectId: string,
+    organizationId?: string,
   ) {
     const frontend = await this.prisma.project.findFirst({
-      where: { id: frontendProjectId, ownerId: userId },
+      where: { id: frontendProjectId, ...workspaceWhere(userId, organizationId) },
     });
     if (!frontend) throw new NotFoundException('Frontend project not found');
 
     const backend = await this.prisma.project.findFirst({
-      where: { id: backendProjectId, ownerId: userId },
+      where: { id: backendProjectId, ...workspaceWhere(userId, organizationId) },
       include: {
         deployments: {
           where: { status: 'READY' },
@@ -438,6 +487,8 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
         key,
         backendUrl,
         false,
+        'ALL',
+        organizationId,
       );
     }
 
@@ -450,9 +501,14 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
 
   private overviewCache = new Map<string, { expiresAt: number; data: any }>();
 
-  async getOverviewMetrics(userId: string, range = '7d') {
-    // Build cache key that includes range
-    const cacheKey = `${userId}__${range}`;
+  async getOverviewMetrics(
+    userId: string,
+    range = '7d',
+    organizationId?: string,
+  ) {
+    // Build cache key that includes workspace scope and range
+    const scopeKey = organizationId || userId;
+    const cacheKey = `${scopeKey}__${range}`;
     const cached = this.overviewCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
       return cached.data;
@@ -485,10 +541,12 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
           })()
         : now;
 
+    const scopeFilter = workspaceWhere(userId, organizationId);
+
     const [projects, databases, buckets, domains, deployments] =
       await Promise.all([
         this.prisma.project.findMany({
-          where: { ownerId: userId },
+          where: scopeFilter,
           select: {
             id: true,
             name: true,
@@ -506,7 +564,7 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
           orderBy: { createdAt: 'desc' },
         }),
         this.prisma.databaseInstance.findMany({
-          where: { ownerId: userId },
+          where: scopeFilter,
           select: {
             id: true,
             name: true,
@@ -517,11 +575,11 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
           orderBy: { createdAt: 'desc' },
         }),
         this.prisma.storageBucket.findMany({
-          where: { ownerId: userId },
+          where: scopeFilter,
           select: { id: true, usedMb: true, sizeMb: true },
         }),
         this.prisma.customDomain.findMany({
-          where: { project: { ownerId: userId } },
+          where: { project: scopeFilter },
           select: {
             id: true,
             domain: true,
@@ -533,7 +591,7 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
           orderBy: { createdAt: 'desc' },
         }),
         this.prisma.deployment.findMany({
-          where: { project: { ownerId: userId } },
+          where: { project: scopeFilter },
           select: {
             id: true,
             status: true,
@@ -727,10 +785,15 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
     return result;
   }
 
-  async getMetricsSummary(userId: string, range = '24h', projectId?: string) {
+  async getMetricsSummary(
+    userId: string,
+    range = '24h',
+    projectId?: string,
+    organizationId?: string,
+  ) {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
-    const isAdmin = user?.role === 'ADMIN';
-    const projectWhere = isAdmin ? {} : { ownerId: userId };
+    const isAdmin = user?.role === 'ADMIN' && !organizationId;
+    const projectWhere = isAdmin ? {} : workspaceWhere(userId, organizationId);
 
     const projects = await this.prisma.project.findMany({
       where: projectWhere,
@@ -766,7 +829,7 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
           })
         : Promise.resolve([]),
       this.prisma.storageBucket.findMany({
-        where: isAdmin ? {} : { ownerId: userId },
+        where: isAdmin ? {} : workspaceWhere(userId, organizationId),
         select: { sizeMb: true, usedMb: true },
       }),
       targetIds.length > 0

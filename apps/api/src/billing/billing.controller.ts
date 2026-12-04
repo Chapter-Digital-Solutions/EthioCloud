@@ -29,28 +29,43 @@ export class BillingController {
   @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
   @Get('subscription')
   getSubscription(@Req() req: any) {
-    return this.billingService.getSubscriptionSummary(req.user.id);
+    return this.billingService.getSubscriptionSummary(
+      req.user.id,
+      req.organizationId,
+    );
   }
 
   @UseGuards(JwtAuthGuard, OrgRoleGuard)
   @RequireRole('OWNER')
   @Post('checkout')
   checkout(@Req() req: any, @Body() dto: CreateCheckoutDto) {
-    return this.billingService.initiateCheckout(req.user.id, dto);
+    return this.billingService.initiateCheckout(
+      req.user.id,
+      dto,
+      req.organizationId,
+    );
   }
 
   @UseGuards(JwtAuthGuard, OrgRoleGuard)
   @RequireRole('OWNER')
   @Post('sandbox/complete/:txRef')
   completeSandbox(@Req() req: any, @Param('txRef') txRef: string) {
-    return this.billingService.simulateSandboxPayment(req.user.id, txRef);
+    return this.billingService.simulateSandboxPayment(
+      req.user.id,
+      txRef,
+      req.organizationId,
+    );
   }
 
   @UseGuards(JwtAuthGuard, OrgRoleGuard)
   @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
   @Get('verify/:txRef')
   verify(@Req() req: any, @Param('txRef') txRef: string) {
-    return this.billingService.verifyTransaction(req.user.id, txRef);
+    return this.billingService.verifyTransaction(
+      req.user.id,
+      txRef,
+      req.organizationId,
+    );
   }
 
   @Post('webhook/chapa')
@@ -71,5 +86,25 @@ export class BillingController {
     @Headers() headers: Record<string, string | string[] | undefined>,
   ) {
     return this.billingService.handleChapaWebhook(req.rawBody, body, headers);
+  }
+
+  @Post('webhook/telebirr')
+  @HttpCode(200)
+  telebirrWebhookAlias(
+    @Req() req: RawBodyRequest<Request>,
+    @Body() body: any,
+    @Headers() headers: Record<string, string | string[] | undefined>,
+  ) {
+    return this.billingService.handleTelebirrWebhook(req.rawBody, body, headers);
+  }
+
+  @Post('webhooks/telebirr')
+  @HttpCode(200)
+  telebirrWebhook(
+    @Req() req: RawBodyRequest<Request>,
+    @Body() body: any,
+    @Headers() headers: Record<string, string | string[] | undefined>,
+  ) {
+    return this.billingService.handleTelebirrWebhook(req.rawBody, body, headers);
   }
 }

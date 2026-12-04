@@ -1,5 +1,6 @@
 import {
   Injectable,
+  Optional,
   UnauthorizedException,
   ConflictException,
   NotFoundException,
@@ -14,6 +15,7 @@ import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { EmailService } from '../common/email/email.service';
+import { ActivityService } from '../activity/activity.service';
 
 @Injectable()
 export class AuthService {
@@ -22,6 +24,7 @@ export class AuthService {
     private jwtService: JwtService,
     private prisma: PrismaService,
     private emailService: EmailService,
+    @Optional() private readonly activity?: ActivityService,
   ) {}
 
   private hashRefreshToken(token: string): string {
@@ -248,7 +251,16 @@ export class AuthService {
       where: { email: verificationToken.email },
     });
 
-    return this.issueSession(user);
+    const session = await this.issueSession(user);
+    void this.activity?.recordAudit({
+      actorUserId: user.id,
+      actorEmail: user.email,
+      category: 'auth',
+      action: 'USER_LOGIN',
+      title: 'Signed in to console',
+      subtitle: `${user.email}`,
+    });
+    return session;
   }
 
   async verifyEmail(token: string) {
@@ -279,7 +291,16 @@ export class AuthService {
       where: { token },
     });
 
-    return this.issueSession(user);
+    const session = await this.issueSession(user);
+    void this.activity?.recordAudit({
+      actorUserId: user.id,
+      actorEmail: user.email,
+      category: 'auth',
+      action: 'USER_LOGIN',
+      title: 'Signed in to console',
+      subtitle: `${user.email}`,
+    });
+    return session;
   }
 
   async login(loginDto: LoginDto) {
@@ -313,7 +334,16 @@ export class AuthService {
       );
     }
 
-    return this.issueSession(user);
+    const session = await this.issueSession(user);
+    void this.activity?.recordAudit({
+      actorUserId: user.id,
+      actorEmail: user.email,
+      category: 'auth',
+      action: 'USER_LOGIN',
+      title: 'Signed in to console',
+      subtitle: `${user.email}`,
+    });
+    return session;
   }
 
   async linkOAuthAccount(
@@ -451,7 +481,16 @@ export class AuthService {
       },
     });
 
-    return this.issueSession(user);
+    const session = await this.issueSession(user);
+    void this.activity?.recordAudit({
+      actorUserId: user.id,
+      actorEmail: user.email,
+      category: 'auth',
+      action: 'USER_LOGIN',
+      title: 'Signed in to console',
+      subtitle: `${user.email}`,
+    });
+    return session;
   }
 
   async resendVerificationEmail(email: string) {

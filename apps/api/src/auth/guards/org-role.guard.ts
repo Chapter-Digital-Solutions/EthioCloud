@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { ensureLegacyResourcesBackfilled } from '../../common/workspace/workspace-scope';
 
 export type OrgRole = 'OWNER' | 'DEVELOPER' | 'VIEWER';
 
@@ -97,6 +98,9 @@ export class OrgRoleGuard implements CanActivate {
 
     req.organizationId = membership.organizationId;
     req.orgRole = membership.role as OrgRole;
+
+    // Ensure legacy resources (organizationId: null) are attached to the user's personal org
+    await ensureLegacyResourcesBackfilled(this.prisma, userId);
 
     if (!requiredRoles || requiredRoles.length === 0) {
       return true;

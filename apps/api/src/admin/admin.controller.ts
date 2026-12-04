@@ -15,6 +15,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { PlatformBackupService } from '../common/backup/platform-backup.service';
 import { AdminGuard } from './admin.guard';
 import { AdminService } from './admin.service';
+import { ActivityService } from '../activity/activity.service';
 
 class UpdateUserStatusDto {
   @IsString()
@@ -40,6 +41,7 @@ export class AdminController {
   constructor(
     private readonly adminService: AdminService,
     private readonly platformBackupService: PlatformBackupService,
+    private readonly activity: ActivityService,
   ) {}
 
   @Get('overview')
@@ -67,8 +69,17 @@ export class AdminController {
   }
 
   @Post('backups')
-  createBackup() {
-    return this.platformBackupService.backupNow();
+  async createBackup(@Request() req: any) {
+    const res = await this.platformBackupService.backupNow();
+    await this.activity.recordAudit({
+      actorUserId: req.user?.id,
+      actorEmail: req.user?.email,
+      category: 'admin',
+      action: 'PLATFORM_BACKUP_CREATED',
+      title: 'Platform DB backup created',
+      subtitle: `${res.key} (${res.sizeMb} MB)`,
+    });
+    return res;
   }
 
   @Post('backups/restore')
@@ -80,6 +91,14 @@ export class AdminController {
     this.logger.warn(
       `[AUDIT] PLATFORM_DB_RESTORE by admin=${req.user.id} key=${dto.key} bytes=${result.bytes}`,
     );
+    await this.activity.recordAudit({
+      actorUserId: req.user?.id,
+      actorEmail: req.user?.email,
+      category: 'admin',
+      action: 'PLATFORM_DB_RESTORED',
+      title: 'Platform DB restored from backup',
+      subtitle: `${dto.key} (${result.bytes} bytes)`,
+    });
     return result;
   }
 }

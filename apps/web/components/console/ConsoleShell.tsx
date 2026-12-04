@@ -127,8 +127,8 @@ export function ConsoleShell({
     Promise.allSettled([
       axios.get(`${API_URL}/health`, { timeout: 3000 }),
       api.get(`/organizations`, { timeout: 4000 }),
-      api.get(`/projects/metrics/overview`, { timeout: 4000 }),
-    ]).then(([healthRes, orgsRes, overviewRes]) => {
+      api.get(`/notifications?unread=true`, { timeout: 4000 }),
+    ]).then(([healthRes, orgsRes, notifRes]) => {
       const healthy = healthRes.status === "fulfilled" ? healthRes.value.data?.status === "ok" : false;
       setSystemHealthy(healthy);
 
@@ -145,8 +145,8 @@ export function ConsoleShell({
       }
 
       const count =
-        overviewRes.status === "fulfilled" && Array.isArray(overviewRes.value.data?.recentActivity)
-          ? overviewRes.value.data.recentActivity.length
+        notifRes.status === "fulfilled" && typeof notifRes.value.data?.unreadCount === "number"
+          ? notifRes.value.data.unreadCount
           : 0;
       setUnreadCount(count);
 
@@ -166,6 +166,18 @@ export function ConsoleShell({
         }
       } catch {}
     });
+    const onNotifChange = () => {
+      api
+        .get(`/notifications?unread=true`, { timeout: 4000 })
+        .then((res) => {
+          if (typeof res.data?.unreadCount === "number") {
+            setUnreadCount(res.data.unreadCount);
+          }
+        })
+        .catch(() => {});
+    };
+    window.addEventListener("semay-notifications-change", onNotifChange);
+    return () => window.removeEventListener("semay-notifications-change", onNotifChange);
   }, []);
 
   useEffect(() => {
@@ -225,11 +237,11 @@ export function ConsoleShell({
 
   const navContent = (
     <div
-      className={`flex flex-col min-h-full py-2.5 pb-2.5 gap-2 ${
+      className={`flex flex-col h-full py-2.5 gap-2 overflow-hidden ${
         sidebarCollapsed ? "px-2" : "px-3"
       }`}
     >
-      <div className="space-y-2">
+      <div className="space-y-2 shrink-0">
         {/* Brand + Minimize/Maximize Toggle */}
         <div
           className={`flex items-center ${
@@ -288,7 +300,9 @@ export function ConsoleShell({
           </div>
         )}
 
-        {/* Grouped Navigation */}
+        {/* Grouped Navigation (scrollable) */}
+        </div>
+        <div className="flex-1 min-h-0 overflow-y-auto space-y-2 pr-0.5">
         <nav aria-label="Console Navigation" className="space-y-2">
           {NAV_GROUPS.map((group) => (
             <div key={group.label} className="space-y-0.5">
@@ -331,7 +345,6 @@ export function ConsoleShell({
             </div>
           ))}
         </nav>
-      </div>
 
       {/* Bottom Footer Links */}
       <div className="mt-auto space-y-0.5 pt-2 border-t border-[var(--border-hairline)]">
@@ -369,6 +382,7 @@ export function ConsoleShell({
             </Link>
           );
         })}
+        </div>
       </div>
     </div>
   );
@@ -377,7 +391,7 @@ export function ConsoleShell({
     <div className="min-h-screen flex bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       {/* Desktop Persistent Sidebar */}
       <aside
-        className={`hidden lg:flex shrink-0 flex-col border-r border-[var(--border-hairline)] bg-[var(--bg-canvas)] sticky top-0 h-screen overflow-y-auto transition-all duration-200 ${
+        className={`hidden lg:flex shrink-0 flex-col border-r border-[var(--border-hairline)] bg-[var(--bg-canvas)] sticky top-0 h-screen overflow-hidden transition-all duration-200 ${
           sidebarCollapsed ? "w-16" : "w-60"
         }`}
       >

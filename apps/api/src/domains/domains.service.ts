@@ -3,30 +3,38 @@ import {
   NotFoundException,
   ConflictException,
   BadRequestException,
+  Optional,
 } from '@nestjs/common';
 import * as crypto from 'crypto';
 import * as dns from 'dns';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { ProxyService } from './proxy.service';
+import { workspaceWhere } from '../common/workspace/workspace-scope';
+import { ActivityService } from '../activity/activity.service';
 
 @Injectable()
 export class DomainsService {
   constructor(
     private prisma: PrismaService,
     private proxy: ProxyService,
+    @Optional() private readonly activity?: ActivityService,
   ) {}
 
-  async findAllForUser(userId: string) {
+  async findAllForUser(userId: string, organizationId?: string) {
     return this.prisma.customDomain.findMany({
-      where: { project: { ownerId: userId } },
+      where: { project: workspaceWhere(userId, organizationId) },
       include: { project: { select: { id: true, name: true } } },
       orderBy: { createdAt: 'desc' },
     });
   }
 
-  async findForProject(userId: string, projectId: string) {
+  async findForProject(
+    userId: string,
+    projectId: string,
+    organizationId?: string,
+  ) {
     const project = await this.prisma.project.findFirst({
-      where: { id: projectId, ownerId: userId },
+      where: { id: projectId, ...workspaceWhere(userId, organizationId) },
     });
     if (!project) throw new NotFoundException('Project not found');
 
@@ -36,9 +44,14 @@ export class DomainsService {
     });
   }
 
-  async addDomain(userId: string, projectId: string, rawDomain: string) {
+  async addDomain(
+    userId: string,
+    projectId: string,
+    rawDomain: string,
+    organizationId?: string,
+  ) {
     const project = await this.prisma.project.findFirst({
-      where: { id: projectId, ownerId: userId },
+      where: { id: projectId, ...workspaceWhere(userId, organizationId) },
     });
     if (!project) throw new NotFoundException('Project not found');
 
@@ -63,7 +76,7 @@ export class DomainsService {
 
     const verificationToken = `semay-verify=${crypto.randomBytes(12).toString('hex')}`;
 
-    return this.prisma.customDomain.create({
+    const created = await this.prisma.customDomain.create({
       data: {
         projectId,
         domain,
@@ -72,11 +85,24 @@ export class DomainsService {
         verificationToken,
       },
     });
+    void this.activity?.recordAudit({
+      organizationId: project.organizationId,
+      actorUserId: userId,
+      category: 'domain',
+      action: 'DOMAIN_ADDED',
+      title: 'Custom domain added',
+      subtitle: `${domain} -> ${project.name}`,
+    });
+    return created;
   }
 
-  async verifyDomain(userId: string, domainId: string) {
+  async verifyDomain(
+    userId: string,
+    domainId: string,
+    organizationId?: string,
+  ) {
     const record = await this.prisma.customDomain.findFirst({
-      where: { id: domainId, project: { ownerId: userId } },
+      where: { id: domainId, project: workspaceWhere(userId, organizationId) },
       include: {
         project: {
           include: {
@@ -141,13 +167,22 @@ export class DomainsService {
       await this.proxy.registerRoute(record.domain, Number(portMatch[1]));
     }
 
-    return this.prisma.customDomain.update({
+    const updated = await this.prisma.customDomain.update({
       where: { id: record.id },
       data: {
         verified: true,
         sslStatus: 'SECURED',
       },
     });
+    void this.activity?.recordAudit({
+      organizationId: record.project.organizationId,
+      actorUserId: userId,
+      category: 'domain',
+      action: 'DOMAIN_VERIFIED',
+      title: 'Domain SSL verified',
+      subtitle: `${record.domain} (TLS active)`,
+    });
+    return updated;
   }
 
   async setRedirect(
@@ -155,9 +190,10 @@ export class DomainsService {
     domainId: string,
     targetDomain: string,
     statusCode = 301,
+    organizationId?: string,
   ) {
     const record = await this.prisma.customDomain.findFirst({
-      where: { id: domainId, project: { ownerId: userId } },
+      where: { id: domainId, project: workspaceWhere(userId, organizationId) },
     });
     if (!record) throw new NotFoundException('Custom domain not found');
 
@@ -182,9 +218,13 @@ export class DomainsService {
     };
   }
 
-  async removeDomain(userId: string, domainId: string) {
+  async removeDomain(
+    userId: string,
+    domainId: string,
+    organizationId?: string,
+  ) {
     const record = await this.prisma.customDomain.findFirst({
-      where: { id: domainId, project: { ownerId: userId } },
+      where: { id: domainId, project: workspaceWhere(userId, organizationId) },
     });
     if (!record) throw new NotFoundException('Custom domain not found');
 
