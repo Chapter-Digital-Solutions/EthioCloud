@@ -82,7 +82,7 @@ const BLUEPRINTS: Blueprint[] = [
     framework: "fastapi",
     installCommand: "pip install -r requirements.txt",
     buildCommand: "",
-    startCommand: "uvicorn main:app --host 0.0.0.0 --port 8080",
+    startCommand: "uvicorn main:app --host 0.0.0.0 --port 3000",
     outputDirectory: "",
     runtimeVersion: "python:3.12",
     runtimeLabel: "Python 3.12",
@@ -142,6 +142,7 @@ export default function TemplatesPage() {
       startCommand: b.startCommand,
       outputDirectory: b.outputDirectory,
       runtimeVersion: b.runtimeVersion,
+      port: "3000",
     });
     return `/new?${qs.toString()}`;
   };

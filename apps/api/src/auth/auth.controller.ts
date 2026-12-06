@@ -106,6 +106,11 @@ export class AuthController {
     for (const [k, v] of this.oauthCodes.entries()) {
       if (v.expiresAt < now) this.oauthCodes.delete(k);
     }
+    while (this.oauthCodes.size >= 5000) {
+      const oldest = this.oauthCodes.keys().next().value;
+      if (!oldest) break;
+      this.oauthCodes.delete(oldest);
+    }
     const code = crypto.randomBytes(24).toString('hex');
     this.oauthCodes.set(code, { data, expiresAt: now + 60_000 });
     return code;
@@ -123,6 +128,7 @@ export class AuthController {
     };
   }
 
+  @UseGuards(AuthRateLimitGuard)
   @Get('verify')
   async verify(@Query('token') token: string) {
     const data = await this.authService.verifyEmail(token);
@@ -416,15 +422,20 @@ export class AuthController {
     return this.handleOAuthCallback(req, res, 'GITHUB');
   }
 
+  @UseGuards(AuthRateLimitGuard)
   @HttpCode(HttpStatus.OK)
   @Post('oauth/exchange')
   async exchangeOAuthCode(
     @Body() dto: OAuthExchangeDto,
     @Res({ passthrough: true }) res: any,
   ) {
+    const now = Date.now();
+    for (const [k, v] of this.oauthCodes.entries()) {
+      if (v.expiresAt < now) this.oauthCodes.delete(k);
+    }
     const entry = this.oauthCodes.get(dto.code);
     this.oauthCodes.delete(dto.code);
-    if (!entry || entry.expiresAt < Date.now()) {
+    if (!entry || entry.expiresAt < now) {
       throw new BadRequestException('OAuth login code is invalid or expired.');
     }
     this.setAuthCookies(res, entry.data.access_token, entry.data.refresh_token);

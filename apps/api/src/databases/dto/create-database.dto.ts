@@ -5,6 +5,8 @@ import {
   IsNumber,
   IsOptional,
   IsString,
+  Max,
+  Min,
 } from 'class-validator';
 
 export class CreateDatabaseDto {
@@ -25,10 +27,14 @@ export class CreateDatabaseDto {
   region?: string;
 
   @IsNumber()
+  @Min(0.1)
+  @Max(16)
   @IsOptional()
   cpuLimit?: number;
 
   @IsNumber()
+  @Min(128)
+  @Max(65536)
   @IsOptional()
   memoryLimitMb?: number;
 
@@ -39,4 +45,18 @@ export class CreateDatabaseDto {
   @IsString()
   @IsOptional()
   ipWhitelist?: string;
+}
+
+export class UpdateDatabaseResourcesDto {
+  @IsNumber()
+  @Min(0.1)
+  @Max(16)
+  @IsOptional()
+  cpuLimit?: number;
+
+  @IsNumber()
+  @Min(128)
+  @Max(65536)
+  @IsOptional()
+  memoryLimitMb?: number;
 }

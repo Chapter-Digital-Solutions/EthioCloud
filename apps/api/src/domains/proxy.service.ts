@@ -1,6 +1,7 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import * as http from 'http';
 import * as https from 'https';
+import * as tls from 'tls';
 
 @Injectable()
 export class ProxyService implements OnModuleInit {
@@ -113,6 +114,41 @@ export class ProxyService implements OnModuleInit {
     } catch {
       return false;
     }
+  }
+
+  async isDomainTlsActive(domain: string): Promise<boolean> {
+    if (this.isLocalDomain(domain)) {
+      return true;
+    }
+    const tlsCfg = this.getTlsConfig();
+    const caddyUrl = new URL(this.caddyAdminUrl);
+    const host = caddyUrl.hostname || '127.0.0.1';
+    const port = tlsCfg.httpsPort || 8443;
+
+    return new Promise((resolve) => {
+      const socket = tls.connect(
+        {
+          host,
+          port,
+          servername: domain,
+          rejectUnauthorized: true,
+          timeout: 2500,
+        },
+        () => {
+          const authorized = socket.authorized;
+          socket.destroy();
+          resolve(Boolean(authorized));
+        },
+      );
+      socket.on('error', () => {
+        socket.destroy();
+        resolve(false);
+      });
+      socket.on('timeout', () => {
+        socket.destroy();
+        resolve(false);
+      });
+    });
   }
 
   async ensureCaddyServer(): Promise<boolean> {

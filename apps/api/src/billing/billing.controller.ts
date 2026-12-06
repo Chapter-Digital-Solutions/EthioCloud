@@ -49,11 +49,16 @@ export class BillingController {
   @UseGuards(JwtAuthGuard, OrgRoleGuard)
   @RequireRole('OWNER')
   @Post('sandbox/complete/:txRef')
-  completeSandbox(@Req() req: any, @Param('txRef') txRef: string) {
+  completeSandbox(
+    @Req() req: any,
+    @Param('txRef') txRef: string,
+    @Body() body?: { telebirrPhone?: string },
+  ) {
     return this.billingService.simulateSandboxPayment(
       req.user.id,
       txRef,
       req.organizationId,
+      body?.telebirrPhone,
     );
   }
 

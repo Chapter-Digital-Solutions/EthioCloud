@@ -7,6 +7,7 @@ import axios from "axios";
 import { ArrowRight, Eye, EyeOff, CheckCircle2, AlertCircle } from "lucide-react";
 import { AuthShell } from "../../components/auth/AuthShell";
 import { OAuthButtons } from "../../components/auth/AuthPrimitives";
+import { useAuthStore } from "../../store/useAuthStore";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001/api/v1";
 
@@ -55,7 +56,7 @@ function LoginContent() {
       localStorage.removeItem("semay_org_id");
       localStorage.removeItem("semay_org_role");
       sessionStorage.removeItem("semay_shell_cache");
-      localStorage.setItem("user", JSON.stringify(user));
+      useAuthStore.getState().setAuth(user);
       if (!remember) {
         sessionStorage.setItem("semay_session_only", "1");
       }

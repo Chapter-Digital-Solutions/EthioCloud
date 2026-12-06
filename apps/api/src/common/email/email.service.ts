@@ -127,4 +127,41 @@ export class EmailService {
     `;
     await this.sendEmail(email, subject, html, `Org Invite Token: ${token}`);
   }
+
+  private escapeHtml(str: string): string {
+    return str
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  async sendContactInquiry(payload: {
+    name: string;
+    email: string;
+    subject: string;
+    message: string;
+  }) {
+    const supportEmail =
+      process.env.SUPPORT_EMAIL ||
+      process.env.EMAIL_FROM ||
+      process.env.SMTP_USER ||
+      'support@semay.et';
+    const subject = `[Semay Contact] ${payload.subject.trim()}`;
+    const html = `
+      <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px;">
+        <h2 style="color: #0EA5E9; margin-top: 0;">New Contact Inquiry</h2>
+        <p><strong>From:</strong> ${this.escapeHtml(payload.name)} (${this.escapeHtml(payload.email)})</p>
+        <p><strong>Subject:</strong> ${this.escapeHtml(payload.subject)}</p>
+        <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 16px; white-space: pre-wrap;">${this.escapeHtml(payload.message)}</div>
+      </div>
+    `;
+    await this.sendEmail(
+      supportEmail,
+      subject,
+      html,
+      `Contact from ${payload.email}: ${payload.subject}`,
+    );
+  }
 }

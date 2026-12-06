@@ -1,7 +1,13 @@
-import { Injectable, Logger, ForbiddenException } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  ForbiddenException,
+  Optional,
+} from '@nestjs/common';
 import * as crypto from 'crypto';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { DeploymentsService } from '../deployments/deployments.service';
+import { EncryptionService } from '../common/crypto/encryption.service';
 
 @Injectable()
 export class GithubService {
@@ -10,7 +16,13 @@ export class GithubService {
   constructor(
     private prisma: PrismaService,
     private deploymentsService: DeploymentsService,
+    @Optional() private readonly encryption?: EncryptionService,
   ) {}
+
+  private decryptAccessToken(token?: string | null): string | null {
+    if (!token) return null;
+    return this.encryption ? this.encryption.decrypt(token) : token;
+  }
 
   async getRepositories(userId: string) {
     const oauthAccount = await this.prisma.oAuthAccount.findFirst({
@@ -20,13 +32,14 @@ export class GithubService {
       },
     });
 
-    if (oauthAccount && oauthAccount.accessToken) {
+    const accessToken = this.decryptAccessToken(oauthAccount?.accessToken);
+    if (accessToken) {
       try {
         const response = await fetch(
           'https://api.github.com/user/repos?sort=updated&per_page=100',
           {
             headers: {
-              Authorization: `Bearer ${oauthAccount.accessToken}`,
+              Authorization: `Bearer ${accessToken}`,
               'User-Agent': 'Semay-App',
               Accept: 'application/vnd.github.v3+json',
             },
@@ -78,8 +91,9 @@ export class GithubService {
       'User-Agent': 'Semay-App',
       Accept: 'application/vnd.github.v3+json',
     };
-    if (oauthAccount?.accessToken) {
-      headers.Authorization = `Bearer ${oauthAccount.accessToken}`;
+    const branchToken = this.decryptAccessToken(oauthAccount?.accessToken);
+    if (branchToken) {
+      headers.Authorization = `Bearer ${branchToken}`;
     }
 
     try {
@@ -112,8 +126,9 @@ export class GithubService {
       'User-Agent': 'Semay-App',
       Accept: 'application/vnd.github.v3+json',
     };
-    if (oauthAccount?.accessToken) {
-      headers.Authorization = `Bearer ${oauthAccount.accessToken}`;
+    const branchToken = this.decryptAccessToken(oauthAccount?.accessToken);
+    if (branchToken) {
+      headers.Authorization = `Bearer ${branchToken}`;
     }
 
     try {
@@ -348,20 +363,65 @@ export class GithubService {
     const repoFullName = payload?.repository?.full_name;
     const repoName = payload?.repository?.name;
 
-    // Match project by repository URL, repository name, or project name
-    const project = await this.prisma.project.findFirst({
-      where: {
-        OR: [
-          repoUrl ? { repositoryUrl: repoUrl } : undefined,
-          repoFullName
-            ? { repositoryUrl: { contains: repoFullName } }
-            : undefined,
-          repoName ? { name: repoName } : undefined,
-        ].filter(Boolean) as any,
-      },
+    const normalizeRepoUrl = (raw?: string | null) =>
+      (raw || '')
+        .trim()
+        .replace(/\.git$/i, '')
+        .replace(/\/+$/, '')
+        .toLowerCase();
+
+    const normalizedRepoUrl = normalizeRepoUrl(repoUrl);
+    const orFilters = [
+      repoUrl ? { repositoryUrl: repoUrl } : undefined,
+      normalizedRepoUrl ? { repositoryUrl: normalizedRepoUrl } : undefined,
+      normalizedRepoUrl
+        ? { repositoryUrl: `${normalizedRepoUrl}.git` }
+        : undefined,
+      repoFullName
+        ? { repositoryUrl: { endsWith: `/${repoFullName}` } }
+        : undefined,
+      repoFullName
+        ? { repositoryUrl: { endsWith: `/${repoFullName}.git` } }
+        : undefined,
+      repoName ? { name: repoName } : undefined,
+    ].filter(Boolean) as any;
+
+    const candidates =
+      typeof this.prisma.project.findMany === 'function'
+        ? await this.prisma.project.findMany({ where: { OR: orFilters } })
+        : (() => Promise.resolve([] as any[]))();
+
+    let allCandidates = await candidates;
+    if (
+      allCandidates.length === 0 &&
+      typeof this.prisma.project.findFirst === 'function'
+    ) {
+      const single = await this.prisma.project.findFirst({
+        where: { OR: orFilters },
+      });
+      if (single) allCandidates = [single];
+    }
+
+    // Prefer exact repository matches (monorepo support) over project-name-only fallbacks
+    const repoMatches = allCandidates.filter((p) => {
+      const norm = normalizeRepoUrl(p.repositoryUrl);
+      if (!norm) return false;
+      if (normalizedRepoUrl && norm === normalizedRepoUrl) return true;
+      if (
+        repoFullName &&
+        norm.endsWith(`/${String(repoFullName).toLowerCase()}`)
+      ) {
+        return true;
+      }
+      return false;
     });
 
-    if (!project) {
+    const projects =
+      repoMatches.length > 0
+        ? repoMatches
+        : allCandidates.filter((p) => !p.repositoryUrl || p.name === repoName);
+
+    if (projects.length === 0) {
       this.logger.warn(
         `No matching Semay project found for repo ${repoFullName || repoUrl}`,
       );
@@ -371,16 +431,12 @@ export class GithubService {
       };
     }
 
-    // Verify GitHub X-Hub-Signature-256 when webhookSecret is configured
-    const secret = project.webhookSecret || process.env.GITHUB_WEBHOOK_SECRET;
-    if (secret) {
+    const payloadToVerify =
+      rawBody !== undefined ? rawBody : JSON.stringify(payload);
+    const verifySecret = (secret: string): boolean => {
       if (!signature || !signature.startsWith('sha256=')) {
-        throw new ForbiddenException(
-          'Missing GitHub webhook signature (X-Hub-Signature-256).',
-        );
+        return false;
       }
-      const payloadToVerify =
-        rawBody !== undefined ? rawBody : JSON.stringify(payload);
       const expected =
         'sha256=' +
         crypto
@@ -389,12 +445,28 @@ export class GithubService {
           .digest('hex');
       const sigBuf = Buffer.from(signature);
       const expBuf = Buffer.from(expected);
-      if (
-        sigBuf.length !== expBuf.length ||
-        !crypto.timingSafeEqual(sigBuf, expBuf)
-      ) {
-        throw new ForbiddenException('Invalid GitHub webhook signature.');
-      }
+      return (
+        sigBuf.length === expBuf.length &&
+        crypto.timingSafeEqual(sigBuf, expBuf)
+      );
+    };
+
+    const anySecretConfigured = projects.some(
+      (p) => Boolean(p.webhookSecret || process.env.GITHUB_WEBHOOK_SECRET),
+    );
+    if (anySecretConfigured && (!signature || !signature.startsWith('sha256='))) {
+      throw new ForbiddenException(
+        'Missing GitHub webhook signature (X-Hub-Signature-256).',
+      );
+    }
+
+    const verifiedProjects = projects.filter((p) => {
+      const secret = p.webhookSecret || process.env.GITHUB_WEBHOOK_SECRET;
+      return !secret || verifySecret(secret);
+    });
+
+    if (verifiedProjects.length === 0) {
+      throw new ForbiddenException('Invalid GitHub webhook signature.');
     }
 
     if (event === 'push') {
@@ -403,32 +475,46 @@ export class GithubService {
       const headCommit = payload?.head_commit || payload?.commits?.[0];
 
       const commitHash =
-        headCommit?.id?.substring(0, 8) ||
+        headCommit?.id?.substring(0, 40) ||
         Math.random().toString(16).substring(2, 10);
       const commitMessage = headCommit?.message || `GitHub push to ${branch}`;
       const author =
         headCommit?.author?.name || payload?.pusher?.name || 'GitHub';
-      const isProduction = branch === (project.branch || 'main');
-      const environment = isProduction ? 'PRODUCTION' : 'PREVIEW';
 
-      this.logger.log(
-        `Received GitHub push event for repo ${repoFullName} on branch ${branch} (${commitHash}) [${environment}]`,
-      );
+      const triggered: Array<{ projectId: string; projectName: string; deploymentId: string; environment: string }> = [];
+      for (const project of verifiedProjects) {
+        const isProduction = branch === (project.branch || 'main');
+        const environment = isProduction ? 'PRODUCTION' : 'PREVIEW';
 
-      const deployment = await this.deploymentsService.triggerDeployment(
-        project.id,
-        {
-          branch,
-          commitHash,
-          commitMessage: `${commitMessage} (by ${author})`,
+        this.logger.log(
+          `Received GitHub push event for repo ${repoFullName} -> project '${project.name}' on branch ${branch} (${commitHash.substring(0, 8)}) [${environment}]`,
+        );
+
+        const deployment = await this.deploymentsService.triggerDeployment(
+          project.id,
+          {
+            branch,
+            commitHash,
+            commitMessage: `${commitMessage} (by ${author})`,
+            environment,
+          },
+        );
+        triggered.push({
+          projectId: project.id,
+          projectName: project.name,
+          deploymentId: deployment.id,
           environment,
-        },
-      );
+        });
+      }
 
       return {
         success: true,
-        message: `Automatic ${environment} deployment queued for project '${project.name}' on branch '${branch}'`,
-        deploymentId: deployment.id,
+        message:
+          triggered.length === 1
+            ? `Automatic ${triggered[0].environment} deployment queued for project '${triggered[0].projectName}' on branch '${branch}'`
+            : `Automatic deployments queued for ${triggered.length} monorepo services on branch '${branch}'`,
+        deploymentId: triggered[0]?.deploymentId,
+        deployments: triggered,
       };
     }
 
@@ -438,7 +524,7 @@ export class GithubService {
       const prTitle = payload?.pull_request?.title || 'Pull Request Preview';
       const branch = payload?.pull_request?.head?.ref || 'preview';
       const headSha =
-        payload?.pull_request?.head?.sha?.substring(0, 8) ||
+        payload?.pull_request?.head?.sha?.substring(0, 40) ||
         Math.random().toString(16).substring(2, 10);
       const author = payload?.pull_request?.user?.login || 'GitHub PR';
 
@@ -449,21 +535,29 @@ export class GithubService {
             message: 'PR closed event missing pull_request.number.',
           };
         }
-        const cleanup =
-          await this.deploymentsService.cleanupPrPreviewDeployments(
-            project.id,
-            Number(prNumber),
-            branch,
-          );
+        let totalCleaned = 0;
+        const stoppedIds: string[] = [];
+        const cancelledIds: string[] = [];
+        for (const project of verifiedProjects) {
+          const cleanup =
+            await this.deploymentsService.cleanupPrPreviewDeployments(
+              project.id,
+              Number(prNumber),
+              branch,
+            );
+          totalCleaned += cleanup.cleanedCount;
+          stoppedIds.push(...cleanup.stoppedDeploymentIds);
+          cancelledIds.push(...cleanup.cancelledDeploymentIds);
+        }
         this.logger.log(
-          `GitHub PR #${prNumber} closed for repo ${repoFullName}; cleaned ${cleanup.cleanedCount} preview deployment(s).`,
+          `GitHub PR #${prNumber} closed for repo ${repoFullName}; cleaned ${totalCleaned} preview deployment(s) across ${verifiedProjects.length} service(s).`,
         );
         return {
           success: true,
-          message: `PR #${prNumber} closed. Cleaned up ${cleanup.cleanedCount} preview deployment(s) and removed preview proxy route.`,
-          cleanedDeployments: cleanup.cleanedCount,
-          stoppedDeploymentIds: cleanup.stoppedDeploymentIds,
-          cancelledDeploymentIds: cleanup.cancelledDeploymentIds,
+          message: `PR #${prNumber} closed. Cleaned up ${totalCleaned} preview deployment(s) and removed preview proxy route.`,
+          cleanedDeployments: totalCleaned,
+          stoppedDeploymentIds: stoppedIds,
+          cancelledDeploymentIds: cancelledIds,
         };
       }
 
@@ -474,25 +568,37 @@ export class GithubService {
         };
       }
 
-      this.logger.log(
-        `Received GitHub PR #${prNumber} (${action}) for repo ${repoFullName} branch ${branch} (${headSha})`,
-      );
+      const triggered: Array<{ projectId: string; projectName: string; deploymentId: string }> = [];
+      for (const project of verifiedProjects) {
+        this.logger.log(
+          `Received GitHub PR #${prNumber} (${action}) for repo ${repoFullName} -> project '${project.name}' branch ${branch} (${headSha.substring(0, 8)})`,
+        );
 
-      const deployment = await this.deploymentsService.triggerDeployment(
-        project.id,
-        {
-          branch,
-          commitHash: headSha,
-          commitMessage: `PR #${prNumber}: ${prTitle} (by @${author})`,
-          environment: 'PREVIEW',
-          prNumber,
-        },
-      );
+        const deployment = await this.deploymentsService.triggerDeployment(
+          project.id,
+          {
+            branch,
+            commitHash: headSha,
+            commitMessage: `PR #${prNumber}: ${prTitle} (by @${author})`,
+            environment: 'PREVIEW',
+            prNumber,
+          },
+        );
+        triggered.push({
+          projectId: project.id,
+          projectName: project.name,
+          deploymentId: deployment.id,
+        });
+      }
 
       return {
         success: true,
-        message: `Automatic PREVIEW deployment queued for PR #${prNumber} on project '${project.name}'`,
-        deploymentId: deployment.id,
+        message:
+          triggered.length === 1
+            ? `Automatic PREVIEW deployment queued for PR #${prNumber} on project '${triggered[0].projectName}'`
+            : `Automatic PREVIEW deployments queued for PR #${prNumber} across ${triggered.length} monorepo services`,
+        deploymentId: triggered[0]?.deploymentId,
+        deployments: triggered,
       };
     }
 

@@ -172,4 +172,21 @@ test.describe('Semay Happy Path E2E', () => {
     await page.waitForURL(/\/new\?template=nextjs/);
     await expect(page.locator('input[value="semay-nextjs-app"]')).toBeVisible();
   });
+
+  test('non-mocked API integration: verifies live /health and rejects invalid /login credentials', async ({ page, request }) => {
+    const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001/api/v1';
+    const health = await request.get(`${apiBase}/health`);
+    test.skip(!health.ok(), 'Live Semay API is not running on port 3001');
+
+    const body = await health.json();
+    expect(body.status).toBe('ok');
+
+    await page.goto('/login');
+    await page.fill('input[type="email"]', 'nonexistent-e2e@semay.et');
+    await page.fill('input[type="password"]', 'WrongPassword123!');
+    await page.click('button[type="submit"]');
+    await expect(page.getByText(/invalid|credentials|not found/i)).toBeVisible({
+      timeout: 10_000,
+    });
+  });
 });

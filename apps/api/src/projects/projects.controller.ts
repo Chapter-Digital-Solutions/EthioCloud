@@ -15,12 +15,14 @@ import { CreateProjectDto } from './dto/create-project.dto';
 import { UpdateProjectDto } from './dto/update-project.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { OrgRoleGuard, RequireRole } from '../auth/guards/org-role.guard';
+import { DeployRateLimitGuard } from '../common/guards/deploy-rate-limit.guard';
 
 @UseGuards(JwtAuthGuard, OrgRoleGuard)
 @Controller('projects')
 export class ProjectsController {
   constructor(private readonly projectsService: ProjectsService) {}
 
+  @UseGuards(DeployRateLimitGuard)
   @Post()
   @RequireRole('OWNER', 'DEVELOPER')
   create(@Request() req: any, @Body() createProjectDto: CreateProjectDto) {
@@ -65,6 +67,21 @@ export class ProjectsController {
     );
   }
 
+  @Get('metrics/logs')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  getMetricsLogs(
+    @Request() req: any,
+    @Query('range') range?: string,
+    @Query('projectId') projectId?: string,
+  ) {
+    return this.projectsService.getMetricsLogs(
+      req.user.id,
+      range,
+      projectId,
+      req.organizationId,
+    );
+  }
+
   @Get(':id')
   @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
   findOne(@Request() req: any, @Param('id') id: string) {
@@ -92,12 +109,14 @@ export class ProjectsController {
     return this.projectsService.stop(req.user.id, id, req.organizationId);
   }
 
+  @UseGuards(DeployRateLimitGuard)
   @Post(':id/start')
   @RequireRole('OWNER', 'DEVELOPER')
   start(@Request() req: any, @Param('id') id: string) {
     return this.projectsService.start(req.user.id, id, req.organizationId);
   }
 
+  @UseGuards(DeployRateLimitGuard)
   @Post(':id/restart')
   @RequireRole('OWNER', 'DEVELOPER')
   restart(@Request() req: any, @Param('id') id: string) {

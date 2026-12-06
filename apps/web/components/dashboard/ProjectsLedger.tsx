@@ -95,7 +95,10 @@ export function ProjectsLedger({
             <tbody className="divide-y divide-[var(--border-hairline)]">
               {filtered.map((proj) => {
                 const latest = proj.deployments?.[0];
-                const rawStatus = latest?.status || proj.status || "ACTIVE";
+                const rawStatus =
+                  (proj.status || "").toUpperCase() === "STOPPED"
+                    ? "STOPPED"
+                    : latest?.status || proj.status || "ACTIVE";
                 const statusLabel = formatStatusLabel(rawStatus);
                 const isHealthy = statusLabel === "Live";
                 const isErr = statusLabel === "Error";

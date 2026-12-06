@@ -109,35 +109,85 @@ export class BillingService implements OnModuleInit {
     return plans;
   }
 
-  async getOrCreateSubscription(userId: string, organizationId?: string) {
-    let sub: any = null;
-    if (
-      organizationId &&
-      typeof this.prisma.subscription.findFirst === 'function'
-    ) {
-      sub = await this.prisma.subscription.findFirst({
+  private async upsertWorkspaceSubscription(
+    userId: string,
+    organizationId: string | undefined,
+    data: {
+      planId: string;
+      status: string;
+      provider: string;
+      currentPeriodStart?: Date;
+      currentPeriodEnd: Date | null;
+    },
+    includePlan = false,
+  ) {
+    if (organizationId) {
+      return this.prisma.subscription.upsert({
         where: { organizationId },
-        include: { plan: true },
+        update: data,
+        create: {
+          userId,
+          organizationId,
+          ...data,
+        },
+        ...(includePlan ? { include: { plan: true } } : {}),
       });
     }
 
-    if (!sub) {
+    const existing =
+      typeof this.prisma.subscription.findFirst === 'function'
+        ? await this.prisma.subscription.findFirst({
+            where: { userId, organizationId: null },
+          })
+        : null;
+
+    if (existing && typeof this.prisma.subscription.update === 'function') {
+      return this.prisma.subscription.update({
+        where: { id: existing.id },
+        data,
+        ...(includePlan ? { include: { plan: true } } : {}),
+      });
+    }
+
+    return this.prisma.subscription.create({
+      data: {
+        userId,
+        ...data,
+      },
+      ...(includePlan ? { include: { plan: true } } : {}),
+    });
+  }
+
+  async getOrCreateSubscription(userId: string, organizationId?: string) {
+    let sub: any = null;
+    if (organizationId) {
       sub = await this.prisma.subscription.findUnique({
-        where: { userId },
+        where: { organizationId },
         include: { plan: true },
       });
+
       if (
-        sub &&
-        organizationId &&
-        !sub.organizationId &&
+        !sub &&
+        typeof this.prisma.subscription.findFirst === 'function' &&
         typeof this.prisma.subscription.update === 'function'
       ) {
-        sub = await this.prisma.subscription.update({
-          where: { id: sub.id },
-          data: { organizationId },
+        const legacySub = await this.prisma.subscription.findFirst({
+          where: { userId, organizationId: null },
           include: { plan: true },
         });
+        if (legacySub) {
+          sub = await this.prisma.subscription.update({
+            where: { id: legacySub.id },
+            data: { organizationId },
+            include: { plan: true },
+          });
+        }
       }
+    } else if (typeof this.prisma.subscription.findFirst === 'function') {
+      sub = await this.prisma.subscription.findFirst({
+        where: { userId, organizationId: null },
+        include: { plan: true },
+      });
     }
 
     if (!sub) {
@@ -228,7 +278,7 @@ export class BillingService implements OnModuleInit {
           select: { sizeMb: true, usedMb: true },
         }),
         this.prisma.paymentTransaction.findMany({
-          where: { userId },
+          where: organizationId ? { organizationId } : { userId },
           orderBy: { createdAt: 'desc' },
           take: 10,
         }),
@@ -325,7 +375,12 @@ export class BillingService implements OnModuleInit {
     }
   }
 
-  async assertCanCreateDatabase(userId: string, organizationId?: string) {
+  async assertCanCreateDatabase(
+    userId: string,
+    organizationId?: string,
+    requestedMemoryMb?: number,
+    requestedCpu?: number,
+  ) {
     const sub = await this.getOrCreateSubscription(userId, organizationId);
     const plan = sub.plan;
 
@@ -338,6 +393,8 @@ export class BillingService implements OnModuleInit {
         `Database limit reached for your ${plan.name} plan (${currentDbs}/${plan.maxDatabases}). Upgrade your plan to provision managed databases.`,
       );
     }
+
+    this.assertResourceWithinPlan(plan, requestedMemoryMb, requestedCpu);
   }
 
   async assertCanAllocateStorage(
@@ -539,25 +596,18 @@ export class BillingService implements OnModuleInit {
     }
 
     if (plan.priceEtb === 0) {
-      const sub = await this.prisma.subscription.upsert({
-        where: { userId },
-        update: {
+      const sub = await this.upsertWorkspaceSubscription(
+        userId,
+        organizationId,
+        {
           planId: plan.id,
-          ...(organizationId ? { organizationId } : {}),
           status: 'ACTIVE',
           provider: 'FREE',
           currentPeriodStart: new Date(),
           currentPeriodEnd: null,
         },
-        create: {
-          userId,
-          ...(organizationId ? { organizationId } : {}),
-          planId: plan.id,
-          status: 'ACTIVE',
-          provider: 'FREE',
-        },
-        include: { plan: true },
-      });
+        true,
+      );
 
       return {
         upgraded: true,
@@ -677,6 +727,7 @@ export class BillingService implements OnModuleInit {
     const transaction = await this.prisma.paymentTransaction.create({
       data: {
         userId,
+        ...(organizationId ? { organizationId } : {}),
         planId: plan.id,
         txRef,
         amountEtb: plan.priceEtb,
@@ -865,27 +916,20 @@ export class BillingService implements OnModuleInit {
       periodStart.getTime() + 30 * 24 * 60 * 60 * 1000,
     );
 
-    const sub = await this.prisma.subscription.upsert({
-      where: { userId: tx.userId },
-      update: {
+    const sub = await this.upsertWorkspaceSubscription(
+      tx.userId,
+      tx.organizationId ?? undefined,
+      {
         planId: tx.planId,
         status: 'ACTIVE',
         provider: tx.provider,
         currentPeriodStart: periodStart,
         currentPeriodEnd: periodEnd,
       },
-      create: {
-        userId: tx.userId,
-        planId: tx.planId,
-        status: 'ACTIVE',
-        provider: tx.provider,
-        currentPeriodStart: periodStart,
-        currentPeriodEnd: periodEnd,
-      },
-    });
+    );
 
     void this.activity?.recordAudit({
-      organizationId: sub?.organizationId ?? null,
+      organizationId: sub?.organizationId ?? tx.organizationId ?? null,
       actorUserId: tx.userId,
       category: 'billing',
       action: 'PLAN_UPGRADED',
@@ -894,7 +938,7 @@ export class BillingService implements OnModuleInit {
     });
     void this.activity?.notifyUser({
       userId: tx.userId,
-      organizationId: sub?.organizationId ?? null,
+      organizationId: sub?.organizationId ?? tx.organizationId ?? null,
       category: 'billing',
       title: `Subscription upgraded to ${tx.planId}`,
       subtitle: `Payment verified via ${tx.provider} (${tx.amountEtb} ETB)`,
@@ -1067,10 +1111,16 @@ export class BillingService implements OnModuleInit {
   async simulateSandboxPayment(
     userId: string,
     txRef: string,
-    _organizationId?: string,
+    organizationId?: string,
+    telebirrPhone?: string,
   ) {
     const tx = await this.prisma.paymentTransaction.findFirst({
-      where: { txRef, userId },
+      where: organizationId
+        ? {
+            txRef,
+            OR: [{ organizationId }, { userId, organizationId: null }],
+          }
+        : { txRef, userId },
     });
     if (!tx) {
       throw new NotFoundException(`Transaction '${txRef}' not found.`);
@@ -1089,6 +1139,7 @@ export class BillingService implements OnModuleInit {
         trade_status: 'Completed',
         total_amount: String(tx.amountEtb),
         trans_currency: tx.currency,
+        ...(telebirrPhone ? { msisdn: telebirrPhone } : {}),
         payment_order_id: `TB-SANDBOX-${crypto.randomBytes(4).toString('hex').toUpperCase()}`,
       });
       const signature = crypto
@@ -1134,10 +1185,15 @@ export class BillingService implements OnModuleInit {
   async verifyTransaction(
     userId: string,
     txRef: string,
-    _organizationId?: string,
+    organizationId?: string,
   ) {
     const tx = await this.prisma.paymentTransaction.findFirst({
-      where: { txRef, userId },
+      where: organizationId
+        ? {
+            txRef,
+            OR: [{ organizationId }, { userId, organizationId: null }],
+          }
+        : { txRef, userId },
     });
     if (!tx) {
       throw new NotFoundException(`Transaction '${txRef}' not found.`);

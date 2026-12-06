@@ -131,6 +131,7 @@ export default function NewProject() {
   const [outputDir, setOutputDir] = useState(".next");
   const [rootDir, setRootDir] = useState("");
   const [runtimeVersion, setRuntimeVersion] = useState("node:20");
+  const [port, setPort] = useState("3000");
 
   const [cpuLimit, setCpuLimit] = useState(0.5);
   const [memoryLimitMb, setMemoryLimitMb] = useState(512);
@@ -161,6 +162,7 @@ export default function NewProject() {
     const tplStart = params.get("startCommand");
     const tplOutput = params.get("outputDirectory");
     const tplRuntime = params.get("runtimeVersion");
+    const tplPort = params.get("port");
 
     if (tplName) setProjectName(tplName);
     if (tplFramework) setFramework(tplFramework);
@@ -170,6 +172,7 @@ export default function NewProject() {
     if (tplStart !== null) setStartCommand(tplStart);
     if (tplOutput !== null) setOutputDir(tplOutput);
     if (tplRuntime) setRuntimeVersion(tplRuntime);
+    if (tplPort) setPort(tplPort);
     if (tplName || tplFramework || tplAppType) {
       setShowBuildOverrides(true);
     }
@@ -360,14 +363,13 @@ export default function NewProject() {
         outputDirectory: outputDir,
         rootDirectory: rootDir,
         runtimeVersion,
+        port: Number(port) || 3000,
         cpuLimit: Number(cpuLimit),
         memoryLimitMb: Number(memoryLimitMb),
+        databaseId: attachDbId || undefined,
         envVars,
       });
       const projectId = res.data?.id ?? res.data?.data?.id;
-      if (attachDbId && projectId) {
-        await api.post(`/databases/${attachDbId}/attach`, { projectId }).catch(() => {});
-      }
       window.location.href = `/projects/${projectId}`;
     } catch (err: unknown) {
       const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
@@ -801,7 +803,7 @@ export default function NewProject() {
                       className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
                     />
                   </div>
-                  <div className="space-y-1 sm:col-span-2">
+                  <div className="space-y-1">
                     <label className="block font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
                       Root Directory (Monorepo subfolder)
                     </label>
@@ -810,6 +812,20 @@ export default function NewProject() {
                       value={rootDir}
                       onChange={(e) => setRootDir(e.target.value)}
                       placeholder="./ or apps/web"
+                      className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                      App Listening Port
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={65535}
+                      value={port}
+                      onChange={(e) => setPort(e.target.value)}
+                      placeholder="3000"
                       className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
                     />
                   </div>

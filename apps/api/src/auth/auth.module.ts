@@ -11,6 +11,7 @@ import { GoogleStrategy } from './strategies/google.strategy';
 import { GithubStrategy } from './strategies/github.strategy';
 import { GoogleOauthGuard } from './guards/google-oauth.guard';
 import { GithubOauthGuard } from './guards/github-oauth.guard';
+import { resolveJwtSecret } from '../common/config/secrets';
 
 @Module({
   imports: [
@@ -18,7 +19,7 @@ import { GithubOauthGuard } from './guards/github-oauth.guard';
     PassportModule,
     JwtModule.registerAsync({
       useFactory: () => ({
-        secret: process.env.JWT_SECRET || 'semay-super-secret-key-2026',
+        secret: resolveJwtSecret(),
         signOptions: {
           expiresIn: (process.env.JWT_ACCESS_EXPIRES_IN || '15m') as any,
         },

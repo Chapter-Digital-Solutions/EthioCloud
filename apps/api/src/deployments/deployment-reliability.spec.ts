@@ -228,4 +228,126 @@ describe('Deployment Reliability, Auto-Detection & Rollback', () => {
       data: { containerId: 'restored-container' },
     });
   });
+
+  it('rollbackToImage injects --env-file, cleans temp env file, and syncs custom domains; concurrent builds isolate workspaces', async () => {
+    const proxyMock = {
+      ...mockProxy,
+      registerRoute: jest.fn().mockResolvedValue(true),
+      registerRedirect: jest.fn().mockResolvedValue(true),
+    };
+    const runner = new AppRunnerService(proxyMock);
+    jest
+      .spyOn(runner, 'ensureProjectNetwork')
+      .mockResolvedValue('semay-net-p2');
+    jest.spyOn(runner as any, 'findFreePort').mockResolvedValue(4222);
+    jest.spyOn(runner as any, 'checkPortHealthy').mockResolvedValue(true);
+    jest.spyOn(runner, 'stopApp').mockResolvedValue();
+
+    let capturedCmd = '';
+    let envFileContentDuringRun = '';
+    jest
+      .spyOn(runner as any, 'execCapture')
+      .mockImplementation(async (cmd: string) => {
+        capturedCmd = cmd;
+        const match = cmd.match(/--env-file "([^"]+)"/);
+        if (match?.[1] && fs.existsSync(match[1])) {
+          envFileContentDuringRun = fs.readFileSync(match[1], 'utf8');
+        }
+        return 'ctr-rb-1';
+      });
+
+    await runner.rollbackToImage(
+      {
+        id: 'p2',
+        name: 'shop',
+        appType: 'BACKEND',
+        port: 3000,
+        containerId: 'ctr-old',
+        envVars: [
+          {
+            key: 'DATABASE_URL',
+            value: 'postgresql://u:p@semay-db-shop:5432/db',
+          },
+        ],
+        domains: [
+          { domain: 'shop.et', redirectTo: null },
+          {
+            domain: 'www.shop.et',
+            redirectTo: 'shop.et',
+            redirectStatusCode: 301,
+          },
+        ],
+      },
+      'semay/shop:dep123',
+    );
+
+    expect(capturedCmd).toContain('--env-file ');
+    expect(envFileContentDuringRun).toContain(
+      'DATABASE_URL=postgresql://u:p@semay-db-shop:5432/db',
+    );
+    expect(envFileContentDuringRun).toContain('PORT=3000');
+    expect(proxyMock.registerRoute).toHaveBeenCalledWith('shop.localhost', 4222);
+    expect(proxyMock.registerRoute).toHaveBeenCalledWith('shop.et', 4222);
+    expect(proxyMock.registerRedirect).toHaveBeenCalledWith(
+      'www.shop.et',
+      'shop.et',
+      301,
+    );
+
+    // Verify concurrent builds get isolated build directories
+    const dirA = await runner.prepareProjectWorkspace(
+      { name: 'shop' },
+      'main',
+      null,
+      () => {},
+      'dep-aaa111',
+    );
+    const dirB = await runner.prepareProjectWorkspace(
+      { name: 'shop' },
+      'pr-12',
+      null,
+      () => {},
+      'dep-bbb222',
+    );
+    try {
+      expect(dirA).not.toBe(dirB);
+      expect(path.basename(dirA)).toBe('shop-dep-aaa111');
+      expect(path.basename(dirB)).toBe('shop-dep-bbb222');
+    } finally {
+      fs.rmSync(dirA, { recursive: true, force: true });
+      fs.rmSync(dirB, { recursive: true, force: true });
+    }
+  });
+
+  it('uses container running check instead of HTTP port probe for WORKER and CRON_JOB services', async () => {
+    const runner = new AppRunnerService(mockProxy);
+    const httpSpy = jest.spyOn(runner as any, 'checkPortHealthy');
+    const execCaptureSpy = jest
+      .spyOn(runner as any, 'execCapture')
+      .mockResolvedValue('true\n');
+
+    const ok = await (runner as any).verifyContainerHealthy(
+      'worker-ctr-1',
+      4555,
+      '/',
+      'WORKER',
+      () => {},
+    );
+    expect(ok).toBe(true);
+    expect(httpSpy).not.toHaveBeenCalled();
+    expect(execCaptureSpy).toHaveBeenCalledWith(
+      'docker inspect -f "{{.State.Running}}" worker-ctr-1',
+      expect.any(String),
+    );
+
+    execCaptureSpy.mockResolvedValueOnce('false\n');
+    const crashed = await (runner as any).verifyContainerHealthy(
+      'cron-ctr-1',
+      4556,
+      '/',
+      'CRON_JOB',
+      () => {},
+    );
+    expect(crashed).toBe(false);
+  });
 });

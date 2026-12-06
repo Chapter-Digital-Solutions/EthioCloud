@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback, use } from "react";
 import Link from "next/link";
 import { api } from "../../../lib/api";
+import { useOrgRole } from "../../../hooks/useOrgRole";
 import {
   ArrowLeft,
   HardDrive,
@@ -36,7 +37,7 @@ interface StorageBucket {
   sizeMb: number;
   usedMb: number;
   accessKey: string;
-  secretKey: string;
+  secretKey?: string;
   endpointUrl: string;
   isPublic: boolean;
   createdAt: string;
@@ -45,6 +46,7 @@ interface StorageBucket {
 
 export default function BucketExplorer({ params }: { params: Promise<{ id: string }> }) {
   const resolvedParams = use(params);
+  const { canMutate } = useOrgRole();
   const [bucket, setBucket] = useState<StorageBucket | null>(null);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
@@ -62,6 +64,11 @@ export default function BucketExplorer({ params }: { params: Promise<{ id: strin
       const res = await api.get(`/storage/buckets/${resolvedParams.id}`);
       setBucket(res.data);
     } catch (err: any) {
+      if (err?.response?.status === 401) {
+        localStorage.removeItem("user");
+        window.location.href = "/login";
+        return;
+      }
       console.error("Failed to load bucket", err);
     } finally {
       setLoading(false);
@@ -222,28 +229,30 @@ export default function BucketExplorer({ params }: { params: Promise<{ id: strin
           {/* Left Column: File Explorer (8 cols) */}
           <div className="lg:col-span-8 space-y-6">
             {/* Upload Box */}
-            <div className="bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-md p-5  space-y-4">
-              <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                <Upload className="w-4 h-4 text-[#10B981]" />
-                Upload New Object
-              </h3>
+            {canMutate && (
+              <div className="bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-md p-5  space-y-4">
+                <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                  <Upload className="w-4 h-4 text-[#10B981]" />
+                  Upload New Object
+                </h3>
 
-              <form onSubmit={handleUpload} className="flex flex-col sm:flex-row items-center gap-3">
-                <input
-                  type="file"
-                  onChange={(e) => setSelectedFile(e.target.files?.[0] || null)}
-                  className="w-full text-xs text-[var(--text-muted)] file:mr-4 file:py-2 file:px-4 file:rounded-md file:border-0 file:text-xs file:font-semibold file:bg-blue-600/20 file:text-[#10B981] hover:file:bg-blue-600/30 cursor-pointer"
-                />
-                <button
-                  type="submit"
-                  disabled={uploading || !selectedFile}
-                  className="w-full sm:w-auto flex-shrink-0 flex items-center justify-center gap-2 px-5 py-2.5 rounded-md semay-btn-primary disabled:opacity-50 text-white font-semibold text-xs transition shadow-lg shadow-blue-600/30 cursor-pointer"
-                >
-                  <Upload className="w-3.5 h-3.5" />
-                  <span>{uploading ? "Uploading..." : "Upload File"}</span>
-                </button>
-              </form>
-            </div>
+                <form onSubmit={handleUpload} className="flex flex-col sm:flex-row items-center gap-3">
+                  <input
+                    type="file"
+                    onChange={(e) => setSelectedFile(e.target.files?.[0] || null)}
+                    className="w-full text-xs text-[var(--text-muted)] file:mr-4 file:py-2 file:px-4 file:rounded-md file:border-0 file:text-xs file:font-semibold file:bg-blue-600/20 file:text-[#10B981] hover:file:bg-blue-600/30 cursor-pointer"
+                  />
+                  <button
+                    type="submit"
+                    disabled={uploading || !selectedFile}
+                    className="w-full sm:w-auto flex-shrink-0 flex items-center justify-center gap-2 px-5 py-2.5 rounded-md semay-btn-primary disabled:opacity-50 text-white font-semibold text-xs transition shadow-lg shadow-blue-600/30 cursor-pointer"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{uploading ? "Uploading..." : "Upload File"}</span>
+                  </button>
+                </form>
+              </div>
+            )}
 
             {/* Objects Table */}
             <div className="bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-md p-5  space-y-4">
@@ -319,13 +328,15 @@ export default function BucketExplorer({ params }: { params: Promise<{ id: strin
                                 >
                                   <ExternalLink className="w-3.5 h-3.5" />
                                 </button>
-                                <button
-                                  onClick={() => handleDeleteFile(file.key)}
-                                  className="p-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-400 transition"
-                                  title="Delete File"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
+                                {canMutate && (
+                                  <button
+                                    onClick={() => handleDeleteFile(file.key)}
+                                    className="p-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-400 transition"
+                                    title="Delete File"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
                               </div>
                             </td>
                           </tr>
@@ -361,58 +372,74 @@ export default function BucketExplorer({ params }: { params: Promise<{ id: strin
             </div>
 
             {/* S3 API Connection Secrets Card */}
-            <div className="bg-[var(--bg-surface)] border border-[#10B981]/30 rounded-md p-5  space-y-3">
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                  <Key className="w-4 h-4 text-[#10B981]" />
-                  S3 API Credentials
-                </h3>
-                <button
-                  onClick={() => setShowSecret(!showSecret)}
-                  className="text-[var(--text-muted)] hover:text-white"
-                  title={showSecret ? "Hide Secrets" : "Reveal Secrets"}
-                >
-                  {showSecret ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
+            {canMutate && (
+              <div className="bg-[var(--bg-surface)] border border-[#10B981]/30 rounded-md p-5  space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                    <Key className="w-4 h-4 text-[#10B981]" />
+                    S3 API Credentials
+                  </h3>
+                  {bucket.secretKey && (
+                    <button
+                      onClick={() => setShowSecret(!showSecret)}
+                      className="text-[var(--text-muted)] hover:text-white"
+                      title={showSecret ? "Hide Secrets" : "Reveal Secrets"}
+                    >
+                      {showSecret ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  )}
+                </div>
+                <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+                  Use these credentials in your Next.js, Node.js, Python, or Go applications with standard AWS S3 SDKs (<code className="text-[var(--text-primary)]">forcePathStyle: true</code>):
+                </p>
+
+                <div className="space-y-2.5 text-xs font-mono">
+                  <div>
+                    <p className="text-[10px] text-[var(--text-muted)] uppercase font-bold">S3_ENDPOINT</p>
+                    <div className="flex items-center justify-between p-2 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--text-primary)] text-[11px] mt-0.5">
+                      <span className="truncate mr-2">{bucket.endpointUrl}</span>
+                      <button onClick={() => copyText(bucket.endpointUrl, "ep")}>
+                        {copiedKey === "ep" ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3 text-[var(--text-muted)]" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <p className="text-[10px] text-[var(--text-muted)] uppercase font-bold">S3_BUCKET</p>
+                    <div className="flex items-center justify-between p-2 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--text-primary)] text-[11px] mt-0.5">
+                      <span className="truncate mr-2">{bucket.name}</span>
+                      <button onClick={() => copyText(bucket.name, "bk")}>
+                        {copiedKey === "bk" ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3 text-[var(--text-muted)]" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <p className="text-[10px] text-[var(--text-muted)] uppercase font-bold">S3_ACCESS_KEY</p>
+                    <div className="flex items-center justify-between p-2 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--text-primary)] text-[11px] mt-0.5">
+                      <span className="truncate mr-2">{bucket.accessKey}</span>
+                      <button onClick={() => copyText(bucket.accessKey, "ak")}>
+                        {copiedKey === "ak" ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3 text-[var(--text-muted)]" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  {bucket.secretKey && (
+                    <div>
+                      <p className="text-[10px] text-[var(--text-muted)] uppercase font-bold">S3_SECRET_KEY</p>
+                      <div className="flex items-center justify-between p-2 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--text-primary)] text-[11px] mt-0.5">
+                        <span className="truncate mr-2">
+                          {showSecret ? bucket.secretKey : "••••••••••••••••••••••••"}
+                        </span>
+                        <button onClick={() => copyText(bucket.secretKey!, "sk")}>
+                          {copiedKey === "sk" ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3 text-[var(--text-muted)]" />}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
               </div>
-              <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
-                Use these credentials in your Next.js, Node.js, Python, or Go applications with standard AWS S3 SDKs:
-              </p>
-
-              <div className="space-y-2.5 text-xs font-mono">
-                <div>
-                  <p className="text-[10px] text-[var(--text-muted)] uppercase font-bold">S3_ENDPOINT</p>
-                  <div className="flex items-center justify-between p-2 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--text-primary)] text-[11px] mt-0.5">
-                    <span className="truncate mr-2">{bucket.endpointUrl}</span>
-                    <button onClick={() => copyText(bucket.endpointUrl, "ep")}>
-                      {copiedKey === "ep" ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3 text-[var(--text-muted)]" />}
-                    </button>
-                  </div>
-                </div>
-
-                <div>
-                  <p className="text-[10px] text-[var(--text-muted)] uppercase font-bold">S3_ACCESS_KEY</p>
-                  <div className="flex items-center justify-between p-2 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--text-primary)] text-[11px] mt-0.5">
-                    <span className="truncate mr-2">{bucket.accessKey}</span>
-                    <button onClick={() => copyText(bucket.accessKey, "ak")}>
-                      {copiedKey === "ak" ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3 text-[var(--text-muted)]" />}
-                    </button>
-                  </div>
-                </div>
-
-                <div>
-                  <p className="text-[10px] text-[var(--text-muted)] uppercase font-bold">S3_SECRET_KEY</p>
-                  <div className="flex items-center justify-between p-2 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--text-primary)] text-[11px] mt-0.5">
-                    <span className="truncate mr-2">
-                      {showSecret ? bucket.secretKey : "••••••••••••••••••••••••"}
-                    </span>
-                    <button onClick={() => copyText(bucket.secretKey, "sk")}>
-                      {copiedKey === "sk" ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3 text-[var(--text-muted)]" />}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
+            )}
           </div>
         </div>
       </div>

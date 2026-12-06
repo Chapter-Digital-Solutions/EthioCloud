@@ -8,7 +8,7 @@ import * as http from 'http';
 import * as net from 'net';
 import * as path from 'path';
 import * as fs from 'fs';
-import { spawn } from 'child_process';
+import { execFile, spawn } from 'child_process';
 import { ProxyService } from '../domains/proxy.service';
 
 interface RunningContainer {
@@ -311,14 +311,95 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
+  private async verifyContainerHealthy(
+    containerId: string,
+    hostPort: number,
+    healthPath: string,
+    appType: string | undefined,
+    onLog: (msg: string) => void,
+  ): Promise<boolean> {
+    if (appType === 'WORKER' || appType === 'CRON_JOB') {
+      onLog(
+        `[HEALTH] Checking background ${appType} container process status...`,
+      );
+      for (let i = 0; i < 3; i++) {
+        await new Promise((r) => setTimeout(r, 1000));
+        try {
+          const state = (
+            await this.execCapture(
+              `docker inspect -f "{{.State.Running}}" ${containerId}`,
+              this.buildsDir,
+            )
+          )
+            .trim()
+            .toLowerCase();
+          if (state !== 'true') {
+            return false;
+          }
+        } catch {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    onLog(`[HEALTH] Probing http://localhost:${hostPort}${healthPath}...`);
+    for (let i = 0; i < 20; i++) {
+      await new Promise((r) => setTimeout(r, 1000));
+      if (await this.checkPortHealthy(hostPort, healthPath)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async renameProjectProxyRoute(
+    projectId: string,
+    oldName: string,
+    newName: string,
+    containerId?: string | null,
+  ): Promise<boolean> {
+    const oldHost = this.proxy.getSubdomainHost(oldName);
+    const newHost = this.proxy.getSubdomainHost(newName);
+    await this.proxy.removeRoute(oldHost).catch(() => {});
+
+    let hostPort = this.runningApps.get(projectId)?.port || null;
+    if (!hostPort && containerId) {
+      try {
+        const portOut = await this.execCapture(
+          `docker port ${containerId}`,
+          this.buildsDir,
+        );
+        const match = portOut.match(/:(\d+)\b/);
+        if (match) hostPort = Number(match[1]);
+      } catch {}
+    }
+    if (!hostPort) return false;
+
+    const routed = await this.proxy.registerRoute(newHost, hostPort);
+    const existing = this.runningApps.get(projectId);
+    if (existing) {
+      existing.projectName = newName;
+      existing.publicUrl = routed
+        ? this.proxy.getPublicUrl(newName, hostPort)
+        : existing.publicUrl;
+    }
+    return routed;
+  }
+
   async prepareProjectWorkspace(
     project: any,
     branch = 'main',
     gitToken?: string | null,
     onLog: (msg: string) => void = () => {},
+    buildKey?: string,
+    commitHash?: string,
   ): Promise<string> {
     const safeName = project.name.toLowerCase().replace(/[^a-z0-9_-]/g, '_');
-    const projectDir = path.resolve(this.buildsDir, safeName);
+    const folderName = buildKey
+      ? `${safeName}-${buildKey.replace(/[^a-z0-9_-]/gi, '')}`
+      : safeName;
+    const projectDir = path.resolve(this.buildsDir, folderName);
 
     if (!project.repositoryUrl) {
       onLog(
@@ -381,6 +462,39 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
+    if (
+      commitHash &&
+      /^[0-9a-fA-F]{7,40}$/.test(commitHash.trim()) &&
+      fs.existsSync(path.join(projectDir, '.git'))
+    ) {
+      const targetCommit = commitHash.trim();
+      onLog(`[GIT] Checking out pinned commit '${targetCommit}'...`);
+      try {
+        await this.execCommand(
+          `git -C "${projectDir}" fetch --depth 1 origin ${targetCommit}`,
+          projectDir,
+          onLog,
+        );
+      } catch {
+        await this.execCommand(
+          `git -C "${projectDir}" fetch --unshallow`,
+          projectDir,
+          onLog,
+        ).catch(() =>
+          this.execCommand(
+            `git -C "${projectDir}" fetch origin`,
+            projectDir,
+            onLog,
+          ),
+        );
+      }
+      await this.execCommand(
+        `git -C "${projectDir}" checkout --force ${targetCommit}`,
+        projectDir,
+        onLog,
+      );
+    }
+
     return projectDir;
   }
 
@@ -416,11 +530,62 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
-    if (
-      fw.includes('python') ||
-      fw.includes('fastapi') ||
-      fw.includes('django')
-    ) {
+    if (fw.includes('django')) {
+      fs.writeFileSync(
+        path.resolve(projectDir, 'requirements.txt'),
+        'Django==5.1.4\n',
+      );
+      fs.writeFileSync(
+        path.resolve(projectDir, 'manage.py'),
+        `#!/usr/bin/env python
+import os
+import sys
+
+def main():
+    os.environ.setdefault("DJANGO_SETTINGS_MODULE", "semay_site.settings")
+    from django.core.management import execute_from_command_line
+    execute_from_command_line(sys.argv)
+
+if __name__ == "__main__":
+    main()
+`,
+      );
+      const sitePkg = path.resolve(projectDir, 'semay_site');
+      fs.mkdirSync(sitePkg, { recursive: true });
+      fs.writeFileSync(path.resolve(sitePkg, '__init__.py'), '');
+      fs.writeFileSync(
+        path.resolve(sitePkg, 'settings.py'),
+        `SECRET_KEY = "semay-starter-key"
+DEBUG = False
+ALLOWED_HOSTS = ["*"]
+ROOT_URLCONF = "semay_site.urls"
+WSGI_APPLICATION = "semay_site.wsgi.application"
+`,
+      );
+      fs.writeFileSync(
+        path.resolve(sitePkg, 'urls.py'),
+        `from django.http import JsonResponse
+from django.urls import path
+
+def home(_request):
+    return JsonResponse({"status": "ok", "service": "${project.name}", "framework": "django", "platform": "Semay"})
+
+urlpatterns = [path("", home)]
+`,
+      );
+      fs.writeFileSync(
+        path.resolve(sitePkg, 'wsgi.py'),
+        `import os
+from django.core.wsgi import get_wsgi_application
+os.environ.setdefault("DJANGO_SETTINGS_MODULE", "semay_site.settings")
+application = get_wsgi_application()
+`,
+      );
+      onLog('[TEMPLATE] Scaffolded Django Python starter (manage.py).');
+      return;
+    }
+
+    if (fw.includes('python') || fw.includes('fastapi')) {
       fs.writeFileSync(
         path.resolve(projectDir, 'requirements.txt'),
         'fastapi==0.115.6\nuvicorn==0.34.0\n',
@@ -731,6 +896,7 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
     options?: {
       environment?: string;
       prNumber?: number;
+      commitHash?: string;
       deploymentId?: string;
       signal?: AbortSignal;
     },
@@ -742,14 +908,27 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
     );
     const activeSignal = options?.signal || controller.signal;
 
+    const deployTag = options?.deploymentId
+      ? options.deploymentId.slice(0, 12)
+      : Date.now().toString();
+    const safeName = project.name.toLowerCase().replace(/[^a-z0-9_-]/g, '_');
+    const expectedIsolatedDir = path.resolve(
+      this.buildsDir,
+      `${safeName}-${deployTag.replace(/[^a-z0-9_-]/gi, '')}`,
+    );
     const workDir = await this.prepareProjectWorkspace(
       project,
       branch,
       gitToken,
       onLog,
+      deployTag,
+      options?.commitHash,
     );
     const workspaceBytes = this.getDirectorySizeBytes(workDir);
     if (workspaceBytes > MAX_WORKSPACE_BYTES) {
+      if (workDir === expectedIsolatedDir && fs.existsSync(workDir)) {
+        fs.rmSync(workDir, { recursive: true, force: true });
+      }
       clearTimeout(timeoutHandle);
       throw new Error('Repository exceeds the 500 MB workspace size limit.');
     }
@@ -757,6 +936,13 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
     const projectDir = project.rootDirectory
       ? path.resolve(workDir, project.rootDirectory)
       : workDir;
+    if (
+      projectDir !== workDir &&
+      !projectDir.startsWith(`${workDir}${path.sep}`)
+    ) {
+      clearTimeout(timeoutHandle);
+      throw new Error('Invalid rootDirectory outside repository workspace.');
+    }
 
     const projectNetwork = await this.ensureProjectNetwork(project.id);
     const isPreview = options?.environment === 'PREVIEW';
@@ -766,9 +952,6 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
     const oldContainerId = project.containerId;
     const hostPort = await this.findFreePort(this.nextPort);
     const safeSlug = project.name.toLowerCase().replace(/[^a-z0-9-]/g, '-');
-    const deployTag = options?.deploymentId
-      ? options.deploymentId.slice(0, 12)
-      : Date.now().toString();
     const containerName = isPreview
       ? `semay-${safeSlug}-preview-${previewTag}-${Date.now().toString().slice(-4)}`
       : `semay-${safeSlug}-${Date.now().toString().slice(-5)}`;
@@ -906,28 +1089,55 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
           } catch {}
         }
       }
-    }
-
-    onLog(`[HEALTH] Probing http://localhost:${hostPort}${healthPath}...`);
-    let healthy = false;
-    for (let i = 0; i < 20; i++) {
-      await new Promise((r) => setTimeout(r, 1000));
-      if (await this.checkPortHealthy(hostPort, healthPath)) {
-        healthy = true;
-        break;
+      if (workDir === expectedIsolatedDir && fs.existsSync(workDir)) {
+        try {
+          fs.rmSync(workDir, { recursive: true, force: true });
+        } catch {}
       }
     }
 
+    const isBackgroundService =
+      project.appType === 'WORKER' || project.appType === 'CRON_JOB';
+    const healthy = await this.verifyContainerHealthy(
+      containerId,
+      hostPort,
+      healthPath,
+      project.appType,
+      onLog,
+    );
+
     if (!healthy) {
       onLog(
-        `[ERROR] Health check failed on port ${hostPort}; removing unhealthy container ${containerId.slice(0, 12)} and aborting proxy routing.`,
+        `[ERROR] ${isBackgroundService ? 'Process' : 'Health'} check failed; removing unhealthy container ${containerId.slice(0, 12)} and aborting proxy routing.`,
       );
       try {
         await this.execCapture(`docker rm -f ${containerId}`, this.buildsDir);
       } catch {}
       throw new Error(
-        `Container health check failed on port ${hostPort}. Traffic was not routed.`,
+        isBackgroundService
+          ? `Container ${project.appType} process failed stability check.`
+          : `Container health check failed on port ${hostPort}. Traffic was not routed.`,
       );
+    }
+
+    if (isBackgroundService) {
+      onLog(
+        `[HEALTH] ${project.appType} container ${containerId.slice(0, 12)} is running (no HTTP proxy route required).`,
+      );
+      if (!isPreview && oldContainerId && oldContainerId !== containerId) {
+        await this.stopApp(project.id, oldContainerId);
+      }
+      if (!isPreview) {
+        this.runningApps.set(project.id, {
+          projectId: project.id,
+          projectName: project.name,
+          port: hostPort,
+          containerId,
+          imageName,
+          publicUrl: '',
+        });
+      }
+      return { url: '', containerId, imageName };
     }
 
     onLog(`[HEALTH] Health check passed (HTTP 200 OK on port ${hostPort}).`);
@@ -947,21 +1157,7 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
       onLog(
         `[PROXY] Live ${isPreview ? 'preview' : 'production'} subdomain routed: ${publicUrl} -> localhost:${hostPort}`,
       );
-      if (!isPreview && Array.isArray(project.domains)) {
-        for (const customDom of project.domains) {
-          if (customDom?.domain) {
-            const customRouted = await this.proxy.registerRoute(
-              customDom.domain,
-              hostPort,
-            );
-            if (customRouted) {
-              onLog(
-                `[PROXY] Synced custom domain: ${customDom.domain} -> localhost:${hostPort}`,
-              );
-            }
-          }
-        }
-      }
+      await this.syncCustomDomains(project, hostPort, isPreview, onLog);
     }
 
     if (!isPreview && oldContainerId && oldContainerId !== containerId) {
@@ -983,6 +1179,30 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
     }
 
     return { url: publicUrl, containerId, imageName };
+  }
+
+  private async syncCustomDomains(
+    project: any,
+    hostPort: number,
+    isPreview: boolean,
+    onLog: (msg: string) => void,
+  ) {
+    if (isPreview || !Array.isArray(project.domains)) return;
+    for (const customDom of project.domains) {
+      if (!customDom?.domain) continue;
+      const customRouted = customDom.redirectTo
+        ? await this.proxy.registerRedirect(
+            customDom.domain,
+            customDom.redirectTo,
+            customDom.redirectStatusCode || 301,
+          )
+        : await this.proxy.registerRoute(customDom.domain, hostPort);
+      if (customRouted) {
+        onLog(
+          `[PROXY] Synced custom domain: ${customDom.domain} -> localhost:${hostPort}`,
+        );
+      }
+    }
   }
 
   async rollbackToImage(
@@ -1007,22 +1227,46 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
     const restartPolicy = this.safeRestartPolicy(project.restartPolicy);
     const healthPath = this.normalizeHealthPath(project.healthCheckPath);
 
+    const envLines = (project.envVars || []).map(
+      (v: { key: string; value: string }) => `${v.key}=${v.value}`,
+    );
+    let envFileFlag = '';
+    let envFilePath: string | null = null;
+    if (!isStatic) {
+      envLines.push(`PORT=${containerPort}`);
+      envLines.push(`NODE_ENV=production`);
+      envFilePath = path.resolve(
+        this.buildsDir,
+        `.env.semay.rb.${safeSlug}.${Date.now()}`,
+      );
+      fs.writeFileSync(envFilePath, envLines.join('\n'));
+      envFileFlag = ` --env-file "${envFilePath}"`;
+    }
+
     onLog(
       `[ROLLBACK] Launching container from immutable image '${imageName}'...`,
     );
-    const containerId = await this.execCapture(
-      `docker run -d --name ${containerName} --network ${projectNetwork} --add-host=host.docker.internal:127.0.0.1 --cap-drop=ALL --security-opt=no-new-privileges:true --pids-limit=${pidsLimit} --memory=${memoryMb}m --cpus=${cpuLimit} --restart ${restartPolicy} -p ${hostPort}:${containerPort} ${imageName}`,
-      this.buildsDir,
-    );
-
-    let healthy = false;
-    for (let i = 0; i < 20; i++) {
-      await new Promise((r) => setTimeout(r, 1000));
-      if (await this.checkPortHealthy(hostPort, healthPath)) {
-        healthy = true;
-        break;
+    let containerId = '';
+    try {
+      containerId = await this.execCapture(
+        `docker run -d --name ${containerName} --network ${projectNetwork} --add-host=host.docker.internal:127.0.0.1 --cap-drop=ALL --security-opt=no-new-privileges:true --pids-limit=${pidsLimit} --memory=${memoryMb}m --cpus=${cpuLimit} --restart ${restartPolicy} -p ${hostPort}:${containerPort}${envFileFlag} ${imageName}`,
+        this.buildsDir,
+      );
+    } finally {
+      if (envFilePath && fs.existsSync(envFilePath)) {
+        try {
+          fs.unlinkSync(envFilePath);
+        } catch {}
       }
     }
+
+    const healthy = await this.verifyContainerHealthy(
+      containerId,
+      hostPort,
+      healthPath,
+      project.appType,
+      onLog,
+    );
 
     if (!healthy) {
       try {
@@ -1033,11 +1277,33 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
       );
     }
 
+    const isBackgroundService =
+      project.appType === 'WORKER' || project.appType === 'CRON_JOB';
+    if (isBackgroundService) {
+      if (oldContainerId && oldContainerId !== containerId) {
+        await this.stopApp(project.id, oldContainerId);
+      }
+      this.runningApps.set(project.id, {
+        projectId: project.id,
+        projectName: project.name,
+        port: hostPort,
+        containerId,
+        imageName,
+        publicUrl: '',
+      });
+      onLog(`[ROLLBACK] Background ${project.appType} container swapped cleanly.`);
+      return { url: '', containerId, imageName };
+    }
+
     const subdomainHost = this.proxy.getSubdomainHost(project.name);
     const routed = await this.proxy.registerRoute(subdomainHost, hostPort);
     const publicUrl = routed
       ? this.proxy.getPublicUrl(project.name, hostPort)
       : `http://localhost:${hostPort}`;
+
+    if (routed) {
+      await this.syncCustomDomains(project, hostPort, false, onLog);
+    }
 
     if (oldContainerId && oldContainerId !== containerId) {
       await this.stopApp(project.id, oldContainerId);
@@ -1072,6 +1338,31 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
       return 'RESTARTED';
     } catch {
       return 'FAILED';
+    }
+  }
+
+  async getContainerLogs(containerId: string, tail = 80): Promise<string[]> {
+    const safeTail = Math.max(1, Math.min(500, Math.floor(tail)));
+    try {
+      const { stdout, stderr } = await new Promise<{
+        stdout: string;
+        stderr: string;
+      }>((resolve, reject) => {
+        execFile(
+          'docker',
+          ['logs', '--tail', String(safeTail), '--timestamps', containerId],
+          { timeout: 10_000, maxBuffer: 2 * 1024 * 1024 },
+          (err, out, errOut) => {
+            if (err && !out && !errOut) return reject(err);
+            resolve({ stdout: out || '', stderr: errOut || '' });
+          },
+        );
+      });
+      const combined = [stdout, stderr].filter(Boolean).join('\n').trim();
+      if (!combined) return [];
+      return combined.split(/\r?\n/).slice(-safeTail);
+    } catch {
+      return [];
     }
   }
 

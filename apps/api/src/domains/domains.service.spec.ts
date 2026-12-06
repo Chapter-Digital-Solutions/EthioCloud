@@ -232,4 +232,104 @@ describe('DomainsService & ProxyService (Domains, SSL Modes, Redirects)', () => 
       ConflictException,
     );
   });
+
+  it('sets sslStatus to PROVISIONING when public domain TLS cert is not yet active, and SECURED only when active', async () => {
+    const proxy = {
+      getSubdomainHost: jest.fn(() => 'shop.semay.et'),
+      isLocalDomain: jest.fn(() => false),
+      registerRoute: jest.fn().mockResolvedValue(true),
+      getTlsConfig: jest.fn(() => ({ httpPort: 8080, httpsPort: 8443 })),
+      isDomainTlsActive: jest
+        .fn()
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(true),
+    } as any;
+
+    const mockPrisma = {
+      customDomain: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 'dom-pub-1',
+          projectId: 'proj-1',
+          domain: 'www.myshop.com',
+          verified: false,
+          verificationToken: 'semay-verify=tok',
+          redirectTo: null,
+          project: {
+            id: 'proj-1',
+            name: 'shop',
+            organizationId: 'org-1',
+            deployments: [{ url: 'http://localhost:4009' }],
+          },
+        }),
+        update: jest.fn(({ data }) =>
+          Promise.resolve({ id: 'dom-pub-1', domain: 'www.myshop.com', ...data }),
+        ),
+      },
+    } as any;
+
+    const dns = require('dns');
+    jest
+      .spyOn(dns.promises, 'resolveCname')
+      .mockResolvedValue(['shop.semay.et']);
+
+    const svc = new DomainsService(mockPrisma, proxy);
+    const first = await svc.verifyDomain('u1', 'dom-pub-1');
+    expect(first.sslStatus).toBe('PROVISIONING');
+
+    const second = await svc.verifyDomain('u1', 'dom-pub-1');
+    expect(second.sslStatus).toBe('SECURED');
+  });
+
+  it('rejects port-suffixed self-redirects and arbitrary CNAMEs merely containing "semay"', async () => {
+    const proxy = {
+      getSubdomainHost: jest.fn(() => 'shop.semay.et'),
+      isLocalDomain: jest.fn(() => false),
+      registerRoute: jest.fn().mockResolvedValue(true),
+      registerRedirect: jest.fn().mockResolvedValue(true),
+      getTlsConfig: jest.fn(() => ({
+        baseDomain: 'semay.et',
+        httpPort: 8080,
+        httpsPort: 8443,
+      })),
+      isDomainTlsActive: jest.fn().mockResolvedValue(false),
+    } as any;
+
+    const mockPrisma = {
+      customDomain: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 'dom-sec-1',
+          projectId: 'proj-1',
+          domain: 'app.myshop.com',
+          verified: true,
+          verificationToken: 'semay-verify=tok',
+          redirectTo: null,
+          project: {
+            id: 'proj-1',
+            name: 'shop',
+            organizationId: 'org-1',
+            deployments: [{ url: 'http://localhost:4009' }],
+          },
+        }),
+      },
+    } as any;
+
+    const dns = require('dns');
+    jest
+      .spyOn(dns.promises, 'resolveCname')
+      .mockResolvedValue(['evil-semay-phish.com']);
+    jest.spyOn(dns.promises, 'resolveTxt').mockResolvedValue([]);
+
+    const svc = new DomainsService(mockPrisma, proxy);
+
+    // Spoofed CNAME merely containing 'semay' must be rejected
+    await expect(svc.verifyDomain('u1', 'dom-sec-1')).rejects.toThrow(
+      BadRequestException,
+    );
+
+    // Self-redirect with explicit port must be rejected
+    await expect(
+      svc.setRedirect('u1', 'dom-sec-1', 'https://app.myshop.com:8443/home', 301),
+    ).rejects.toThrow(BadRequestException);
+    expect(proxy.registerRedirect).not.toHaveBeenCalled();
+  });
 });

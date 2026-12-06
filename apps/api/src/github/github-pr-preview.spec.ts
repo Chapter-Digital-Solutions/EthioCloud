@@ -204,4 +204,84 @@ describe('GitHub PR Preview Lifecycle & Cleanup', () => {
       'prod-container-999',
     );
   });
+
+  it('triggers deployments for all matching services in a monorepo on GitHub push webhook', async () => {
+    const triggerSpy = jest
+      .fn()
+      .mockResolvedValueOnce({ id: 'dep-api-1' })
+      .mockResolvedValueOnce({ id: 'dep-web-1' });
+
+    const monorepoProjects = [
+      {
+        id: 'proj-api',
+        name: 'shop-api',
+        branch: 'main',
+        repositoryUrl: 'https://github.com/semay/shop-monorepo.git',
+        webhookSecret: 'mono-secret',
+      },
+      {
+        id: 'proj-web',
+        name: 'shop-web',
+        branch: 'main',
+        repositoryUrl: 'https://github.com/semay/shop-monorepo',
+        webhookSecret: 'mono-secret',
+      },
+    ];
+
+    const mockPrisma = {
+      project: {
+        findMany: jest.fn().mockResolvedValue(monorepoProjects),
+      },
+    } as any;
+
+    const githubService = new GithubService(mockPrisma, {
+      triggerDeployment: triggerSpy,
+    } as any);
+
+    const payload = {
+      ref: 'refs/heads/main',
+      repository: {
+        name: 'shop-monorepo',
+        full_name: 'semay/shop-monorepo',
+        html_url: 'https://github.com/semay/shop-monorepo',
+      },
+      head_commit: {
+        id: 'deadbeef1234567890',
+        message: 'Release v2',
+        author: { name: 'Abebe' },
+      },
+    };
+    const rawBody = Buffer.from(JSON.stringify(payload));
+    const sig =
+      'sha256=' +
+      crypto.createHmac('sha256', 'mono-secret').update(rawBody).digest('hex');
+
+    const res: any = await githubService.handleWebhook(
+      'push',
+      payload,
+      sig,
+      rawBody,
+    );
+
+    expect(triggerSpy).toHaveBeenCalledTimes(2);
+    expect(triggerSpy).toHaveBeenNthCalledWith(
+      1,
+      'proj-api',
+      expect.objectContaining({
+        branch: 'main',
+        commitHash: 'deadbeef1234567890',
+        environment: 'PRODUCTION',
+      }),
+    );
+    expect(triggerSpy).toHaveBeenNthCalledWith(
+      2,
+      'proj-web',
+      expect.objectContaining({
+        branch: 'main',
+        commitHash: 'deadbeef1234567890',
+        environment: 'PRODUCTION',
+      }),
+    );
+    expect(res.deployments).toHaveLength(2);
+  });
 });

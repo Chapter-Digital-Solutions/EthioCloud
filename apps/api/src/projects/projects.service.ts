@@ -15,6 +15,7 @@ import { DeploymentsService } from '../deployments/deployments.service';
 import { AppRunnerService } from '../deployments/app-runner.service';
 import { BillingService } from '../billing/billing.service';
 import { ActivityService } from '../activity/activity.service';
+import { DatabasesService } from '../databases/databases.service';
 import { CreateProjectDto } from './dto/create-project.dto';
 import { UpdateProjectDto } from './dto/update-project.dto';
 import { workspaceWhere } from '../common/workspace/workspace-scope';
@@ -31,6 +32,7 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
     private appRunner: AppRunnerService,
     private billingService: BillingService,
     @Optional() private readonly activity?: ActivityService,
+    @Optional() private readonly databasesService?: DatabasesService,
   ) {}
 
   onModuleInit() {
@@ -94,6 +96,20 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
       throw new ConflictException('A project with this name already exists');
     }
 
+    const requestedDatabaseId = dto.databaseId?.trim() || undefined;
+    if (requestedDatabaseId) {
+      const db = await this.prisma.databaseInstance.findFirst({
+        where: {
+          id: requestedDatabaseId,
+          ...workspaceWhere(userId, organizationId),
+        },
+        select: { id: true },
+      });
+      if (!db) {
+        throw new NotFoundException('Database instance not found');
+      }
+    }
+
     // Create project
     const webhookSecret = crypto.randomBytes(24).toString('hex');
     const branch = dto.branch || 'main';
@@ -134,6 +150,17 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
         envVars: true,
       },
     });
+
+    // Attach requested database BEFORE triggering the initial deployment so DATABASE_URL /
+    // REDIS_URL and Docker bridge networking are configured prior to build/start.
+    if (requestedDatabaseId && this.databasesService) {
+      await this.databasesService.attachToProject(
+        userId,
+        requestedDatabaseId,
+        project.id,
+        organizationId,
+      );
+    }
 
     // Trigger initial deployment via real AppRunner pipeline
     await this.deploymentsService.triggerDeployment(project.id, {
@@ -242,7 +269,7 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
-    return this.prisma.project.update({
+    const updated = await this.prisma.project.update({
       where: { id },
       data: {
         ...(dto.name ? { name: dto.name } : {}),
@@ -281,6 +308,17 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
         },
       },
     });
+
+    if (dto.name && dto.name !== project.name && updated.containerId) {
+      await this.appRunner.renameProjectProxyRoute(
+        id,
+        project.name,
+        updated.name,
+        updated.containerId,
+      );
+    }
+
+    return updated;
   }
 
   async stop(userId: string, id: string, organizationId?: string) {
@@ -518,7 +556,11 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
     // Compute the "since" date for recentActivity / deploymentActivity filtering
     const now = new Date();
     let since: Date;
-    if (range === 'today') {
+    if (range === '1h') {
+      since = new Date(Date.now() - 60 * 60 * 1000);
+    } else if (range === '24h') {
+      since = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    } else if (range === 'today') {
       since = new Date(now);
       since.setHours(0, 0, 0, 0);
     } else if (range === 'yesterday') {
@@ -551,15 +593,21 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
           select: {
             id: true,
             name: true,
+            status: true,
+            containerId: true,
+            cpuLimit: true,
             deployments: {
               select: { id: true, status: true, url: true, createdAt: true },
               orderBy: { createdAt: 'desc' },
               take: 1,
             },
             metrics: {
+              where: {
+                createdAt: { gte: since, lte: until },
+              },
               select: { cpuPercent: true, memoryMb: true, memoryLimitMb: true },
               orderBy: { createdAt: 'desc' },
-              take: 1,
+              take: 60,
             },
           },
           orderBy: { createdAt: 'desc' },
@@ -606,31 +654,57 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
         }),
       ]);
 
-    const runningDeployments = projects.filter(
-      (p) => (p.deployments?.[0]?.status || '').toUpperCase() === 'READY',
-    ).length;
+    const runningProjects = projects.filter(
+      (p) =>
+        p.status === 'ACTIVE' &&
+        Boolean(p.containerId) &&
+        (p.deployments?.[0]?.status || '').toUpperCase() === 'READY',
+    );
+    const runningDeployments = runningProjects.length;
 
-    // Real CPU & Memory from latest ContainerMetric rows
-    const latestMetrics = projects
-      .map((p) => p.metrics?.[0])
+    // Real CPU & Memory from ContainerMetric rows within the selected range
+    const projectMetrics = runningProjects
+      .map((p) => {
+        const samples = p.metrics || [];
+        if (samples.length === 0) return null;
+        const avgCpu =
+          samples.reduce((acc, m) => acc + m.cpuPercent, 0) / samples.length;
+        const avgMem =
+          samples.reduce((acc, m) => acc + m.memoryMb, 0) / samples.length;
+        const memLim = samples[0].memoryLimitMb || 512;
+        const cpuLim = p.cpuLimit || 0.5;
+        return {
+          cpuPercent: avgCpu,
+          memoryMb: avgMem,
+          memoryLimitMb: memLim,
+          cpuLimit: cpuLim,
+          vcpuUsed: (avgCpu / 100) * cpuLim,
+        };
+      })
       .filter((m): m is NonNullable<typeof m> => Boolean(m));
 
     const cpuPercent =
-      latestMetrics.length > 0
+      projectMetrics.length > 0
         ? Math.min(
             100,
             Math.round(
-              latestMetrics.reduce((acc, m) => acc + m.cpuPercent, 0) /
-                latestMetrics.length,
+              projectMetrics.reduce((acc, m) => acc + m.cpuPercent, 0) /
+                projectMetrics.length,
             ),
           )
         : 0;
 
-    const totalMemUsed = latestMetrics.reduce((acc, m) => acc + m.memoryMb, 0);
-    const totalMemLimit = latestMetrics.reduce(
-      (acc, m) => acc + (m.memoryLimitMb || 512),
+    const totalMemUsed = projectMetrics.reduce((acc, m) => acc + m.memoryMb, 0);
+    const totalMemLimit = projectMetrics.reduce(
+      (acc, m) => acc + m.memoryLimitMb,
       0,
     );
+    const totalVcpuUsed = projectMetrics.reduce((acc, m) => acc + m.vcpuUsed, 0);
+    const totalVcpuLimit = runningProjects.reduce(
+      (acc, p) => acc + (p.cpuLimit || 0.5),
+      0,
+    );
+    const latestMetrics = projectMetrics;
     const memoryPercent =
       totalMemLimit > 0
         ? Math.min(100, Math.round((totalMemUsed / totalMemLimit) * 100))
@@ -753,6 +827,8 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
         cpuPercent,
         memoryPercent,
         storagePercent,
+        vcpuUsed: Math.round(totalVcpuUsed * 100) / 100,
+        vcpuLimit: Math.round(totalVcpuLimit * 100) / 100,
         memoryUsedMb: Math.round(totalMemUsed * 10) / 10,
         memoryLimitMb: totalMemLimit,
         storageUsedMb: Math.round(totalStorageUsedMb * 10) / 10,
@@ -825,12 +901,12 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
     const hours = hoursMap[range] || 24;
     const since = new Date(Date.now() - hours * 60 * 60 * 1000);
 
-    const [metricsRows, buckets, deployments] = await Promise.all([
+    const [rawMetricsDesc, buckets, deployments] = await Promise.all([
       targetIds.length > 0
         ? this.prisma.containerMetric.findMany({
             where: { projectId: { in: targetIds }, createdAt: { gte: since } },
-            orderBy: { createdAt: 'asc' },
-            take: 120,
+            orderBy: { createdAt: 'desc' },
+            take: 240,
           })
         : Promise.resolve([]),
       this.prisma.storageBucket.findMany({
@@ -845,6 +921,58 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
           })
         : Promise.resolve([]),
     ]);
+
+    const metricsChrono = [...rawMetricsDesc].reverse();
+    let series: Array<{
+      cpuPercent: number;
+      memoryMb: number;
+      memoryLimitMb: number;
+      createdAt: string;
+    }>;
+
+    if (targetIds.length > 1) {
+      // Aggregate samples per 1-minute bucket by latest reading per project so
+      // "All projects" charts show clean combined series rather than interleaved lines.
+      const minuteBuckets = new Map<
+        number,
+        Map<string, { cpuPercent: number; memoryMb: number; memoryLimitMb: number }>
+      >();
+      for (const m of metricsChrono) {
+        const bucketTs = Math.floor(m.createdAt.getTime() / 60_000) * 60_000;
+        let perProj = minuteBuckets.get(bucketTs);
+        if (!perProj) {
+          perProj = new Map();
+          minuteBuckets.set(bucketTs, perProj);
+        }
+        perProj.set(m.projectId, {
+          cpuPercent: m.cpuPercent,
+          memoryMb: m.memoryMb,
+          memoryLimitMb: m.memoryLimitMb || 512,
+        });
+      }
+      series = Array.from(minuteBuckets.entries())
+        .sort(([a], [b]) => a - b)
+        .map(([ts, perProj]) => {
+          const vals = Array.from(perProj.values());
+          const avgCpu =
+            vals.reduce((s, v) => s + v.cpuPercent, 0) / vals.length;
+          const sumMem = vals.reduce((s, v) => s + v.memoryMb, 0);
+          const sumLimit = vals.reduce((s, v) => s + v.memoryLimitMb, 0);
+          return {
+            cpuPercent: Math.round(avgCpu * 10) / 10,
+            memoryMb: Math.round(sumMem * 10) / 10,
+            memoryLimitMb: sumLimit,
+            createdAt: new Date(ts).toISOString(),
+          };
+        });
+    } else {
+      series = metricsChrono.map((m) => ({
+        cpuPercent: Math.round(m.cpuPercent * 10) / 10,
+        memoryMb: Math.round(m.memoryMb * 10) / 10,
+        memoryLimitMb: m.memoryLimitMb,
+        createdAt: m.createdAt.toISOString(),
+      }));
+    }
 
     const storageUsedMb =
       Math.round(buckets.reduce((s, b) => s + (b.usedMb || 0), 0) * 100) / 100;
@@ -870,18 +998,99 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
       storageUsedMb,
       storageQuotaMb,
       projects: projects.map((p) => ({ id: p.id, name: p.name })),
-      series: metricsRows.map((m) => ({
-        cpuPercent: Math.round(m.cpuPercent * 10) / 10,
-        memoryMb: Math.round(m.memoryMb * 10) / 10,
-        memoryLimitMb: m.memoryLimitMb,
-        createdAt: m.createdAt.toISOString(),
-      })),
+      series,
       deploymentActivity: Object.entries(bucketCounts).map(
         ([label, count]) => ({
           label,
           count,
         }),
       ),
+    };
+  }
+
+  async getMetricsLogs(
+    userId: string,
+    range = '24h',
+    projectId?: string,
+    organizationId?: string,
+  ) {
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    const isAdmin = user?.role === 'ADMIN' && !organizationId;
+    const projectWhere = isAdmin ? {} : workspaceWhere(userId, organizationId);
+
+    const projects = await this.prisma.project.findMany({
+      where: projectWhere,
+      select: {
+        id: true,
+        name: true,
+        containerId: true,
+        status: true,
+      },
+      orderBy: { name: 'asc' },
+    });
+
+    const targetProjects =
+      projectId && projectId !== 'all'
+        ? projects.filter((p) => p.id === projectId)
+        : projects;
+    const targetIds = targetProjects.map((p) => p.id);
+
+    const hoursMap: Record<string, number> = {
+      '1h': 1,
+      '24h': 24,
+      '7d': 24 * 7,
+    };
+    const hours = hoursMap[range] || 24;
+    const since = new Date(Date.now() - hours * 60 * 60 * 1000);
+
+    const activeContainers = targetProjects
+      .filter((p) => p.status === 'ACTIVE' && Boolean(p.containerId))
+      .slice(0, 5);
+
+    const [deployments, containerLogs] = await Promise.all([
+      targetIds.length > 0
+        ? this.prisma.deployment.findMany({
+            where: { projectId: { in: targetIds }, createdAt: { gte: since } },
+            orderBy: { createdAt: 'desc' },
+            take: 25,
+            select: {
+              id: true,
+              status: true,
+              branch: true,
+              environment: true,
+              buildLogs: true,
+              createdAt: true,
+              project: { select: { id: true, name: true } },
+            },
+          })
+        : Promise.resolve([]),
+      Promise.all(
+        activeContainers.map(async (p) => ({
+          projectId: p.id,
+          projectName: p.name,
+          containerId: p.containerId!,
+          lines: await this.appRunner.getContainerLogs(p.containerId!, 60),
+        })),
+      ),
+    ]);
+
+    return {
+      range,
+      projectId: projectId || 'all',
+      containerLogs,
+      deployments: deployments.map((d) => ({
+        id: d.id,
+        projectId: d.project.id,
+        projectName: d.project.name,
+        status: d.status,
+        branch: d.branch,
+        environment: d.environment,
+        createdAt: d.createdAt.toISOString(),
+        tailLines: (d.buildLogs || '')
+          .split(/\r?\n/)
+          .filter(Boolean)
+          .slice(-15),
+      })),
     };
   }
 }

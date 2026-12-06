@@ -256,13 +256,15 @@ export default function StorageList() {
                       <span>Manage Files</span>
                     </Link>
 
-                    <button
-                      onClick={() => handleDeleteBucket(b.id, b.name)}
-                      className="p-2 rounded-md bg-red-500/10 hover:bg-red-500/20 border border-red-500/20 text-red-400 transition"
-                      title="Delete Bucket"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                    {canMutate && (
+                      <button
+                        onClick={() => handleDeleteBucket(b.id, b.name)}
+                        className="p-2 rounded-md bg-red-500/10 hover:bg-red-500/20 border border-red-500/20 text-red-400 transition"
+                        title="Delete Bucket"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
                   </div>
                 </div>
               );

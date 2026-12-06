@@ -130,36 +130,42 @@ export class DatabasesService {
     });
   }
 
-  private execDockerBuffer(command: string): Promise<Buffer> {
+  private execDockerArgsBuffer(args: string[]): Promise<Buffer> {
     return new Promise((resolve, reject) => {
-      const child = spawn(command, { shell: true, stdio: 'pipe' });
-      const chunks: Buffer[] = [];
-      let err = '';
-      child.stdout?.on('data', (d) => chunks.push(Buffer.from(d)));
-      child.stderr?.on('data', (d) => (err += d.toString()));
-      child.on('error', reject);
-      child.on('close', (code) => {
-        if (code === 0) resolve(Buffer.concat(chunks));
-        else
-          reject(
-            new Error(err.trim() || `Docker command exited with code ${code}`),
-          );
-      });
+      execFile(
+        'docker',
+        args,
+        { encoding: 'buffer', maxBuffer: 64 * 1024 * 1024, timeout: 60_000 },
+        (err, stdout, stderr) => {
+          if (err) {
+            const msg = stderr?.toString('utf8').trim() || err.message;
+            return reject(new Error(msg || 'Docker command failed'));
+          }
+          resolve(Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout));
+        },
+      );
     });
   }
 
-  private execDockerWithInput(command: string, input: Buffer): Promise<string> {
+  private execDockerArgsWithInput(args: string[], input: Buffer): Promise<string> {
     return new Promise((resolve, reject) => {
-      const child = spawn(command, {
-        shell: true,
+      const child = spawn('docker', args, {
         stdio: ['pipe', 'pipe', 'pipe'],
       });
       let out = '';
       let err = '';
+      const timer = setTimeout(() => {
+        child.kill();
+        reject(new Error('Docker command timed out'));
+      }, 60_000);
       child.stdout?.on('data', (d) => (out += d.toString()));
       child.stderr?.on('data', (d) => (err += d.toString()));
-      child.on('error', reject);
+      child.on('error', (e) => {
+        clearTimeout(timer);
+        reject(e);
+      });
       child.on('close', (code) => {
+        clearTimeout(timer);
         if (code === 0) resolve(out.trim());
         else
           reject(
@@ -493,8 +499,15 @@ export class DatabasesService {
       blockedGateways,
     });
 
-    await this.execDockerWithInput(
-      `docker exec -i ${containerId} sh -c "cat > /var/lib/postgresql/data/pg_hba.conf && chmod 600 /var/lib/postgresql/data/pg_hba.conf"`,
+    await this.execDockerArgsWithInput(
+      [
+        'exec',
+        '-i',
+        containerId,
+        'sh',
+        '-c',
+        'cat > /var/lib/postgresql/data/pg_hba.conf && chmod 600 /var/lib/postgresql/data/pg_hba.conf',
+      ],
       Buffer.from(hbaContent, 'utf8'),
     );
     const reloadArgs = db.password
@@ -534,11 +547,21 @@ export class DatabasesService {
     dto: CreateDatabaseDto,
     organizationId?: string,
   ) {
-    await this.billingService.assertCanCreateDatabase(userId, organizationId);
+    await this.billingService.assertCanCreateDatabase(
+      userId,
+      organizationId,
+      dto.memoryLimitMb ?? 512,
+      dto.cpuLimit ?? 0.5,
+    );
 
     const publicAccess = dto.publicAccess === true;
-    const { normalized: normalizedWhitelist } =
+    const { entries: whitelistEntries, normalized: normalizedWhitelist } =
       this.parseAndValidateIpWhitelist(dto.ipWhitelist);
+    const { bindHost } = this.validateAndResolveNonPostgresPublicBinding(
+      dto.type,
+      publicAccess,
+      whitelistEntries,
+    );
 
     const cleanName = dto.name.toLowerCase().replace(/[^a-z0-9]/g, '_');
     const randomHash = crypto.randomBytes(4).toString('hex');
@@ -634,6 +657,7 @@ export class DatabasesService {
       cpuLimit,
       memoryLimitMb,
       ipWhitelist: normalizedWhitelist,
+      bindHost,
     }).catch((err) => {
       this.logger.error(
         `Database provisioning failed for ${instance.id}: ${err.message}`,
@@ -651,6 +675,34 @@ export class DatabasesService {
     };
   }
 
+  private validateAndResolveNonPostgresPublicBinding(
+    type: string,
+    publicAccess: boolean,
+    entries: string[],
+  ): { bindHost: string } {
+    if (type === 'POSTGRES' || !publicAccess) {
+      return { bindHost: '0.0.0.0' };
+    }
+    if (entries.length === 0) {
+      // No external IPs allowed -> restrict published host port to loopback only
+      return { bindHost: '127.0.0.1' };
+    }
+    const isLoopbackOnly = entries.every(
+      (e) => e === '127.0.0.1/32' || e === '::1/128',
+    );
+    if (isLoopbackOnly) {
+      return { bindHost: '127.0.0.1' };
+    }
+    const allowsAll =
+      entries.includes('0.0.0.0/0') || entries.includes('::/0');
+    if (allowsAll) {
+      return { bindHost: '0.0.0.0' };
+    }
+    throw new BadRequestException(
+      `Per-IP/CIDR public allowlists are enforced for PostgreSQL only. For ${type}, keep Public Access disabled (private network), use 127.0.0.1 for local-only access, or explicitly specify 0.0.0.0/0.`,
+    );
+  }
+
   private buildDockerRunArgs(
     instanceId: string,
     type: string,
@@ -666,6 +718,7 @@ export class DatabasesService {
       password: string;
       cpuLimit: number;
       memoryLimitMb: number;
+      bindHost?: string;
     },
   ): string[] {
     const dbNet = this.getPrivateDbNetwork(instanceId);
@@ -683,7 +736,8 @@ export class DatabasesService {
     ];
 
     if (opts.publicAccess && opts.hostPort) {
-      args.push('-p', `${opts.hostPort}:${opts.internalPort}`);
+      const bindPrefix = opts.bindHost ? `${opts.bindHost}:` : '';
+      args.push('-p', `${bindPrefix}${opts.hostPort}:${opts.internalPort}`);
     }
 
     if (type === 'POSTGRES') {
@@ -746,6 +800,167 @@ export class DatabasesService {
     return dbNet;
   }
 
+  private async connectContainerToProjectNetwork(
+    containerId: string,
+    projectId: string,
+    db: {
+      type: string;
+      dbName: string;
+      username: string;
+      password: string;
+      publicAccess: boolean;
+      ipWhitelist?: string | null;
+    },
+  ) {
+    const projectNet = `semay-net-${projectId.toLowerCase().replace(/[^a-z0-9_-]/g, '')}`;
+    await this.execDockerArgs(['network', 'inspect', projectNet]).catch(() =>
+      this.execDockerArgs([
+        'network',
+        'create',
+        '--driver',
+        'bridge',
+        projectNet,
+      ]),
+    );
+    await this.execDockerArgs([
+      'network',
+      'connect',
+      projectNet,
+      containerId,
+    ]).catch(() => {});
+
+    if (db.type === 'POSTGRES') {
+      await this.applyPostgresHbaRules(containerId, {
+        dbName: db.dbName,
+        username: db.username,
+        password: db.password,
+        publicAccess: Boolean(db.publicAccess),
+        ipWhitelist: db.ipWhitelist || '',
+      }).catch((err) => {
+        this.logger.warn(
+          `Failed updating pg_hba after project attach: ${err.message}`,
+        );
+      });
+    }
+  }
+
+  private async connectPendingProjectsAfterProvisioning(
+    instanceId: string,
+    containerId: string,
+    opts: {
+      type: string;
+      dbName: string;
+      username: string;
+      password: string;
+      publicAccess: boolean;
+      ipWhitelist?: string | null;
+    },
+  ) {
+    const db = await this.prisma.databaseInstance.findUnique({
+      where: { id: instanceId },
+      select: {
+        id: true,
+        ownerId: true,
+        organizationId: true,
+        internalHost: true,
+      },
+    });
+    if (!db?.internalHost) return;
+    const internalHost = db.internalHost;
+
+    const envKey = opts.type === 'REDIS' ? 'REDIS_URL' : 'DATABASE_URL';
+    const candidateProjects = await this.prisma.project.findMany({
+      where: db.organizationId
+        ? { organizationId: db.organizationId }
+        : { ownerId: db.ownerId },
+      select: {
+        id: true,
+        envVars: {
+          where: { key: envKey },
+          select: { value: true },
+        },
+      },
+    });
+
+    for (const proj of candidateProjects) {
+      const matched = proj.envVars.some((v) => {
+        try {
+          return this.encryption.decrypt(v.value).includes(internalHost);
+        } catch {
+          return false;
+        }
+      });
+      if (matched) {
+        await this.connectContainerToProjectNetwork(containerId, proj.id, opts);
+      }
+    }
+  }
+
+  async ensureAttachedDatabasesReadyAndConnected(
+    projectId: string,
+    envVars: Array<{ key: string; value: string }>,
+    onLog?: (msg: string) => void,
+    signal?: AbortSignal,
+  ) {
+    const dbHosts = new Set<string>();
+    for (const env of envVars) {
+      if (env.key !== 'DATABASE_URL' && env.key !== 'REDIS_URL') continue;
+      try {
+        const parsed = new URL(env.value);
+        if (parsed.hostname && parsed.hostname.startsWith('semay-db-')) {
+          dbHosts.add(parsed.hostname);
+        }
+      } catch {
+        const match = env.value.match(/@(semay-db-[a-z0-9_-]+):\d+/i);
+        if (match?.[1]) dbHosts.add(match[1]);
+      }
+    }
+
+    if (dbHosts.size === 0) return;
+
+    for (const host of dbHosts) {
+      let db = await this.prisma.databaseInstance.findFirst({
+        where: { internalHost: host },
+      });
+      if (!db) continue;
+
+      if (db.status === 'PROVISIONING' && !db.containerId) {
+        onLog?.(
+          `[INFO] Waiting for attached database '${db.name}' (${host}) to finish provisioning...`,
+        );
+        const deadline = Date.now() + 20_000;
+        while (
+          db &&
+          db.status === 'PROVISIONING' &&
+          !db.containerId &&
+          Date.now() < deadline &&
+          !signal?.aborted
+        ) {
+          await new Promise((r) => setTimeout(r, 1000));
+          db = await this.prisma.databaseInstance.findFirst({
+            where: { internalHost: host },
+          });
+        }
+      }
+
+      if (db?.containerId && db.status === 'ACTIVE') {
+        const password = this.encryption.decrypt(db.password);
+        await this.connectContainerToProjectNetwork(
+          db.containerId,
+          projectId,
+          {
+            type: db.type,
+            dbName: db.dbName,
+            username: db.username,
+            password,
+            publicAccess: Boolean(db.publicAccess),
+            ipWhitelist: db.ipWhitelist,
+          },
+        );
+      }
+    }
+  }
+
   private async provisionContainer(
     instanceId: string,
     type: string,
@@ -762,6 +977,7 @@ export class DatabasesService {
       cpuLimit: number;
       memoryLimitMb: number;
       ipWhitelist: string;
+      bindHost?: string;
     },
   ) {
     try {
@@ -781,6 +997,19 @@ export class DatabasesService {
           ipWhitelist: opts.ipWhitelist,
         });
       }
+
+      await this.connectPendingProjectsAfterProvisioning(
+        instanceId,
+        containerId,
+        {
+          type,
+          dbName: opts.dbName,
+          username: opts.username,
+          password: opts.password,
+          publicAccess: opts.publicAccess,
+          ipWhitelist: opts.ipWhitelist,
+        },
+      );
 
       await this.prisma.databaseInstance.update({
         where: { id: instanceId },
@@ -887,9 +1116,9 @@ export class DatabasesService {
       where: { id, ...workspaceWhere(userId, organizationId) },
     });
     if (!rawDb) throw new NotFoundException('Database instance not found');
-    if (!rawDb.containerId) {
+    if (!rawDb.containerId || rawDb.status !== 'ACTIVE') {
       throw new BadRequestException(
-        'Cannot back up a database without a running container.',
+        'Cannot back up a database without an active running container.',
       );
     }
 
@@ -898,23 +1127,57 @@ export class DatabasesService {
     let ext = 'sql';
 
     if (rawDb.type === 'POSTGRES') {
-      dumpBuffer = await this.execDockerBuffer(
-        `docker exec -e PGPASSWORD=${password} ${rawDb.containerId} pg_dump -U ${rawDb.username} ${rawDb.dbName}`,
-      );
+      dumpBuffer = await this.execDockerArgsBuffer([
+        'exec',
+        '-e',
+        `PGPASSWORD=${password}`,
+        rawDb.containerId,
+        'pg_dump',
+        '--clean',
+        '--if-exists',
+        '--no-owner',
+        '-U',
+        rawDb.username,
+        rawDb.dbName,
+      ]);
     } else if (rawDb.type === 'MYSQL') {
-      dumpBuffer = await this.execDockerBuffer(
-        `docker exec ${rawDb.containerId} mysqldump -u${rawDb.username} -p${password} ${rawDb.dbName}`,
-      );
+      dumpBuffer = await this.execDockerArgsBuffer([
+        'exec',
+        rawDb.containerId,
+        'mysqldump',
+        '--no-tablespaces',
+        `-u${rawDb.username}`,
+        `-p${password}`,
+        rawDb.dbName,
+      ]);
     } else if (rawDb.type === 'MONGODB') {
       ext = 'archive';
-      dumpBuffer = await this.execDockerBuffer(
-        `docker exec ${rawDb.containerId} mongodump --username=${rawDb.username} --password=${password} --authenticationDatabase=admin --db=${rawDb.dbName} --archive`,
-      );
+      dumpBuffer = await this.execDockerArgsBuffer([
+        'exec',
+        rawDb.containerId,
+        'mongodump',
+        `--username=${rawDb.username}`,
+        `--password=${password}`,
+        '--authenticationDatabase=admin',
+        `--db=${rawDb.dbName}`,
+        '--archive',
+      ]);
     } else {
       ext = 'rdb';
-      dumpBuffer = await this.execDockerBuffer(
-        `docker exec ${rawDb.containerId} cat /data/dump.rdb`,
-      ).catch(() => Buffer.from('REDIS_SNAPSHOT'));
+      await this.execDockerArgs([
+        'exec',
+        '-e',
+        `REDISCLI_AUTH=${password}`,
+        rawDb.containerId,
+        'redis-cli',
+        'SAVE',
+      ]);
+      dumpBuffer = await this.execDockerArgsBuffer([
+        'exec',
+        rawDb.containerId,
+        'cat',
+        '/data/dump.rdb',
+      ]);
     }
 
     try {
@@ -982,36 +1245,14 @@ export class DatabasesService {
 
     // Connect database container to the project's isolated private Docker bridge network
     if (db.containerId) {
-      const projectNet = `semay-net-${projectId.toLowerCase().replace(/[^a-z0-9_-]/g, '')}`;
-      await this.execDockerArgs(['network', 'inspect', projectNet]).catch(() =>
-        this.execDockerArgs([
-          'network',
-          'create',
-          '--driver',
-          'bridge',
-          projectNet,
-        ]),
-      );
-      await this.execDockerArgs([
-        'network',
-        'connect',
-        projectNet,
-        db.containerId,
-      ]).catch(() => {});
-
-      if (db.type === 'POSTGRES') {
-        await this.applyPostgresHbaRules(db.containerId, {
-          dbName: db.dbName,
-          username: db.username,
-          password,
-          publicAccess: Boolean(db.publicAccess),
-          ipWhitelist: db.ipWhitelist,
-        }).catch((err) => {
-          this.logger.warn(
-            `Failed updating pg_hba after project attach: ${err.message}`,
-          );
-        });
-      }
+      await this.connectContainerToProjectNetwork(db.containerId, projectId, {
+        type: db.type,
+        dbName: db.dbName,
+        username: db.username,
+        password,
+        publicAccess: Boolean(db.publicAccess),
+        ipWhitelist: db.ipWhitelist,
+      });
     }
 
     await this.prisma.environmentVariable.upsert({
@@ -1091,9 +1332,9 @@ export class DatabasesService {
       where: { id, ...workspaceWhere(userId, organizationId) },
     });
     if (!rawDb) throw new NotFoundException('Database instance not found');
-    if (!rawDb.containerId) {
+    if (!rawDb.containerId || rawDb.status !== 'ACTIVE') {
       throw new BadRequestException(
-        'Cannot restore to a database without an active container.',
+        'Cannot restore to a database without an active running container.',
       );
     }
 
@@ -1119,25 +1360,72 @@ export class DatabasesService {
     const dumpBuffer = Buffer.concat(chunks);
 
     if (rawDb.type === 'POSTGRES') {
-      await this.execDockerWithInput(
-        `docker exec -i -e PGPASSWORD=${password} ${rawDb.containerId} psql -U ${rawDb.username} -d ${rawDb.dbName}`,
+      await this.execDockerArgsWithInput(
+        [
+          'exec',
+          '-i',
+          '-e',
+          `PGPASSWORD=${password}`,
+          rawDb.containerId,
+          'psql',
+          '-v',
+          'ON_ERROR_STOP=1',
+          '-U',
+          rawDb.username,
+          '-d',
+          rawDb.dbName,
+        ],
         dumpBuffer,
       );
     } else if (rawDb.type === 'MYSQL') {
-      await this.execDockerWithInput(
-        `docker exec -i ${rawDb.containerId} mysql -u${rawDb.username} -p${password} ${rawDb.dbName}`,
+      await this.execDockerArgsWithInput(
+        [
+          'exec',
+          '-i',
+          rawDb.containerId,
+          'mysql',
+          `-u${rawDb.username}`,
+          `-p${password}`,
+          rawDb.dbName,
+        ],
         dumpBuffer,
       );
     } else if (rawDb.type === 'MONGODB') {
-      await this.execDockerWithInput(
-        `docker exec -i ${rawDb.containerId} mongorestore --username=${rawDb.username} --password=${password} --authenticationDatabase=admin --db=${rawDb.dbName} --archive`,
+      await this.execDockerArgsWithInput(
+        [
+          'exec',
+          '-i',
+          rawDb.containerId,
+          'mongorestore',
+          '--drop',
+          `--username=${rawDb.username}`,
+          `--password=${password}`,
+          '--authenticationDatabase=admin',
+          `--db=${rawDb.dbName}`,
+          '--archive',
+        ],
         dumpBuffer,
       );
     } else {
+      if (!/^REDIS\d{4}/.test(dumpBuffer.subarray(0, 9).toString('ascii'))) {
+        throw new BadRequestException(
+          'Invalid Redis RDB snapshot format (cannot restore corrupted or mocked dump).',
+        );
+      }
       // Redis: replace snapshot and restart
       await this.controlContainer(userId, id, 'stop', organizationId);
-      await this.execDockerWithInput(
-        `docker run --rm -i -v ${rawDb.volumeName}:/data alpine sh -c "cat > /data/dump.rdb"`,
+      await this.execDockerArgsWithInput(
+        [
+          'run',
+          '--rm',
+          '-i',
+          '-v',
+          `${rawDb.volumeName}:/data`,
+          'alpine',
+          'sh',
+          '-c',
+          'cat > /data/dump.rdb',
+        ],
         dumpBuffer,
       );
       await this.controlContainer(userId, id, 'start', organizationId);
@@ -1209,8 +1497,23 @@ export class DatabasesService {
           ? dtoOrWhitelist.ipWhitelist
           : db.ipWhitelist || '';
 
-    const { normalized: cleanWhitelist } =
+    const { entries: prevEntries } = this.parseAndValidateIpWhitelist(
+      db.ipWhitelist,
+    );
+    const { entries: nextEntries, normalized: cleanWhitelist } =
       this.parseAndValidateIpWhitelist(rawWhitelist);
+    const { bindHost: nextBindHost } =
+      this.validateAndResolveNonPostgresPublicBinding(
+        db.type,
+        nextPublicAccess,
+        nextEntries,
+      );
+    const prevBindHost =
+      db.type !== 'POSTGRES' && Boolean(db.publicAccess)
+        ? prevEntries.includes('0.0.0.0/0') || prevEntries.includes('::/0')
+          ? '0.0.0.0'
+          : '127.0.0.1'
+        : '0.0.0.0';
 
     const password = this.encryption.decrypt(db.password);
     const internalPort = db.internalPort || INTERNAL_PORT_MAP[db.type] || 5432;
@@ -1233,10 +1536,15 @@ export class DatabasesService {
     let accessEnforced = false;
 
     const publicAccessChanged = nextPublicAccess !== Boolean(db.publicAccess);
+    const bindHostChanged =
+      db.type !== 'POSTGRES' &&
+      nextPublicAccess &&
+      nextBindHost !== prevBindHost;
+    const requiresContainerRecreate = publicAccessChanged || bindHostChanged;
     const publicHost = process.env.DB_PUBLIC_HOST || 'localhost';
 
     if (nextPublicAccess) {
-      nextHost = publicHost;
+      nextHost = nextBindHost === '127.0.0.1' ? '127.0.0.1' : publicHost;
       if (!nextPort) {
         nextPort = await this.findFreePort(BASE_HOST_PORT_MAP[db.type] || 5501);
       }
@@ -1256,8 +1564,13 @@ export class DatabasesService {
 
     if (db.containerId) {
       // Recreate container cleanly (preserving persistent volume & attached project networks)
-      // whenever public port exposure changes
-      if (publicAccessChanged) {
+      // whenever public port exposure or host bind address changes
+      if (requiresContainerRecreate) {
+        if (db.status !== 'ACTIVE') {
+          throw new BadRequestException(
+            'Start the database before modifying public port exposure.',
+          );
+        }
         const currentNetworks = await this.getContainerNetworks(db.containerId);
         const projectNetworks = currentNetworks.filter((n) =>
           n.startsWith('semay-net-'),
@@ -1291,6 +1604,7 @@ export class DatabasesService {
           password,
           cpuLimit: db.cpuLimit || 0.5,
           memoryLimitMb: db.memoryLimitMb || 512,
+          bindHost: nextBindHost,
         });
 
         nextContainerId = await this.execDockerArgs(runArgs);
@@ -1349,8 +1663,18 @@ export class DatabasesService {
     });
     if (!db) throw new NotFoundException('Database instance not found');
 
-    const cpu = cpuLimit ? Number(cpuLimit) : db.cpuLimit || 0.5;
-    const mem = memoryLimitMb ? Number(memoryLimitMb) : db.memoryLimitMb || 512;
+    const cpu = cpuLimit !== undefined ? Number(cpuLimit) : db.cpuLimit || 0.5;
+    const mem =
+      memoryLimitMb !== undefined
+        ? Number(memoryLimitMb)
+        : db.memoryLimitMb || 512;
+
+    await this.billingService.assertProjectResourceLimits(
+      userId,
+      mem,
+      cpu,
+      organizationId,
+    );
 
     if (db.containerId) {
       await this.execDockerArgs([

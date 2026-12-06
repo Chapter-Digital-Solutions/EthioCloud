@@ -1,4 +1,8 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  NotFoundException,
+} from '@nestjs/common';
 import { DatabasesService } from './databases.service';
 
 describe('DatabasesService (Private Isolation, CIDR Validation & pg_hba Enforcement)', () => {
@@ -11,6 +15,7 @@ describe('DatabasesService (Private Isolation, CIDR Validation & pg_hba Enforcem
 
   const mockBilling = {
     assertCanCreateDatabase: jest.fn().mockResolvedValue(undefined),
+    assertProjectResourceLimits: jest.fn().mockResolvedValue(undefined),
   } as any;
 
   it('validates and normalizes IPv4/IPv6 addresses and CIDRs and rejects malformed inputs', () => {
@@ -277,5 +282,320 @@ describe('DatabasesService (Private Isolation, CIDR Validation & pg_hba Enforcem
       }),
     );
     expect(hbaSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('connects pre-attached projects when async provisionContainer finishes starting the DB container', async () => {
+    const mockPrisma = {
+      databaseInstance: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 'db-async-1',
+          ownerId: 'user-1',
+          organizationId: 'org-1',
+          internalHost: 'semay-db-shop_async',
+        }),
+        update: jest.fn().mockResolvedValue({ id: 'db-async-1', status: 'ACTIVE' }),
+      },
+      project: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            id: 'proj-early-1',
+            envVars: [
+              {
+                value:
+                  'enc(postgresql://usr:pw@semay-db-shop_async:5432/db_shop)',
+              },
+            ],
+          },
+        ]),
+      },
+    } as any;
+
+    const svc = new DatabasesService(mockPrisma, mockEncryption, mockBilling);
+    jest
+      .spyOn(svc as any, 'ensurePrivateDbNetwork')
+      .mockResolvedValue('semay-dbnet-dbasync1');
+    const dockerSpy = jest
+      .spyOn(svc as any, 'execDockerArgs')
+      .mockImplementation(async (args: any) => {
+        if (args[0] === 'run') return 'async-ctr-123';
+        return '';
+      });
+    jest.spyOn(svc, 'applyPostgresHbaRules').mockResolvedValue(true);
+
+    await (svc as any).provisionContainer('db-async-1', 'POSTGRES', {
+      containerName: 'semay-db-shop_async',
+      volumeName: 'semay-vol-shop',
+      engineImage: 'postgres:16-alpine',
+      publicAccess: false,
+      hostPort: null,
+      internalPort: 5432,
+      dbName: 'db_shop',
+      username: 'usr',
+      password: 'pw',
+      cpuLimit: 0.5,
+      memoryLimitMb: 512,
+      ipWhitelist: '',
+    });
+
+    expect(dockerSpy).toHaveBeenCalledWith([
+      'network',
+      'connect',
+      'semay-net-proj-early-1',
+      'async-ctr-123',
+    ]);
+  });
+
+  it('uses clean pg_dump / --no-tablespaces mysqldump / real redis-cli SAVE backups and validates Redis restore magic header', async () => {
+    const dbRows: Record<string, any> = {
+      pg: {
+        id: 'db-pg',
+        ownerId: 'user-1',
+        name: 'shop_pg',
+        type: 'POSTGRES',
+        status: 'ACTIVE',
+        containerId: 'ctr-pg',
+        username: 'usr_pg',
+        password: 'enc(pw)',
+        dbName: 'db_pg',
+      },
+      my: {
+        id: 'db-my',
+        ownerId: 'user-1',
+        name: 'shop_my',
+        type: 'MYSQL',
+        status: 'ACTIVE',
+        containerId: 'ctr-my',
+        username: 'usr_my',
+        password: 'enc(pw)',
+        dbName: 'db_my',
+      },
+      rd: {
+        id: 'db-rd',
+        ownerId: 'user-1',
+        name: 'shop_rd',
+        type: 'REDIS',
+        status: 'ACTIVE',
+        containerId: 'ctr-rd',
+        username: 'default',
+        password: 'enc(pw)',
+        dbName: '0',
+        volumeName: 'vol_rd',
+      },
+      stopped: {
+        id: 'db-stopped',
+        ownerId: 'user-1',
+        name: 'shop_stopped',
+        type: 'POSTGRES',
+        status: 'SUSPENDED',
+        containerId: 'ctr-stopped',
+        password: 'enc(pw)',
+      },
+    };
+
+    const mockPrisma = {
+      databaseInstance: {
+        findFirst: jest.fn(({ where }) =>
+          Promise.resolve(
+            Object.values(dbRows).find((r) => r.id === where.id) || null,
+          ),
+        ),
+        update: jest.fn().mockResolvedValue({}),
+      },
+      databaseBackup: {
+        create: jest.fn(({ data }) => Promise.resolve({ id: 'bk-1', ...data })),
+        findFirst: jest.fn().mockResolvedValue({
+          id: 'bk-bad',
+          databaseId: 'db-rd',
+          storageKey: 'bad.rdb',
+        }),
+      },
+    } as any;
+
+    const svc = new DatabasesService(mockPrisma, mockEncryption, mockBilling);
+    (svc as any).s3 = {
+      send: jest.fn().mockImplementation(async (cmd: any) => {
+        if (cmd.constructor?.name === 'GetObjectCommand') {
+          return { Body: [Buffer.from('REDIS_SNAPSHOT')] };
+        }
+        return {};
+      }),
+    };
+    const dockerArgsSpy = jest
+      .spyOn(svc as any, 'execDockerArgs')
+      .mockResolvedValue('OK');
+    const dockerBufSpy = jest
+      .spyOn(svc as any, 'execDockerArgsBuffer')
+      .mockResolvedValue(Buffer.from('REDIS0011realrdb'));
+    jest
+      .spyOn(svc as any, 'execDockerArgsWithInput')
+      .mockResolvedValue('');
+
+    await expect(svc.createBackup('user-1', 'db-stopped')).rejects.toThrow(
+      BadRequestException,
+    );
+
+    await svc.createBackup('user-1', 'db-pg');
+    expect(dockerBufSpy).toHaveBeenCalledWith([
+      'exec',
+      '-e',
+      'PGPASSWORD=pw',
+      'ctr-pg',
+      'pg_dump',
+      '--clean',
+      '--if-exists',
+      '--no-owner',
+      '-U',
+      'usr_pg',
+      'db_pg',
+    ]);
+
+    await svc.createBackup('user-1', 'db-my');
+    expect(dockerBufSpy).toHaveBeenCalledWith([
+      'exec',
+      'ctr-my',
+      'mysqldump',
+      '--no-tablespaces',
+      '-uusr_my',
+      '-ppw',
+      'db_my',
+    ]);
+
+    await svc.createBackup('user-1', 'db-rd');
+    expect(dockerArgsSpy).toHaveBeenCalledWith([
+      'exec',
+      '-e',
+      'REDISCLI_AUTH=pw',
+      'ctr-rd',
+      'redis-cli',
+      'SAVE',
+    ]);
+    expect(dockerBufSpy).toHaveBeenCalledWith([
+      'exec',
+      'ctr-rd',
+      'cat',
+      '/data/dump.rdb',
+    ]);
+
+    // Rejects mocked/corrupted Redis snapshot on restore
+    await expect(
+      svc.restoreBackup('user-1', 'db-rd', 'bk-bad'),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('binds non-Postgres public ports to 127.0.0.1 when whitelist is empty and rejects unsupported CIDR lists', async () => {
+    const redisRow = {
+      id: 'db-redis-1',
+      ownerId: 'user-1',
+      name: 'cache',
+      type: 'REDIS',
+      engineVersion: '7',
+      status: 'ACTIVE',
+      publicAccess: false,
+      host: 'semay-db-cache',
+      port: null,
+      internalHost: 'semay-db-cache',
+      internalPort: 6379,
+      dbName: '0',
+      username: 'default',
+      password: 'enc(pw)',
+      connectionString: 'enc(redis://:pw@semay-db-cache:6379)',
+      internalConnectionString: 'enc(redis://:pw@semay-db-cache:6379)',
+      volumeName: 'semay_vol_cache',
+      containerId: 'ctr-redis-1',
+      ipWhitelist: '',
+      cpuLimit: 0.5,
+      memoryLimitMb: 512,
+    };
+
+    const mockPrisma = {
+      databaseInstance: {
+        findFirst: jest.fn().mockResolvedValue(redisRow),
+        update: jest.fn(({ data }) =>
+          Promise.resolve({ ...redisRow, ...data }),
+        ),
+      },
+    } as any;
+
+    const svc = new DatabasesService(mockPrisma, mockEncryption, mockBilling);
+    jest.spyOn(svc as any, 'findFreePort').mockResolvedValue(6401);
+    jest.spyOn(svc as any, 'getContainerNetworks').mockResolvedValue([]);
+    jest
+      .spyOn(svc as any, 'ensurePrivateDbNetwork')
+      .mockResolvedValue('semay-dbnet-dbredis1');
+    const dockerSpy = jest
+      .spyOn(svc as any, 'execDockerArgs')
+      .mockImplementation(async (args: any) => {
+        if (args[0] === 'inspect') return '/semay-db-cache';
+        if (args[0] === 'run') return 'ctr-redis-2';
+        return '';
+      });
+
+    // External IP CIDR rejected for non-Postgres
+    await expect(
+      svc.updateAccess('user-1', 'db-redis-1', {
+        publicAccess: true,
+        ipWhitelist: '203.0.113.10',
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    // Public access with empty whitelist binds strictly to loopback 127.0.0.1
+    const res = await svc.updateAccess('user-1', 'db-redis-1', {
+      publicAccess: true,
+      ipWhitelist: '',
+    });
+    expect(res.host).toBe('127.0.0.1');
+    const runCall = dockerSpy.mock.calls.find(
+      (c: any) => Array.isArray(c[0]) && c[0][0] === 'run',
+    )?.[0] as string[];
+    expect(runCall).toContain('127.0.0.1:6401:6379');
+  });
+
+  it('enforces workspace billing plan limits on updateResources', async () => {
+    const mockPrisma = {
+      databaseInstance: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 'db-resize-1',
+          ownerId: 'user-1',
+          organizationId: 'org-1',
+          cpuLimit: 0.5,
+          memoryLimitMb: 512,
+          containerId: null,
+        }),
+        update: jest.fn(({ data }) =>
+          Promise.resolve({ id: 'db-resize-1', ...data }),
+        ),
+      },
+    } as any;
+
+    const strictBilling = {
+      assertCanCreateDatabase: jest.fn().mockResolvedValue(undefined),
+      assertProjectResourceLimits: jest
+        .fn()
+        .mockRejectedValueOnce(new ForbiddenException('Exceeds Free plan limit'))
+        .mockResolvedValueOnce(undefined),
+    } as any;
+
+    const svc = new DatabasesService(mockPrisma, mockEncryption, strictBilling);
+
+    await expect(
+      svc.updateResources('user-1', 'db-resize-1', 4.0, 8192, 'org-1'),
+    ).rejects.toThrow(ForbiddenException);
+    expect(mockPrisma.databaseInstance.update).not.toHaveBeenCalled();
+
+    const ok = await svc.updateResources(
+      'user-1',
+      'db-resize-1',
+      1.0,
+      1024,
+      'org-1',
+    );
+    expect(strictBilling.assertProjectResourceLimits).toHaveBeenLastCalledWith(
+      'user-1',
+      1024,
+      1.0,
+      'org-1',
+    );
+    expect(ok.cpuLimit).toBe(1.0);
+    expect(ok.memoryLimitMb).toBe(1024);
   });
 });

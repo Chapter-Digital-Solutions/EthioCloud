@@ -1,4 +1,4 @@
-import { IsIn, IsOptional, IsString } from 'class-validator';
+import { IsIn, IsOptional, IsString, Matches } from 'class-validator';
 
 export class CreateCheckoutDto {
   @IsOptional()
@@ -15,4 +15,11 @@ export class CreateCheckoutDto {
   @IsString()
   @IsIn(['CHAPA', 'TELEBIRR'])
   provider?: 'CHAPA' | 'TELEBIRR';
+
+  @IsOptional()
+  @IsString()
+  @Matches(/^(09|07|\+?251[79])\d{8}$/, {
+    message: 'telebirrPhone must be a valid Ethiopian mobile number (e.g. 0911000000).',
+  })
+  telebirrPhone?: string;
 }

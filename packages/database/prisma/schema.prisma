@@ -27,7 +27,7 @@ model User {
   databases      DatabaseInstance[]
   buckets        StorageBucket[]
   refreshTokens  RefreshToken[]
-  subscription   Subscription?
+  subscriptions  Subscription[]
   payments       PaymentTransaction[]
   apiKeys        ApiKey[]
 
@@ -100,6 +100,7 @@ model Organization {
   databases     DatabaseInstance[]
   buckets       StorageBucket[]
   subscriptions Subscription[]
+  payments      PaymentTransaction[]
   apiKeys       ApiKey[]
 
   @@map("organizations")
@@ -346,43 +347,47 @@ model Plan {
 
 model Subscription {
   id                 String        @id @default(uuid())
-  userId             String        @unique @map("user_id")
-  organizationId     String?       @map("organization_id")
+  userId             String        @map("user_id")
+  organizationId     String?       @unique @map("organization_id")
   planId             String        @default("free") @map("plan_id") @db.VarChar(50)
-  status             String    @default("ACTIVE") @db.VarChar(50) // ACTIVE, PAST_DUE, CANCELLED
-  provider           String    @default("FREE") @db.VarChar(50) // FREE, CHAPA, TELEBIRR
-  currentPeriodStart DateTime  @default(now()) @map("current_period_start")
-  currentPeriodEnd   DateTime? @map("current_period_end")
-  createdAt          DateTime  @default(now()) @map("created_at")
-  updatedAt          DateTime  @updatedAt @map("updated_at")
+  status             String        @default("ACTIVE") @db.VarChar(50) // ACTIVE, PAST_DUE, CANCELLED
+  provider           String        @default("FREE") @db.VarChar(50) // FREE, CHAPA, TELEBIRR
+  currentPeriodStart DateTime      @default(now()) @map("current_period_start")
+  currentPeriodEnd   DateTime?     @map("current_period_end")
+  createdAt          DateTime      @default(now()) @map("created_at")
+  updatedAt          DateTime      @updatedAt @map("updated_at")
 
   user               User          @relation(fields: [userId], references: [id], onDelete: Cascade)
-  organization       Organization? @relation(fields: [organizationId], references: [id])
+  organization       Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   plan               Plan          @relation(fields: [planId], references: [id])
 
+  @@index([userId])
   @@map("subscriptions")
 }
 
 model PaymentTransaction {
-  id                String    @id @default(uuid())
-  userId            String    @map("user_id")
-  planId            String    @map("plan_id") @db.VarChar(50)
-  txRef             String    @unique @map("tx_ref") @db.VarChar(150)
-  amountEtb         Int       @map("amount_etb")
-  currency          String    @default("ETB") @db.VarChar(10)
-  provider          String    @default("CHAPA") @db.VarChar(50)
-  status            String    @default("PENDING") @db.VarChar(50) // PENDING, SUCCESS, FAILED
-  checkoutUrl       String?   @map("checkout_url") @db.Text
-  chapaReference    String?   @map("chapa_reference") @db.VarChar(150)
-  rawWebhookPayload String?   @map("raw_webhook_payload") @db.Text
-  verifiedAt        DateTime? @map("verified_at")
-  createdAt         DateTime  @default(now()) @map("created_at")
-  updatedAt         DateTime  @updatedAt @map("updated_at")
+  id                String        @id @default(uuid())
+  userId            String        @map("user_id")
+  organizationId    String?       @map("organization_id")
+  planId            String        @map("plan_id") @db.VarChar(50)
+  txRef             String        @unique @map("tx_ref") @db.VarChar(150)
+  amountEtb         Int           @map("amount_etb")
+  currency          String        @default("ETB") @db.VarChar(10)
+  provider          String        @default("CHAPA") @db.VarChar(50)
+  status            String        @default("PENDING") @db.VarChar(50) // PENDING, SUCCESS, FAILED
+  checkoutUrl       String?       @map("checkout_url") @db.Text
+  chapaReference    String?       @map("chapa_reference") @db.VarChar(150)
+  rawWebhookPayload String?       @map("raw_webhook_payload") @db.Text
+  verifiedAt        DateTime?     @map("verified_at")
+  createdAt         DateTime      @default(now()) @map("created_at")
+  updatedAt         DateTime      @updatedAt @map("updated_at")
 
-  user              User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  plan              Plan      @relation(fields: [planId], references: [id])
+  user              User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization      Organization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+  plan              Plan          @relation(fields: [planId], references: [id])
 
   @@index([userId, createdAt])
+  @@index([organizationId, createdAt])
   @@map("payment_transactions")
 }
 

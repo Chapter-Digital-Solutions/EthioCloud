@@ -8,5 +8,6 @@ import { BillingModule } from '../billing/billing.module';
   imports: [PrismaModule, BillingModule],
   controllers: [DatabasesController],
   providers: [DatabasesService],
+  exports: [DatabasesService],
 })
 export class DatabasesModule {}

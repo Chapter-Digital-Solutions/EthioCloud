@@ -10,7 +10,10 @@ import {
   Request,
 } from '@nestjs/common';
 import { DatabasesService } from './databases.service';
-import { CreateDatabaseDto } from './dto/create-database.dto';
+import {
+  CreateDatabaseDto,
+  UpdateDatabaseResourcesDto,
+} from './dto/create-database.dto';
 import { AttachDatabaseDto } from './dto/attach-database.dto';
 import { UpdateDatabaseAccessDto } from './dto/update-database-access.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -142,7 +145,7 @@ export class DatabasesController {
   updateResources(
     @Request() req: any,
     @Param('id') id: string,
-    @Body() body: { cpuLimit?: number; memoryLimitMb?: number },
+    @Body() body: UpdateDatabaseResourcesDto,
   ) {
     return this.databasesService.updateResources(
       req.user.id,

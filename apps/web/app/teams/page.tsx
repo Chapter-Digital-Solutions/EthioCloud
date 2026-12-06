@@ -22,7 +22,7 @@ export default function TeamsPage() {
     id: string;
     email: string;
     role: string;
-    token: string;
+    token?: string;
   }>>([]);
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState<"DEVELOPER" | "VIEWER">("DEVELOPER");
@@ -301,18 +301,20 @@ export default function TeamsPage() {
                       </p>
                     </div>
                     <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => copyInviteLink(inv.id, inv.token)}
-                        className="h-8 px-2.5 rounded-md semay-btn-secondary text-xs inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        {copiedId === inv.id ? (
-                          <Check className="w-3 h-3 text-[#10B981]" />
-                        ) : (
-                          <Copy className="w-3 h-3" />
-                        )}
-                        <span>{copiedId === inv.id ? "Copied" : "Copy invite link"}</span>
-                      </button>
+                      {isOwner && inv.token && (
+                        <button
+                          type="button"
+                          onClick={() => copyInviteLink(inv.id, inv.token!)}
+                          className="h-8 px-2.5 rounded-md semay-btn-secondary text-xs inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          {copiedId === inv.id ? (
+                            <Check className="w-3 h-3 text-[#10B981]" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                          <span>{copiedId === inv.id ? "Copied" : "Copy invite link"}</span>
+                        </button>
+                      )}
                       {isOwner && (
                         <button
                           type="button"

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, use, useCallback } from "react";
+import { useEffect, useState, use, useCallback, useRef } from "react";
 import Link from "next/link";
 import {
   Copy,
@@ -107,6 +107,8 @@ export default function DatabaseConsole({
   const [cpuLimitInput, setCpuLimitInput] = useState(0.5);
   const [memoryLimitMbInput, setMemoryLimitMbInput] = useState(512);
   const [savingResources, setSavingResources] = useState(false);
+  const accessDirtyRef = useRef(false);
+  const resourcesDirtyRef = useRef(false);
 
   const fetchData = useCallback(async () => {
     if (!localStorage.getItem("user")) {
@@ -121,10 +123,14 @@ export default function DatabaseConsole({
       ]);
       const data: DatabaseInstance = dbRes.data;
       setDb(data);
-      setPublicAccessInput(Boolean(data.publicAccess));
-      setIpWhitelistInput(data.ipWhitelist || "");
-      setCpuLimitInput(data.cpuLimit || 0.5);
-      setMemoryLimitMbInput(data.memoryLimitMb || 512);
+      if (!accessDirtyRef.current) {
+        setPublicAccessInput(Boolean(data.publicAccess));
+        setIpWhitelistInput(data.ipWhitelist || "");
+      }
+      if (!resourcesDirtyRef.current) {
+        setCpuLimitInput(data.cpuLimit || 0.5);
+        setMemoryLimitMbInput(data.memoryLimitMb || 512);
+      }
 
       if (metricsRes?.data) {
         setMetrics(metricsRes.data);
@@ -249,6 +255,7 @@ export default function DatabaseConsole({
         publicAccess: publicAccessInput,
         ipWhitelist: publicAccessInput ? ipWhitelistInput.trim() : "",
       });
+      accessDirtyRef.current = false;
       setMsg(
         publicAccessInput
           ? `Public access enabled and IP rules enforced (${ipWhitelistInput.trim() || "deny all external IPs"}).`
@@ -275,6 +282,7 @@ export default function DatabaseConsole({
         cpuLimit: Number(cpuLimitInput),
         memoryLimitMb: Number(memoryLimitMbInput),
       });
+      resourcesDirtyRef.current = false;
       setMsg("Database resource limits updated.");
       await fetchData();
     } catch (err: unknown) {
@@ -537,7 +545,7 @@ export default function DatabaseConsole({
                 <button
                   type="button"
                   onClick={() =>
-                    copyText("internal", db.internalConnectionString || db.connectionString)
+                    copyText(db.internalConnectionString || db.connectionString, "internal")
                   }
                   className="h-8 px-3 rounded-md semay-btn-secondary inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
                 >
@@ -570,7 +578,7 @@ export default function DatabaseConsole({
                   </span>
                   <button
                     type="button"
-                    onClick={() => copyText("conn", db.externalConnectionString!)}
+                    onClick={() => copyText(db.externalConnectionString!, "conn")}
                     className="h-8 px-3 rounded-md semay-btn-secondary inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
                   >
                     {copiedField === "conn" ? (
@@ -668,14 +676,26 @@ export default function DatabaseConsole({
                   {db.accessEnforced !== false
                     ? db.type === "POSTGRES"
                       ? "Enforced (pg_hba + Docker)"
-                      : "Enforced (Docker Boundary)"
+                      : db.publicAccess
+                        ? db.ipWhitelist?.includes("0.0.0.0/0")
+                          ? "Open Auth Boundary (0.0.0.0)"
+                          : "Loopback Bound (127.0.0.1)"
+                        : "Private Network Only"
                     : "Pending Sync"}
                 </span>
               </div>
               <p className="text-xs text-[var(--text-muted)]">
-                Attached Semay apps always connect privately. External access is{" "}
-                <strong className="text-[var(--text-primary)]">disabled by default</strong>{" "}
-                and only permits approved IPs/CIDRs when Public Access is enabled.
+                {db.type === "POSTGRES" ? (
+                  <>
+                    Attached Semay apps always connect privately. External access is{" "}
+                    <strong className="text-[var(--text-primary)]">disabled by default</strong>{" "}
+                    and only permits approved IPs/CIDRs via PostgreSQL <code className="font-mono">pg_hba.conf</code>.
+                  </>
+                ) : (
+                  <>
+                    Attached Semay apps always connect privately. For {db.type}, external CIDR filtering is not supported at the engine level: leave blank for <code className="font-mono">127.0.0.1</code> loopback-only binding, or enter <code className="font-mono">0.0.0.0/0</code> for password-authenticated public access.
+                  </>
+                )}
               </p>
 
               <form onSubmit={handleSaveAccess} className="space-y-3">
@@ -686,7 +706,10 @@ export default function DatabaseConsole({
                   <button
                     type="button"
                     disabled={!canMutate}
-                    onClick={() => setPublicAccessInput(!publicAccessInput)}
+                    onClick={() => {
+                      accessDirtyRef.current = true;
+                      setPublicAccessInput(!publicAccessInput);
+                    }}
                     className={`h-7 px-2.5 rounded border font-mono text-[11px] cursor-pointer disabled:opacity-50 ${
                       publicAccessInput
                         ? "border-amber-500/40 bg-amber-500/10 text-amber-400"
@@ -705,7 +728,10 @@ export default function DatabaseConsole({
                     <input
                       type="text"
                       value={ipWhitelistInput}
-                      onChange={(e) => setIpWhitelistInput(e.target.value)}
+                      onChange={(e) => {
+                        accessDirtyRef.current = true;
+                        setIpWhitelistInput(e.target.value);
+                      }}
                       disabled={!canMutate}
                       placeholder="203.0.113.10, 198.51.100.0/24"
                       className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
@@ -747,7 +773,10 @@ export default function DatabaseConsole({
                     </label>
                     <select
                       value={cpuLimitInput}
-                      onChange={(e) => setCpuLimitInput(parseFloat(e.target.value))}
+                      onChange={(e) => {
+                        resourcesDirtyRef.current = true;
+                        setCpuLimitInput(parseFloat(e.target.value));
+                      }}
                       disabled={!canMutate}
                       className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
                     >
@@ -763,7 +792,10 @@ export default function DatabaseConsole({
                     </label>
                     <select
                       value={memoryLimitMbInput}
-                      onChange={(e) => setMemoryLimitMbInput(parseInt(e.target.value, 10))}
+                      onChange={(e) => {
+                        resourcesDirtyRef.current = true;
+                        setMemoryLimitMbInput(parseInt(e.target.value, 10));
+                      }}
                       disabled={!canMutate}
                       className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
                     >

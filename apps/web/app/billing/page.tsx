@@ -132,7 +132,9 @@ export default function BillingPage() {
 
     const params = new URLSearchParams(window.location.search);
     const txRef = params.get("tx_ref");
+    const sandboxTx = params.get("sandbox_tx");
     const urlProvider = params.get("provider");
+    const urlPlan = params.get("plan");
     if (txRef) {
       api
         .get(`/billing/verify/${encodeURIComponent(txRef)}`)
@@ -152,6 +154,19 @@ export default function BillingPage() {
           window.history.replaceState({}, "", "/billing");
           loadBilling();
         });
+    } else if (sandboxTx) {
+      const prov: "CHAPA" | "TELEBIRR" =
+        urlProvider === "TELEBIRR" ? "TELEBIRR" : "CHAPA";
+      loadBilling().then(() => {
+        setPendingTx({
+          txRef: sandboxTx,
+          planId: urlPlan || "starter",
+          planName: (urlPlan || "starter").toUpperCase(),
+          amountEtb: urlPlan === "pro" ? 1800 : 450,
+          provider: prov,
+        });
+        window.history.replaceState({}, "", "/billing");
+      });
     } else {
       loadBilling();
     }
@@ -165,6 +180,9 @@ export default function BillingPage() {
       const res = await api.post("/billing/checkout", {
         planId: plan.id,
         provider: selectedProvider,
+        ...(selectedProvider === "TELEBIRR" && telebirrPhone.trim()
+          ? { telebirrPhone: telebirrPhone.trim() }
+          : {}),
       });
       const data = res.data;
       if (data.upgraded) {
@@ -206,6 +224,9 @@ export default function BillingPage() {
     try {
       const res = await api.post(
         `/billing/sandbox/complete/${encodeURIComponent(txRef)}`,
+        provider === "TELEBIRR" && telebirrPhone.trim()
+          ? { telebirrPhone: telebirrPhone.trim() }
+          : {},
       );
       if (res.data?.upgraded) {
         const provLabel = provider === "TELEBIRR" ? "Telebirr Direct" : "Chapa";

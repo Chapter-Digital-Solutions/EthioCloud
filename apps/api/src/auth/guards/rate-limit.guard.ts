@@ -4,41 +4,41 @@ import {
   HttpException,
   HttpStatus,
   Injectable,
+  OnModuleDestroy,
 } from '@nestjs/common';
+import { SharedRateLimiter } from '../../common/guards/rate-limit.helper';
 
 /**
- * Lightweight per-IP + route sliding-window rate limiter for auth endpoints.
+ * Per-IP + route sliding/fixed-window rate limiter for auth endpoints.
+ * Uses Redis when configured and falls back to a bounded TTL in-memory store.
  */
 @Injectable()
-export class AuthRateLimitGuard implements CanActivate {
-  private readonly hits = new Map<string, { count: number; resetAt: number }>();
-  private readonly limit = 10;
-  private readonly windowMs = 60_000;
+export class AuthRateLimitGuard implements CanActivate, OnModuleDestroy {
+  private readonly limiter = new SharedRateLimiter('auth');
+  private readonly limit = Number(process.env.AUTH_RATE_LIMIT_MAX || 10);
+  private readonly windowMs = Number(
+    process.env.AUTH_RATE_LIMIT_WINDOW_MS || 60_000,
+  );
 
-  canActivate(context: ExecutionContext): boolean {
+  async onModuleDestroy() {
+    await this.limiter.close();
+  }
+
+  async canActivate(context: ExecutionContext): Promise<boolean> {
     const req = context.switchToHttp().getRequest();
     const res = context.switchToHttp().getResponse();
     const ip = req.ip || req.headers['x-forwarded-for'] || 'unknown';
     const key = `${ip}:${req.method}:${req.route?.path || req.url}`;
 
-    const now = Date.now();
-    const entry = this.hits.get(key);
-
-    if (!entry || entry.resetAt <= now) {
-      this.hits.set(key, { count: 1, resetAt: now + this.windowMs });
-      return true;
-    }
-
-    if (entry.count >= this.limit) {
-      const retryAfterSec = Math.ceil((entry.resetAt - now) / 1000);
-      res.setHeader('Retry-After', String(retryAfterSec));
+    const result = await this.limiter.consume(key, this.limit, this.windowMs);
+    if (!result.allowed) {
+      res?.setHeader?.('Retry-After', String(result.retryAfterSec));
       throw new HttpException(
-        `Too many requests. Please try again in ${retryAfterSec} seconds.`,
+        `Too many requests. Please try again in ${result.retryAfterSec} seconds.`,
         HttpStatus.TOO_MANY_REQUESTS,
       );
     }
 
-    entry.count += 1;
     return true;
   }
 }

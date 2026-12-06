@@ -2,7 +2,7 @@
 
 import { useEffect, useState, FormEvent } from "react";
 import { AlertCircle, CheckCircle2 } from "lucide-react";
-import { api } from "../../lib/api";
+import { api, clearClientSessionStorage } from "../../lib/api";
 import { ConsoleShell } from "../../components/console/ConsoleShell";
 import { PageContainer } from "../../components/console/PageContainer";
 import { PageHeader } from "../../components/console/PageHeader";
@@ -51,7 +51,7 @@ export default function SettingsPage() {
     id: string;
     email: string;
     role: string;
-    token: string;
+    token?: string;
   }>>([]);
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState<"DEVELOPER" | "VIEWER">("DEVELOPER");
@@ -73,15 +73,18 @@ export default function SettingsPage() {
     setDeleteErr("");
     try {
       await api.delete("/auth/account");
-      localStorage.removeItem("user");
+      clearClientSessionStorage();
       localStorage.removeItem("semay_token");
       localStorage.removeItem("semay_user");
-      localStorage.removeItem("semay_org_id");
-      localStorage.removeItem("semay_org_role");
-      sessionStorage.clear();
+      sessionStorage.removeItem("semay_session_only");
       window.location.assign("/register");
     } catch (err: any) {
-      setDeleteErr(err?.message || "Failed to delete account.");
+      const m = err?.response?.data?.message;
+      setDeleteErr(
+        Array.isArray(m)
+          ? m.join(", ")
+          : m || err?.message || "Failed to delete account.",
+      );
       setDeletingAccount(false);
     }
   };
@@ -683,7 +686,9 @@ export default function SettingsPage() {
                       <span className="text-[var(--text-primary)]">
                         {inv.email} ({inv.role})
                       </span>
-                      <span className="text-[var(--text-muted)]">token: {inv.token}</span>
+                      {isOwner && inv.token && (
+                        <span className="text-[var(--text-muted)]">token: {inv.token}</span>
+                      )}
                     </div>
                   ))}
                 </div>

@@ -133,7 +133,8 @@ export class OrganizationsService {
     return { ...org, role: 'OWNER' };
   }
 
-  async getMembers(orgId: string) {
+  async getMembers(orgId: string, callerRole?: string) {
+    const isOwner = callerRole === 'OWNER';
     const [members, invitations] = await Promise.all([
       this.prisma.organizationMember.findMany({
         where: { organizationId: orgId },
@@ -154,6 +155,16 @@ export class OrganizationsService {
           organizationId: orgId,
           acceptedAt: null,
           expiresAt: { gt: new Date() },
+        },
+        select: {
+          id: true,
+          organizationId: true,
+          email: true,
+          role: true,
+          expiresAt: true,
+          acceptedAt: true,
+          createdAt: true,
+          ...(isOwner ? { token: true } : {}),
         },
         orderBy: { createdAt: 'desc' },
       }),
@@ -233,10 +244,16 @@ export class OrganizationsService {
   }
 
   async acceptInvitation(userId: string, token: string) {
-    const invitation = await this.prisma.organizationInvitation.findUnique({
-      where: { token: token.trim() },
-      include: { organization: true },
-    });
+    const [invitation, user] = await Promise.all([
+      this.prisma.organizationInvitation.findUnique({
+        where: { token: token.trim() },
+        include: { organization: true },
+      }),
+      this.prisma.user.findUnique({
+        where: { id: userId },
+        select: { id: true, email: true },
+      }),
+    ]);
 
     if (
       !invitation ||
@@ -244,6 +261,15 @@ export class OrganizationsService {
       invitation.expiresAt < new Date()
     ) {
       throw new BadRequestException('Invitation token is invalid or expired.');
+    }
+
+    if (
+      !user?.email ||
+      user.email.trim().toLowerCase() !== invitation.email.trim().toLowerCase()
+    ) {
+      throw new ForbiddenException(
+        'This invitation was issued for a different email address.',
+      );
     }
 
     const member = await this.prisma.organizationMember.upsert({
