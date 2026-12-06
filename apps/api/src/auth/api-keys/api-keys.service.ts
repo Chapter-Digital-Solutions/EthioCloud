@@ -33,6 +33,7 @@ export class ApiKeysService {
     userId: string,
     name: string,
     scopes: string[],
+    expiresInDays?: number | null,
   ) {
     const cleanName = name.trim();
     if (!cleanName) {
@@ -57,6 +58,11 @@ export class ApiKeysService {
     const keyPrefix = rawKey.slice(0, 14);
     const keyHash = ApiKeysService.hashKey(rawKey);
 
+    const expiresAt =
+      expiresInDays && expiresInDays > 0
+        ? new Date(Date.now() + expiresInDays * 24 * 60 * 60 * 1000)
+        : null;
+
     const record = await this.prisma.apiKey.create({
       data: {
         organizationId,
@@ -65,12 +71,14 @@ export class ApiKeysService {
         keyPrefix,
         keyHash,
         scopes: validScopes,
+        expiresAt,
       },
       select: {
         id: true,
         name: true,
         keyPrefix: true,
         scopes: true,
+        expiresAt: true,
         lastUsedAt: true,
         createdAt: true,
       },
@@ -102,6 +110,7 @@ export class ApiKeysService {
         name: true,
         keyPrefix: true,
         scopes: true,
+        expiresAt: true,
         lastUsedAt: true,
         createdAt: true,
       },

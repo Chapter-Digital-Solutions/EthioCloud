@@ -24,12 +24,20 @@ import {
   User,
   Crown,
   LayoutTemplate,
-  Users,
-  KeyRound,
   Bell,
   Plus,
   PanelLeftClose,
   PanelLeftOpen,
+  Rocket,
+  ArrowLeft,
+  CheckCircle2,
+  GitBranch,
+  Bot,
+  Cpu,
+  Sliders,
+  LifeBuoy,
+  Network,
+  Zap,
 } from "lucide-react";
 import { useTheme } from "../ThemeProvider";
 import { useOrgRole } from "../../hooks/useOrgRole";
@@ -52,29 +60,38 @@ const NAV_GROUPS = [
     items: [
       { label: "Overview", href: "/dashboard", icon: Home, match: "/dashboard" },
       { label: "Projects", href: "/projects", icon: Boxes, match: "/projects" },
+      { label: "Deployments", href: "/deployments", icon: Rocket, match: "/deployments" },
+      { label: "Quality Checks", href: "/checks", icon: CheckCircle2, match: "/checks" },
       { label: "Templates", href: "/templates", icon: LayoutTemplate, match: "/templates" },
     ],
   },
   {
-    label: "Resources",
+    label: "Resources & Compute",
     items: [
       { label: "Databases", href: "/databases", icon: Database, match: "/databases" },
       { label: "Storage", href: "/storage", icon: HardDrive, match: "/storage" },
       { label: "Domains", href: "/domains", icon: Globe, match: "/domains" },
+      { label: "Cloud Compute", href: "/compute", icon: Cpu, match: "/compute" },
+      { label: "Durable Pipelines", href: "/pipelines", icon: GitBranch, match: "/pipelines" },
+      { label: "Model Router", href: "/model-router", icon: Zap, match: "/model-router" },
+      { label: "Private Link & Media", href: "/network", icon: Network, match: "/network" },
     ],
   },
   {
-    label: "Observe",
+    label: "Observe & Security",
     items: [
-      { label: "Monitoring & Logs", href: "/monitoring", icon: Activity, match: "/monitoring" },
+      { label: "Monitoring & Usage", href: "/monitoring", icon: Activity, match: "/monitoring" },
+      { label: "Request Traces", href: "/traces", icon: Activity, match: "/traces" },
+      { label: "Edge Cache", href: "/edge-cache", icon: Globe, match: "/edge-cache" },
+      { label: "Security Center", href: "/security-center", icon: Shield, match: "/security-center" },
+      { label: "Feature Toggles", href: "/toggles", icon: Sliders, match: "/toggles" },
     ],
   },
   {
     label: "Workspace",
     items: [
-      { label: "Teams", href: "/teams", icon: Users, match: "/teams" },
-      { label: "API Keys", href: "/api-keys", icon: KeyRound, match: "/api-keys" },
-      { label: "Audit Logs", href: "/audit-logs", icon: FileText, match: "/audit-logs" },
+      { label: "Semay Copilot", href: "/copilot", icon: Bot, match: "/copilot" },
+      { label: "Help Desk", href: "/support", icon: LifeBuoy, match: "/support" },
     ],
   },
 ] as const;
@@ -84,14 +101,24 @@ function isRouteActive(pathname: string, match: string): boolean {
   return pathname === match || pathname.startsWith(`${match}/`);
 }
 
+export interface ProjectSidebarNav {
+  projectName: string;
+  projectStatus?: string;
+  activeSection: string;
+  onSelectSection: (sectionId: string) => void;
+  sections: Array<{ id: string; label: string }>;
+}
+
 export function ConsoleShell({
   children,
   breadcrumb = "Overview",
   user: propUser,
+  projectNav,
 }: {
   children: React.ReactNode;
   breadcrumb?: string;
   user?: ConsoleUser | null;
+  projectNav?: ProjectSidebarNav;
 }) {
   const pathname = usePathname();
   const { theme, toggleTheme } = useTheme();
@@ -303,6 +330,61 @@ export function ConsoleShell({
         {/* Grouped Navigation (scrollable) */}
         </div>
         <div className="flex-1 min-h-0 overflow-y-auto space-y-2 pr-0.5">
+        {projectNav ? (
+          <nav aria-label="Project Navigation" className="space-y-3">
+            <Link
+              href="/projects"
+              onClick={() => setMobileOpen(false)}
+              className="flex items-center gap-2 px-2.5 py-1.5 rounded-md text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface)] border border-[var(--border-hairline)] transition-colors"
+            >
+              <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+              {!sidebarCollapsed && <span>Back to Projects</span>}
+            </Link>
+
+            {!sidebarCollapsed && (
+              <div className="px-2.5 py-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)]">
+                <p className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                  {projectNav.projectName}
+                </p>
+                {projectNav.projectStatus && (
+                  <p className="mt-0.5 text-[10px] font-mono text-[var(--text-muted)]">
+                    Status: {projectNav.projectStatus}
+                  </p>
+                )}
+              </div>
+            )}
+
+            <div className="space-y-0.5">
+              {projectNav.sections.map((sec) => {
+                const active = projectNav.activeSection === sec.id;
+                return (
+                  <button
+                    key={sec.id}
+                    type="button"
+                    onClick={() => {
+                      projectNav.onSelectSection(sec.id);
+                      setMobileOpen(false);
+                    }}
+                    className={`w-full flex items-center ${
+                      sidebarCollapsed ? "justify-center px-2" : "justify-between px-2.5"
+                    } py-1.5 rounded-md text-xs font-medium transition-colors border cursor-pointer ${
+                      active
+                        ? "border-[#0EA5E9]/40 bg-[#0EA5E9]/10 text-[var(--text-primary)]"
+                        : "border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface)]"
+                    }`}
+                  >
+                    <span className="truncate">
+                      {sidebarCollapsed ? sec.label.slice(0, 2) : sec.label}
+                    </span>
+                    {active && !sidebarCollapsed && (
+                      <span className="w-1.5 h-1.5 rounded-full bg-[#0EA5E9]" />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </nav>
+        ) : (
         <nav aria-label="Console Navigation" className="space-y-2">
           {NAV_GROUPS.map((group) => (
             <div key={group.label} className="space-y-0.5">
@@ -345,6 +427,7 @@ export function ConsoleShell({
             </div>
           ))}
         </nav>
+        )}
 
       {/* Bottom Footer Links */}
       <div className="mt-auto space-y-0.5 pt-2 border-t border-[var(--border-hairline)]">

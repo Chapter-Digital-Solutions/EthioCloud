@@ -814,7 +814,7 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
           const buildCmd = project.buildCommand || 'npm run build';
           try {
             await this.execCommand(
-              `docker run --rm --cap-drop=ALL --security-opt=no-new-privileges:true --pids-limit=${pidsLimit} --memory=${memoryMb}m --cpus=${cpuLimit} -v "${projectDir}:/app" -w /app node:20-alpine sh -c "${installCmd} && ${buildCmd}"`,
+              `docker run --rm --cap-drop=ALL --security-opt=no-new-privileges:true --pids-limit=${pidsLimit} --memory=${memoryMb}m --memory-swap=${memoryMb}m --cpus=${cpuLimit} -v "${projectDir}:/app" -w /app node:20-alpine sh -c "${installCmd} && ${buildCmd}"`,
               projectDir,
               onLog,
               activeSignal,
@@ -859,7 +859,7 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
           `[DOCKER] Starting hardened Nginx image ${imageName} on network ${projectNetwork} (${cpuLimit} vCPU / ${memoryMb}MB / PIDs ${pidsLimit})...`,
         );
         containerId = await this.execCapture(
-          `docker run -d --name ${containerName} --network ${projectNetwork} --add-host=host.docker.internal:127.0.0.1 --cap-drop=ALL --security-opt=no-new-privileges:true --pids-limit=${pidsLimit} --memory=${memoryMb}m --cpus=${cpuLimit} --read-only --tmpfs /var/cache/nginx:rw,noexec,nosuid --tmpfs /var/run:rw,noexec,nosuid --tmpfs /tmp:rw,noexec,nosuid --restart ${restartPolicy} -p ${hostPort}:80 ${imageName}`,
+          `docker run -d --name ${containerName} --network ${projectNetwork} --add-host=host.docker.internal:127.0.0.1 --cap-drop=ALL --security-opt=no-new-privileges:true --pids-limit=${pidsLimit} --memory=${memoryMb}m --memory-swap=${memoryMb}m --cpus=${cpuLimit} --read-only --tmpfs /var/cache/nginx:rw,noexec,nosuid --tmpfs /var/run:rw,noexec,nosuid --tmpfs /tmp:rw,noexec,nosuid --restart ${restartPolicy} -p ${hostPort}:80 ${imageName}`,
           projectDir,
         );
       } else {
@@ -893,7 +893,7 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
           `[DOCKER] Starting hardened container ${containerName} on network ${projectNetwork} (${cpuLimit} vCPU / ${memoryMb}MB / PIDs ${pidsLimit})...`,
         );
         containerId = await this.execCapture(
-          `docker run -d --name ${containerName} --network ${projectNetwork} --add-host=host.docker.internal:127.0.0.1 ${userFlag}--cap-drop=ALL --security-opt=no-new-privileges:true --pids-limit=${pidsLimit} --memory=${memoryMb}m --cpus=${cpuLimit} --restart ${restartPolicy} -p ${hostPort}:${containerPort} --env-file "${envFilePath}" ${imageName}`,
+          `docker run -d --name ${containerName} --network ${projectNetwork} --add-host=host.docker.internal:127.0.0.1 ${userFlag}--cap-drop=ALL --security-opt=no-new-privileges:true --pids-limit=${pidsLimit} --memory=${memoryMb}m --memory-swap=${memoryMb}m --cpus=${cpuLimit} --restart ${restartPolicy} -p ${hostPort}:${containerPort} --env-file "${envFilePath}" ${imageName}`,
           projectDir,
         );
       }
@@ -1011,7 +1011,7 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
       `[ROLLBACK] Launching container from immutable image '${imageName}'...`,
     );
     const containerId = await this.execCapture(
-      `docker run -d --name ${containerName} --network ${projectNetwork} --add-host=host.docker.internal:127.0.0.1 --cap-drop=ALL --security-opt=no-new-privileges:true --pids-limit=${pidsLimit} --memory=${memoryMb}m --cpus=${cpuLimit} --restart ${restartPolicy} -p ${hostPort}:${containerPort} ${imageName}`,
+      `docker run -d --name ${containerName} --network ${projectNetwork} --add-host=host.docker.internal:127.0.0.1 --cap-drop=ALL --security-opt=no-new-privileges:true --pids-limit=${pidsLimit} --memory=${memoryMb}m --memory-swap=${memoryMb}m --cpus=${cpuLimit} --restart ${restartPolicy} -p ${hostPort}:${containerPort} ${imageName}`,
       this.buildsDir,
     );
 
@@ -1075,32 +1075,73 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
     }
   }
 
+  private parseSizeToMb(raw: string): number {
+    const val = raw.trim().toLowerCase();
+    const num = parseFloat(val) || 0;
+    if (val.includes('gb') || val.includes('gib')) return num * 1024;
+    if (val.includes('kb') || val.includes('kib')) return num / 1024;
+    if (val.endsWith('b') && !val.endsWith('mb') && !val.endsWith('mib')) {
+      return num / (1024 * 1024);
+    }
+    return num;
+  }
+
   async getContainerStats(
     containerId: string,
-  ): Promise<{ cpuPercent: number; memoryMb: number } | null> {
+  ): Promise<{
+    cpuPercent: number;
+    memoryMb: number;
+    netRxMb: number;
+    netTxMb: number;
+  } | null> {
     try {
       const raw = await this.execCapture(
-        `docker stats --no-stream --format "{{.CPUPerc}}|{{.MemUsage}}" ${containerId}`,
+        `docker stats --no-stream --format "{{.CPUPerc}}|{{.MemUsage}}|{{.NetIO}}" ${containerId}`,
         this.buildsDir,
       );
-      const [cpuStr, memStr] = raw.split('|');
+      const [cpuStr, memStr, netStr] = raw.split('|');
       const cpuPercent =
         parseFloat((cpuStr || '0').replace('%', '').trim()) || 0;
       const usedPart = (memStr || '').split('/')[0]?.trim() || '0MiB';
-      let memoryMb = 0;
-      if (usedPart.toLowerCase().includes('gib')) {
-        memoryMb = (parseFloat(usedPart) || 0) * 1024;
-      } else if (usedPart.toLowerCase().includes('kib')) {
-        memoryMb = (parseFloat(usedPart) || 0) / 1024;
-      } else {
-        memoryMb = parseFloat(usedPart) || 0;
-      }
+      const memoryMb = this.parseSizeToMb(usedPart);
+
+      const [rxPart, txPart] = (netStr || '').split('/');
+      const netRxMb = this.parseSizeToMb(rxPart || '0MB');
+      const netTxMb = this.parseSizeToMb(txPart || '0MB');
+
       return {
         cpuPercent: Math.round(cpuPercent * 100) / 100,
         memoryMb: Math.round(memoryMb * 100) / 100,
+        netRxMb: Math.round(netRxMb * 100) / 100,
+        netTxMb: Math.round(netTxMb * 100) / 100,
       };
     } catch {
       return null;
     }
+  }
+
+  async getRuntimeLogs(containerId: string, tail = 200): Promise<string[]> {
+    const safeTail = Math.min(Math.max(Number(tail) || 200, 10), 1000);
+    if (!/^[a-zA-Z0-9_-]{6,128}$/.test(containerId)) {
+      return [];
+    }
+    return new Promise((resolve) => {
+      const child = spawn(
+        'docker',
+        ['logs', '--tail', String(safeTail), '--timestamps', containerId],
+        { stdio: ['ignore', 'pipe', 'pipe'] },
+      );
+      let combined = '';
+      child.stdout?.on('data', (d) => (combined += d.toString()));
+      child.stderr?.on('data', (d) => (combined += d.toString()));
+      child.on('error', () => resolve([]));
+      child.on('close', () => {
+        const lines = combined
+          .split(/\r?\n/)
+          .map((l) => l.trimEnd())
+          .filter((l) => l.length > 0);
+        resolve(lines);
+      });
+    });
   }
 }

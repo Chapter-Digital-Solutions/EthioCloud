@@ -583,26 +583,64 @@ export class AuthService {
   async getProfileWithAccounts(userId: string) {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
-      include: { accounts: { select: { provider: true, createdAt: true } } },
+      include: {
+        accounts: {
+          select: { provider: true, providerAccountId: true, createdAt: true },
+        },
+      },
     });
     if (!user) throw new NotFoundException('User not found');
-    const { passwordHash, ...safeUser } = user;
+    const {
+      passwordHash,
+      twoFactorSecret: _secret,
+      twoFactorBackupCodes: _backupCodes,
+      ...safeUser
+    } = user;
+    const githubAccount = user.accounts.find((a) => a.provider === 'GITHUB');
     return {
       ...safeUser,
       hasPassword: Boolean(passwordHash),
       linkedProviders: user.accounts.map((a) => a.provider),
+      githubAccountId: githubAccount?.providerAccountId || null,
     };
   }
 
-  async updateProfile(userId: string, firstName: string, lastName: string) {
+  async updateProfile(
+    userId: string,
+    firstName: string,
+    lastName: string,
+    avatarUrl?: string | null,
+    defaultOrganizationId?: string | null,
+  ) {
+    const data: Record<string, any> = {
+      firstName: firstName.trim(),
+      lastName: lastName.trim(),
+    };
+    if (avatarUrl !== undefined) {
+      data.avatarUrl = avatarUrl ? avatarUrl.trim() : null;
+    }
+    if (defaultOrganizationId !== undefined) {
+      data.defaultOrganizationId = defaultOrganizationId || null;
+    }
     const user = await this.prisma.user.update({
       where: { id: userId },
-      data: {
-        firstName: firstName.trim(),
-        lastName: lastName.trim(),
-      },
+      data,
     });
-    const { passwordHash, ...safeUser } = user;
+    const {
+      passwordHash,
+      twoFactorSecret: _secret,
+      twoFactorBackupCodes: _backupCodes,
+      ...safeUser
+    } = user;
+    void this.activity?.recordAudit({
+      organizationId: defaultOrganizationId ?? null,
+      actorUserId: userId,
+      actorEmail: user.email,
+      category: 'auth',
+      action: 'PROFILE_UPDATED',
+      title: 'Updated personal profile',
+      subtitle: `${safeUser.firstName} ${safeUser.lastName}`,
+    });
     return safeUser;
   }
 
@@ -664,5 +702,183 @@ export class AuthService {
     ]);
 
     return { message: 'Account deleted successfully.' };
+  }
+
+  private base32Encode(buf: Buffer): string {
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+    let bits = 0;
+    let value = 0;
+    let out = '';
+    for (const byte of buf) {
+      value = (value << 8) | byte;
+      bits += 8;
+      while (bits >= 5) {
+        out += alphabet[(value >>> (bits - 5)) & 31];
+        bits -= 5;
+      }
+    }
+    if (bits > 0) {
+      out += alphabet[(value << (5 - bits)) & 31];
+    }
+    return out;
+  }
+
+  private base32Decode(str: string): Buffer {
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+    const cleaned = str.toUpperCase().replace(/[^A-Z2-7]/g, '');
+    let bits = 0;
+    let value = 0;
+    const out: number[] = [];
+    for (const ch of cleaned) {
+      const idx = alphabet.indexOf(ch);
+      if (idx === -1) continue;
+      value = (value << 5) | idx;
+      bits += 5;
+      if (bits >= 8) {
+        out.push((value >>> (bits - 8)) & 0xff);
+        bits -= 8;
+      }
+    }
+    return Buffer.from(out);
+  }
+
+  private generateTotpCode(secretBase32: string, stepOffset = 0): string {
+    const key = this.base32Decode(secretBase32);
+    const counter = Math.floor(Date.now() / 1000 / 30) + stepOffset;
+    const msg = Buffer.alloc(8);
+    msg.writeBigUInt64BE(BigInt(counter), 0);
+    const hmac = crypto.createHmac('sha1', key).update(msg).digest();
+    const offset = hmac[hmac.length - 1] & 0x0f;
+    const code =
+      ((hmac[offset] & 0x7f) << 24) |
+      ((hmac[offset + 1] & 0xff) << 16) |
+      ((hmac[offset + 2] & 0xff) << 8) |
+      (hmac[offset + 3] & 0xff);
+    return (code % 1_000_000).toString().padStart(6, '0');
+  }
+
+  private verifyTotpCode(secretBase32: string, code: string): boolean {
+    const clean = (code || '').trim();
+    if (!/^\d{6}$/.test(clean)) return false;
+    for (const offset of [-1, 0, 1]) {
+      if (this.generateTotpCode(secretBase32, offset) === clean) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async setupTwoFactor(userId: string) {
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user) throw new NotFoundException('User not found');
+    const secret = this.base32Encode(crypto.randomBytes(20));
+    const issuer = encodeURIComponent('Semay Cloud');
+    const account = encodeURIComponent(user.email);
+    const otpauthUrl = `otpauth://totp/${issuer}:${account}?secret=${secret}&issuer=${issuer}&algorithm=SHA1&digits=6&period=30`;
+    return { secret, otpauthUrl };
+  }
+
+  async enableTwoFactor(userId: string, secret: string, code: string) {
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user) throw new NotFoundException('User not found');
+    if (!this.verifyTotpCode(secret, code)) {
+      throw new BadRequestException('Invalid 6-digit verification code.');
+    }
+
+    const backupCodes = Array.from({ length: 8 }, () =>
+      `${crypto.randomBytes(2).toString('hex')}-${crypto.randomBytes(2).toString('hex')}`.toUpperCase(),
+    );
+    const hashedCodes = backupCodes.map((c) =>
+      crypto.createHash('sha256').update(c).digest('hex'),
+    );
+
+    await this.prisma.user.update({
+      where: { id: userId },
+      data: {
+        twoFactorEnabled: true,
+        twoFactorSecret: secret,
+        twoFactorBackupCodes: hashedCodes,
+      },
+    });
+
+    void this.activity?.recordAudit({
+      actorUserId: userId,
+      actorEmail: user.email,
+      category: 'auth',
+      action: 'TWO_FACTOR_ENABLED',
+      title: 'Enabled Two-Factor Authentication (2FA)',
+      subtitle: user.email,
+    });
+
+    return { enabled: true, backupCodes };
+  }
+
+  async disableTwoFactor(userId: string) {
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user) throw new NotFoundException('User not found');
+
+    await this.prisma.user.update({
+      where: { id: userId },
+      data: {
+        twoFactorEnabled: false,
+        twoFactorSecret: null,
+        twoFactorBackupCodes: [],
+      },
+    });
+
+    void this.activity?.recordAudit({
+      actorUserId: userId,
+      actorEmail: user.email,
+      category: 'auth',
+      action: 'TWO_FACTOR_DISABLED',
+      title: 'Disabled Two-Factor Authentication (2FA)',
+      subtitle: user.email,
+    });
+
+    return { enabled: false };
+  }
+
+  async listSessions(userId: string) {
+    const now = new Date();
+    return this.prisma.refreshToken.findMany({
+      where: {
+        userId,
+        revokedAt: null,
+        expiresAt: { gt: now },
+      },
+      orderBy: { lastActiveAt: 'desc' },
+      select: {
+        id: true,
+        userAgent: true,
+        ipAddress: true,
+        lastActiveAt: true,
+        createdAt: true,
+        expiresAt: true,
+      },
+    });
+  }
+
+  async revokeSession(userId: string, sessionId: string) {
+    const session = await this.prisma.refreshToken.findFirst({
+      where: { id: sessionId, userId, revokedAt: null },
+    });
+    if (!session) {
+      throw new NotFoundException('Active session not found');
+    }
+
+    await this.prisma.refreshToken.update({
+      where: { id: sessionId },
+      data: { revokedAt: new Date() },
+    });
+
+    void this.activity?.recordAudit({
+      actorUserId: userId,
+      category: 'auth',
+      action: 'SESSION_REVOKED',
+      title: 'Revoked active session',
+      subtitle: `${session.ipAddress || 'Unknown IP'} · ${session.userAgent?.slice(0, 60) || 'Browser'}`,
+    });
+
+    return { revoked: true };
   }
 }

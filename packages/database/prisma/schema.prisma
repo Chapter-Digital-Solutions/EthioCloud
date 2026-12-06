@@ -13,8 +13,12 @@ model User {
   lastName       String         @map("last_name") @db.VarChar(100)
   email          String         @unique @db.VarChar(255)
   passwordHash   String?        @map("password_hash") @db.Text
-  avatarUrl      String?        @map("avatar_url") @db.Text
-  role           String         @db.VarChar(50) // e.g., USER, ADMIN
+  avatarUrl             String?        @map("avatar_url") @db.Text
+  defaultOrganizationId String?        @map("default_organization_id") @db.VarChar(100)
+  twoFactorEnabled      Boolean        @default(false) @map("two_factor_enabled")
+  twoFactorSecret       String?        @map("two_factor_secret") @db.Text
+  twoFactorBackupCodes  String[]       @default([]) @map("two_factor_backup_codes")
+  role                  String         @db.VarChar(50) // e.g., USER, ADMIN
   status         String         @db.VarChar(50) // e.g., ACTIVE, INACTIVE
   emailVerified  Boolean        @default(false) @map("email_verified")
   createdAt      DateTime       @default(now()) @map("created_at")
@@ -35,10 +39,13 @@ model User {
 }
 
 model RefreshToken {
-  id        String    @id @default(uuid())
-  userId    String    @map("user_id")
-  tokenHash String    @unique @map("token_hash") @db.VarChar(255)
-  expiresAt DateTime  @map("expires_at")
+  id           String    @id @default(uuid())
+  userId       String    @map("user_id")
+  tokenHash    String    @unique @map("token_hash") @db.VarChar(255)
+  userAgent    String?   @map("user_agent") @db.VarChar(255)
+  ipAddress    String?   @map("ip_address") @db.VarChar(64)
+  lastActiveAt DateTime  @default(now()) @map("last_active_at")
+  expiresAt    DateTime  @map("expires_at")
   revokedAt DateTime? @map("revoked_at")
   createdAt DateTime  @default(now()) @map("created_at")
 
@@ -90,6 +97,9 @@ model Organization {
   slug          String                   @unique @db.VarChar(150)
   description   String?                  @db.Text
   logoUrl       String?                  @map("logo_url") @db.Text
+  require2fa    Boolean                  @default(false) @map("require_2fa")
+  webhookUrl    String?                  @map("webhook_url") @db.Text
+  webhookEvents String[]                 @default([]) @map("webhook_events")
   createdAt     DateTime                 @default(now()) @map("created_at")
   updatedAt     DateTime                 @updatedAt @map("updated_at")
 
@@ -174,6 +184,9 @@ model Project {
   envVars          EnvironmentVariable[]
   domains          CustomDomain[]
   metrics          ContainerMetric[]
+  pageViews        ProjectPageView[]
+  webVitals        ProjectWebVital[]
+  firewallConfig   ProjectFirewallConfig?
 
   @@map("projects")
 }
@@ -316,6 +329,8 @@ model ContainerMetric {
   cpuPercent    Float    @default(0.0) @map("cpu_percent")
   memoryMb      Float    @default(0.0) @map("memory_mb")
   memoryLimitMb Int      @default(512) @map("memory_limit_mb")
+  netRxMb       Float    @default(0.0) @map("net_rx_mb")
+  netTxMb       Float    @default(0.0) @map("net_tx_mb")
   status        String   @default("HEALTHY") @db.VarChar(50)
   createdAt     DateTime @default(now()) @map("created_at")
 
@@ -394,6 +409,7 @@ model ApiKey {
   keyPrefix       String       @map("key_prefix") @db.VarChar(32)
   keyHash         String       @unique @map("key_hash") @db.VarChar(128)
   scopes          String[]     @default([])
+  expiresAt       DateTime?    @map("expires_at")
   lastUsedAt      DateTime?    @map("last_used_at")
   revokedAt       DateTime?    @map("revoked_at")
   createdAt       DateTime     @default(now()) @map("created_at")
@@ -436,4 +452,232 @@ model Notification {
   @@index([userId, readAt, createdAt])
   @@index([organizationId, createdAt])
   @@map("notifications")
+}
+
+model ProjectPageView {
+  id          String   @id @default(uuid())
+  projectId   String   @map("project_id")
+  path        String   @db.VarChar(255)
+  referrer    String?  @db.VarChar(255)
+  country     String   @default("ET") @db.VarChar(16)
+  visitorHash String   @map("visitor_hash") @db.VarChar(64)
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  project     Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, createdAt])
+  @@index([projectId, path, createdAt])
+  @@map("project_page_views")
+}
+
+model ProjectWebVital {
+  id        String   @id @default(uuid())
+  projectId String   @map("project_id")
+  path      String   @db.VarChar(255)
+  lcp       Float?
+  cls       Float?
+  inp       Float?
+  fcp       Float?
+  ttfb      Float?
+  device    String?  @default("desktop") @db.VarChar(32)
+  createdAt DateTime @default(now()) @map("created_at")
+
+  project   Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, createdAt])
+  @@map("project_web_vitals")
+}
+
+model ProjectFirewallConfig {
+  id             String   @id @default(uuid())
+  projectId      String   @unique @map("project_id")
+  enabled        Boolean  @default(true)
+  ddosProtection Boolean  @default(true) @map("ddos_protection")
+  blockBots      Boolean  @default(false) @map("block_bots")
+  blockedIps     String[] @default([]) @map("blocked_ips")
+  rateLimitRpm   Int      @default(120) @map("rate_limit_rpm")
+  rateLimitPath  String   @default("/api/*") @map("rate_limit_path") @db.VarChar(255)
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  project        Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@map("project_firewall_configs")
+}
+
+model QualityCheckRun {
+  id             String   @id @default(uuid())
+  organizationId String?  @map("organization_id")
+  projectId      String   @map("project_id")
+  projectName    String   @map("project_name") @db.VarChar(150)
+  branch         String   @default("main") @db.VarChar(100)
+  checkType      String   @map("check_type") @db.VarChar(60) // 'TYPECHECK', 'LINT', 'UNIT_TESTS'
+  status         String   @db.VarChar(30) // 'PASSED', 'FAILED', 'RUNNING'
+  durationMs     Int      @default(0) @map("duration_ms")
+  summary        String   @db.Text
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@index([organizationId, createdAt])
+  @@map("quality_check_runs")
+}
+
+model RequestTrace {
+  id             String   @id @default(uuid())
+  organizationId String?  @map("organization_id")
+  projectId      String   @map("project_id")
+  projectName    String   @map("project_name") @db.VarChar(150)
+  traceId        String   @map("trace_id") @db.VarChar(64)
+  method         String   @db.VarChar(12)
+  path           String   @db.VarChar(255)
+  statusCode     Int      @map("status_code")
+  totalMs        Int      @map("total_ms")
+  spans          Json
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@index([organizationId, createdAt])
+  @@map("request_traces")
+}
+
+model FeatureToggle {
+  id             String   @id @default(uuid())
+  organizationId String?  @map("organization_id")
+  projectId      String   @map("project_id")
+  key            String   @db.VarChar(120)
+  description    String?  @db.VarChar(255)
+  enabled        Boolean  @default(false)
+  rolloutPercent Int      @default(100) @map("rollout_percent")
+  targetEmails   String[] @default([]) @map("target_emails")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@unique([projectId, key])
+  @@index([organizationId])
+  @@map("feature_toggles")
+}
+
+model SecurityAuditReport {
+  id             String   @id @default(uuid())
+  organizationId String?  @map("organization_id")
+  projectId      String   @map("project_id")
+  projectName    String   @map("project_name") @db.VarChar(150)
+  scanKind       String   @map("scan_kind") @db.VarChar(40) // 'CONFIG_AUDIT' | 'CVE_SCAN'
+  severity       String   @db.VarChar(20) // 'LOW' | 'MEDIUM' | 'HIGH' | 'PASS'
+  title          String   @db.VarChar(200)
+  recommendation String   @db.Text
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@index([organizationId, createdAt])
+  @@map("security_audit_reports")
+}
+
+model ModelRouterLog {
+  id             String   @id @default(uuid())
+  organizationId String?  @map("organization_id")
+  provider       String   @db.VarChar(60)
+  model          String   @db.VarChar(100)
+  fallbackUsed   Boolean  @default(false) @map("fallback_used")
+  tokensUsed     Int      @default(0) @map("tokens_used")
+  latencyMs      Int      @default(0) @map("latency_ms")
+  costUsd        Float    @default(0) @map("cost_usd")
+  status         String   @db.VarChar(30)
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@index([organizationId, createdAt])
+  @@map("model_router_logs")
+}
+
+model CloudPod {
+  id             String   @id @default(uuid())
+  organizationId String?  @map("organization_id")
+  name           String   @db.VarChar(120)
+  runtime        String   @default("node:20-alpine") @db.VarChar(80)
+  cpuLimit       Float    @default(0.5) @map("cpu_limit")
+  memoryMb       Int      @default(512) @map("memory_mb")
+  status         String   @default("RUNNING") @db.VarChar(30)
+  expiresAt      DateTime @map("expires_at")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@index([organizationId])
+  @@map("cloud_pods")
+}
+
+model PersistentVolume {
+  id             String   @id @default(uuid())
+  organizationId String?  @map("organization_id")
+  name           String   @db.VarChar(120)
+  sizeGb         Int      @default(10) @map("size_gb")
+  mountPath      String   @default("/data") @map("mount_path") @db.VarChar(200)
+  attachedTo     String?  @map("attached_to") @db.VarChar(120)
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@index([organizationId])
+  @@map("persistent_volumes")
+}
+
+model BackgroundWorker {
+  id             String   @id @default(uuid())
+  organizationId String?  @map("organization_id")
+  projectId      String   @map("project_id")
+  projectName    String   @map("project_name") @db.VarChar(150)
+  name           String   @db.VarChar(120)
+  command        String   @db.VarChar(255)
+  status         String   @default("RUNNING") @db.VarChar(30)
+  restarts       Int      @default(0)
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@index([organizationId])
+  @@map("background_workers")
+}
+
+model DurablePipeline {
+  id             String   @id @default(uuid())
+  organizationId String?  @map("organization_id")
+  name           String   @db.VarChar(150)
+  status         String   @db.VarChar(30) // 'SUCCEEDED' | 'FAILED' | 'RETRYING'
+  steps          Json
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  @@index([organizationId, createdAt])
+  @@map("durable_pipelines")
+}
+
+model MediaDomainRule {
+  id             String   @id @default(uuid())
+  organizationId String?  @map("organization_id")
+  hostname       String   @db.VarChar(255)
+  formats        String[] @default(["webp", "avif"])
+  maxWidth       Int      @default(1920) @map("max_width")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@index([organizationId])
+  @@map("media_domain_rules")
+}
+
+model PrivateLinkConfig {
+  id             String   @id @default(uuid())
+  organizationId String?  @map("organization_id")
+  projectId      String   @unique @map("project_id")
+  projectName    String   @map("project_name") @db.VarChar(150)
+  staticIp       String   @map("static_ip") @db.VarChar(64)
+  vpcPeerId      String?  @map("vpc_peer_id") @db.VarChar(120)
+  enabled        Boolean  @default(true)
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  @@index([organizationId])
+  @@map("private_link_configs")
+}
+
+model SupportTicket {
+  id             String   @id @default(uuid())
+  organizationId String?  @map("organization_id")
+  userId         String   @map("user_id")
+  subject        String   @db.VarChar(200)
+  description    String   @db.Text
+  deploymentId   String?  @map("deployment_id") @db.VarChar(100)
+  priority       String   @default("NORMAL") @db.VarChar(20)
+  status         String   @default("OPEN") @db.VarChar(30)
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@index([organizationId, createdAt])
+  @@map("support_tickets")
 }

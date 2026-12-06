@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   Logger,
   OnModuleInit,
+  Optional,
 } from '@nestjs/common';
 import { IsInt, IsOptional, IsString } from 'class-validator';
 import { InjectQueue } from '@nestjs/bullmq';
@@ -13,6 +14,8 @@ import { EncryptionService } from '../common/crypto/encryption.service';
 import { AppRunnerService } from './app-runner.service';
 import { DeploymentsGateway } from './deployments.gateway';
 import { BuildJobData } from './deployments.processor';
+import { workspaceWhere } from '../common/workspace/workspace-scope';
+import { ActivityService } from '../activity/activity.service';
 
 export class TriggerDeployDto {
   @IsOptional()
@@ -46,6 +49,7 @@ export class DeploymentsService implements OnModuleInit {
     private appRunner: AppRunnerService,
     private gateway: DeploymentsGateway,
     @InjectQueue('builds') private readonly buildsQueue: Queue<BuildJobData>,
+    @Optional() private readonly activity?: ActivityService,
   ) {}
 
   async onModuleInit() {
@@ -193,6 +197,14 @@ export class DeploymentsService implements OnModuleInit {
     );
 
     this.gateway.emitStatus(deployment.id, 'QUEUED');
+    void this.activity?.recordAudit({
+      organizationId: project.organizationId,
+      actorUserId: project.ownerId,
+      category: 'deploy',
+      action: 'DEPLOYMENT_TRIGGERED',
+      title: `Triggered deployment for ${project.name}`,
+      subtitle: `${dto?.environment || 'PRODUCTION'} · ${dto?.branch || project.branch || 'main'}`,
+    });
     return deployment;
   }
 
@@ -244,6 +256,14 @@ export class DeploymentsService implements OnModuleInit {
       '[CANCELLED] Deployment was cancelled by user.',
     );
     this.gateway.emitStatus(deploymentId, 'CANCELLED');
+    void this.activity?.recordAudit({
+      organizationId: deployment.project.organizationId,
+      actorUserId: userId,
+      category: 'deploy',
+      action: 'DEPLOYMENT_CANCELLED',
+      title: `Cancelled deployment on ${deployment.project.name}`,
+      subtitle: `Deployment ${deploymentId.slice(0, 8)}`,
+    });
 
     return {
       success: true,
@@ -507,6 +527,14 @@ export class DeploymentsService implements OnModuleInit {
         });
 
         this.gateway.emitStatus(rbDeployment.id, 'READY', result.url);
+        void this.activity?.recordAudit({
+          organizationId: targetDeployment.project.organizationId,
+          actorUserId: userId,
+          category: 'deploy',
+          action: 'DEPLOYMENT_ROLLBACK',
+          title: `Triggered rollback on ${targetDeployment.project.name}`,
+          subtitle: `Rolled back to ${targetDeployment.commitHash?.slice(0, 7) || targetDeployment.id.slice(0, 8)}`,
+        });
         return updated;
       } catch (err: any) {
         logs += `[ERROR] Rollback failed: ${err.message}\n`;
@@ -552,6 +580,105 @@ export class DeploymentsService implements OnModuleInit {
       commitMessage: `Restart deployment (${deployment.commitHash || deployment.id.substring(0, 8)})`,
       environment: (deployment.environment as any) || 'PRODUCTION',
     });
+  }
+
+  async listAll(
+    userId: string,
+    organizationId?: string,
+    filters?: {
+      status?: string;
+      environment?: string;
+      projectId?: string;
+      search?: string;
+    },
+  ) {
+    const projectScope = workspaceWhere(userId, organizationId);
+    const where: any = {
+      project: projectScope,
+    };
+
+    if (filters?.projectId && filters.projectId !== 'ALL') {
+      where.projectId = filters.projectId;
+    }
+
+    if (filters?.environment && filters.environment !== 'ALL') {
+      where.environment = filters.environment.toUpperCase();
+    }
+
+    if (filters?.status && filters.status !== 'ALL') {
+      const normalized = filters.status.toUpperCase();
+      if (normalized === 'BUILDING') {
+        where.status = { in: ['BUILDING', 'QUEUED'] };
+      } else if (normalized === 'FAILED' || normalized === 'ERROR') {
+        where.status = { in: ['FAILED', 'ERROR'] };
+      } else {
+        where.status = normalized;
+      }
+    }
+
+    if (filters?.search?.trim()) {
+      const q = filters.search.trim();
+      where.OR = [
+        { commitMessage: { contains: q, mode: 'insensitive' } },
+        { commitHash: { contains: q, mode: 'insensitive' } },
+        { branch: { contains: q, mode: 'insensitive' } },
+        { project: { name: { contains: q, mode: 'insensitive' } } },
+      ];
+    }
+
+    const [deployments, projects] = await Promise.all([
+      this.prisma.deployment.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        take: 100,
+        select: {
+          id: true,
+          projectId: true,
+          status: true,
+          commitHash: true,
+          commitMessage: true,
+          branch: true,
+          environment: true,
+          prNumber: true,
+          failureReason: true,
+          duration: true,
+          url: true,
+          createdAt: true,
+          updatedAt: true,
+          project: {
+            select: {
+              id: true,
+              name: true,
+              framework: true,
+              appType: true,
+              branch: true,
+              owner: {
+                select: {
+                  id: true,
+                  firstName: true,
+                  lastName: true,
+                  email: true,
+                },
+              },
+            },
+          },
+        },
+      }),
+      this.prisma.project.findMany({
+        where: projectScope,
+        orderBy: { name: 'asc' },
+        select: {
+          id: true,
+          name: true,
+          framework: true,
+        },
+      }),
+    ]);
+
+    return {
+      deployments,
+      projects,
+    };
   }
 
   async getOne(userId: string, deploymentId: string, organizationId?: string) {
@@ -806,6 +933,17 @@ export class DeploymentsService implements OnModuleInit {
       }
 
       this.gateway.emitStatus(deploymentId, 'READY', result.url);
+      void this.activity?.notifyWebhook(
+        project.organizationId,
+        'deployment.ready',
+        {
+          projectId: project.id,
+          projectName: project.name,
+          deploymentId,
+          url: result.url,
+          message: `Deployment for ${project.name} is READY (${result.url || 'live'})`,
+        },
+      );
     } catch (err: any) {
       const duration = Math.max(1, Math.round((Date.now() - startTime) / 1000));
 
@@ -840,6 +978,17 @@ export class DeploymentsService implements OnModuleInit {
       });
 
       this.gateway.emitStatus(deploymentId, 'ERROR');
+      void this.activity?.notifyWebhook(
+        project.organizationId,
+        'deployment.failed',
+        {
+          projectId: project.id,
+          projectName: project.name,
+          deploymentId,
+          failureReason,
+          message: `Deployment for ${project.name} FAILED: ${failureReason}`,
+        },
+      );
       this.logger.error(
         `Deployment ${deploymentId} failed for project '${project.name}': ${err.message}`,
         err.stack,

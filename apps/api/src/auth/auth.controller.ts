@@ -72,6 +72,24 @@ class UpdateProfileDto {
   @IsString()
   @IsNotEmpty()
   lastName: string;
+
+  @IsString()
+  @IsOptional()
+  avatarUrl?: string;
+
+  @IsString()
+  @IsOptional()
+  defaultOrganizationId?: string;
+}
+
+class EnableTwoFactorDto {
+  @IsString()
+  @IsNotEmpty()
+  secret: string;
+
+  @IsString()
+  @IsNotEmpty()
+  code: string;
 }
 
 class ChangePasswordDto {
@@ -263,6 +281,8 @@ export class AuthController {
       req.user.id,
       dto.firstName,
       dto.lastName,
+      dto.avatarUrl,
+      dto.defaultOrganizationId,
     );
     return {
       success: true,
@@ -270,6 +290,42 @@ export class AuthController {
       data,
       timestamp: new Date().toISOString(),
     };
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('2fa/setup')
+  async setupTwoFactor(@Request() req: any) {
+    return this.authService.setupTwoFactor(req.user.id);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('2fa/enable')
+  async enableTwoFactor(
+    @Request() req: any,
+    @Body() dto: EnableTwoFactorDto,
+  ) {
+    return this.authService.enableTwoFactor(req.user.id, dto.secret, dto.code);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('2fa/disable')
+  async disableTwoFactor(@Request() req: any) {
+    return this.authService.disableTwoFactor(req.user.id);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Get('sessions')
+  async listSessions(@Request() req: any) {
+    return this.authService.listSessions(req.user.id);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Delete('sessions/:sessionId')
+  async revokeSession(
+    @Request() req: any,
+    @Param('sessionId') sessionId: string,
+  ) {
+    return this.authService.revokeSession(req.user.id, sessionId);
   }
 
   @UseGuards(JwtAuthGuard)

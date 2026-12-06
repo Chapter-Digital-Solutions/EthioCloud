@@ -9,7 +9,15 @@ import {
   Request,
   UseGuards,
 } from '@nestjs/common';
-import { IsEmail, IsIn, IsNotEmpty, IsString } from 'class-validator';
+import {
+  IsArray,
+  IsBoolean,
+  IsEmail,
+  IsIn,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+} from 'class-validator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { OrgRoleGuard, RequireRole } from '../auth/guards/org-role.guard';
 import { OrganizationsService } from './organizations.service';
@@ -25,8 +33,37 @@ class InviteMemberDto {
   email: string;
 
   @IsString()
-  @IsIn(['DEVELOPER', 'VIEWER'])
-  role: 'DEVELOPER' | 'VIEWER';
+  @IsIn(['OWNER', 'DEVELOPER', 'VIEWER'])
+  role: 'OWNER' | 'DEVELOPER' | 'VIEWER';
+}
+
+class UpdateOrgDto {
+  @IsString()
+  @IsOptional()
+  name?: string;
+
+  @IsString()
+  @IsOptional()
+  slug?: string;
+
+  @IsBoolean()
+  @IsOptional()
+  require2fa?: boolean;
+
+  @IsString()
+  @IsOptional()
+  webhookUrl?: string;
+
+  @IsArray()
+  @IsString({ each: true })
+  @IsOptional()
+  webhookEvents?: string[];
+}
+
+class DeleteOrgDto {
+  @IsString()
+  @IsNotEmpty()
+  confirmName: string;
 }
 
 class AcceptInviteDto {
@@ -61,6 +98,31 @@ export class OrganizationsController {
     return this.orgsService.acceptInvitation(req.user.id, dto.token);
   }
 
+  @Patch(':id')
+  @RequireRole('OWNER')
+  updateOrg(
+    @Request() req: any,
+    @Param('id') id: string,
+    @Body() dto: UpdateOrgDto,
+  ) {
+    return this.orgsService.updateOrganization(id, req.user.id, dto);
+  }
+
+  @Post(':id/leave')
+  leaveOrg(@Request() req: any, @Param('id') id: string) {
+    return this.orgsService.leaveOrganization(id, req.user.id);
+  }
+
+  @Delete(':id')
+  @RequireRole('OWNER')
+  deleteOrg(
+    @Request() req: any,
+    @Param('id') id: string,
+    @Body() dto: DeleteOrgDto,
+  ) {
+    return this.orgsService.deleteOrganization(id, req.user.id, dto.confirmName);
+  }
+
   @Get(':id/members')
   @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
   getMembers(@Param('id') id: string) {
@@ -71,6 +133,12 @@ export class OrganizationsController {
   @RequireRole('OWNER')
   invite(@Param('id') id: string, @Body() dto: InviteMemberDto) {
     return this.orgsService.inviteMember(id, dto.email, dto.role);
+  }
+
+  @Post(':id/invitations/:inviteId/resend')
+  @RequireRole('OWNER')
+  resendInvite(@Param('id') id: string, @Param('inviteId') inviteId: string) {
+    return this.orgsService.resendInvitation(id, inviteId);
   }
 
   @Delete(':id/invitations/:inviteId')

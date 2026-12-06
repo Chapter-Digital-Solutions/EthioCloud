@@ -4,6 +4,7 @@ import {
   Get,
   Param,
   Body,
+  Query,
   UseGuards,
   Request,
 } from '@nestjs/common';
@@ -16,6 +17,23 @@ import { DeployRateLimitGuard } from '../common/guards/deploy-rate-limit.guard';
 @Controller('deployments')
 export class DeploymentsController {
   constructor(private readonly deploymentsService: DeploymentsService) {}
+
+  @Get()
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  listAll(
+    @Request() req: any,
+    @Query('status') status?: string,
+    @Query('environment') environment?: string,
+    @Query('projectId') projectId?: string,
+    @Query('search') search?: string,
+  ) {
+    return this.deploymentsService.listAll(req.user.id, req.organizationId, {
+      status,
+      environment,
+      projectId,
+      search,
+    });
+  }
 
   @Post('project/:projectId')
   @UseGuards(DeployRateLimitGuard)

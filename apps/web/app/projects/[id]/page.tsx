@@ -28,6 +28,12 @@ import {
 } from "lucide-react";
 import { api } from "../../../lib/api";
 import { ConsoleShell } from "../../../components/console/ConsoleShell";
+import { useOrgRole } from "../../../hooks/useOrgRole";
+import { ProjectAnalyticsTab } from "../../../components/projects/ProjectAnalyticsTab";
+import { ProjectSpeedInsightsTab } from "../../../components/projects/ProjectSpeedInsightsTab";
+import { ProjectRuntimeLogsTab } from "../../../components/projects/ProjectRuntimeLogsTab";
+import { ProjectStorageTab } from "../../../components/projects/ProjectStorageTab";
+import { ProjectFirewallTab } from "../../../components/projects/ProjectFirewallTab";
 
 interface Deployment {
   id: string;
@@ -96,7 +102,30 @@ interface DatabaseOption {
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001/api/v1";
 const WS_URL = API_URL.replace(/\/api\/v1\/?$/, "");
 
-type TabKey = "deployments" | "env" | "domains" | "settings";
+type TabKey =
+  | "overview"
+  | "deployments"
+  | "logs"
+  | "analytics"
+  | "speed"
+  | "storage"
+  | "firewall"
+  | "env"
+  | "domains"
+  | "settings";
+
+const PROJECT_SECTIONS: Array<{ id: TabKey; label: string }> = [
+  { id: "overview", label: "Overview" },
+  { id: "deployments", label: "Deployments" },
+  { id: "logs", label: "Runtime Logs" },
+  { id: "analytics", label: "Analytics" },
+  { id: "speed", label: "Speed Insights" },
+  { id: "storage", label: "Storage" },
+  { id: "firewall", label: "Firewall" },
+  { id: "env", label: "Env & Linking" },
+  { id: "domains", label: "Domains & SSL" },
+  { id: "settings", label: "Settings" },
+];
 
 function statusMeta(raw?: string) {
   const s = (raw ?? "").toUpperCase();
@@ -155,10 +184,11 @@ export default function ProjectDashboard({
   params: Promise<{ id: string }>;
 }) {
   const resolvedParams = use(params);
+  const { canMutate } = useOrgRole();
   const [project, setProject] = useState<Project | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [activeTab, setActiveTab] = useState<TabKey>("deployments");
+  const [activeTab, setActiveTab] = useState<TabKey>("overview");
 
   const [redeploying, setRedeploying] = useState(false);
   const [redeployingVersionId, setRedeployingVersionId] = useState<string | null>(null);
@@ -251,7 +281,7 @@ export default function ProjectDashboard({
               setLiveLogs(logRes.data.logs);
             }
           })
-          .catch(() => {});
+          .catch(() => { });
       }
     } catch (err: unknown) {
       const e = err as { response?: { status?: number; data?: { message?: string } } };
@@ -279,7 +309,7 @@ export default function ProjectDashboard({
           if (others.length > 0) setLinkTargetId(others[0].id);
         }
       })
-      .catch(() => {});
+      .catch(() => { });
 
     api
       .get("/databases")
@@ -289,7 +319,7 @@ export default function ProjectDashboard({
           if (res.data.length > 0) setSelectedDbId(res.data[0].id);
         }
       })
-      .catch(() => {});
+      .catch(() => { });
 
     const interval = setInterval(fetchProject, 5000);
     return () => clearInterval(interval);
@@ -340,7 +370,7 @@ export default function ProjectDashboard({
         if (typeof res.data?.logs === "string") {
           setLiveLogs(res.data.logs);
         }
-      } catch {}
+      } catch { }
     }
   };
 
@@ -625,7 +655,20 @@ export default function ProjectDashboard({
   const liveUrl = latestDeploy?.url || (project ? `https://${project.name}.semay.app` : "");
 
   return (
-    <ConsoleShell breadcrumb={project ? `projects / ${project.name}` : "projects"}>
+    <ConsoleShell
+      breadcrumb={project ? `projects / ${project.name}` : "projects"}
+      projectNav={
+        project
+          ? {
+            projectName: project.name,
+            projectStatus: st.label,
+            activeSection: activeTab,
+            onSelectSection: (sec) => setActiveTab(sec as TabKey),
+            sections: PROJECT_SECTIONS,
+          }
+          : undefined
+      }
+    >
       {loading ? (
         <div className="space-y-6">
           <div className="h-10 w-64 rounded-sm bg-[var(--bg-elevated)] animate-pulse" />
@@ -784,33 +827,140 @@ export default function ProjectDashboard({
             </div>
           )}
 
-          {/* Sharp 1px Underlined Tab Bar */}
-          <div className="flex items-center gap-6 border-b border-[var(--border-hairline)] overflow-x-auto">
-            {(
-              [
-                { id: "deployments", label: "Deployments & Live Logs" },
-                { id: "env", label: "Environment & Service Linking" },
-                { id: "domains", label: "Custom Domains & SSL" },
-                { id: "settings", label: "Application Settings" },
-              ] as const
-            ).map((tab) => {
-              const active = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setActiveTab(tab.id)}
-                  className={`pb-3 text-xs font-mono whitespace-nowrap border-b-2 transition-colors cursor-pointer ${
-                    active
-                      ? "border-[#10B981] text-[var(--text-primary)] font-semibold"
-                      : "border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                  }`}
-                >
+          {/* Mobile section selector (desktop uses left project sidebar) */}
+          <div className="lg:hidden">
+            <select
+              aria-label="Project section"
+              value={activeTab}
+              onChange={(e) => setActiveTab(e.target.value as TabKey)}
+              className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-primary)]"
+            >
+              {PROJECT_SECTIONS.map((tab) => (
+                <option key={tab.id} value={tab.id}>
                   {tab.label}
-                </button>
-              );
-            })}
+                </option>
+              ))}
+            </select>
           </div>
+
+          {/* Tab 0: Overview */}
+          {activeTab === "overview" && (
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+              <div className="lg:col-span-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="font-display text-base font-semibold text-[var(--text-primary)]">
+                      Production Deployment
+                    </h3>
+                    <p className="text-xs text-[var(--text-muted)]">
+                      Live Caddy reverse-proxy endpoint and container health.
+                    </p>
+                  </div>
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-mono border ${st.badge}`}
+                  >
+                    <span className={`w-2 h-2 rounded-full ${st.dot}`} />
+                    {st.label === "READY" ? "Running" : st.label}
+                  </span>
+                </div>
+
+                <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="min-w-0 space-y-1">
+                    <p className="text-[11px] font-medium text-[var(--text-muted)]">
+                      Active Production URL
+                    </p>
+                    <a
+                      href={liveUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="block truncate font-mono text-sm text-[#0EA5E9] hover:underline"
+                    >
+                      {liveUrl}
+                    </a>
+                  </div>
+                  <a
+                    href={liveUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md semay-btn-primary text-xs font-semibold shrink-0"
+                  >
+                    <span>Visit Live App</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2 border-t border-[var(--border-hairline)] text-xs">
+                  <div>
+                    <p className="text-[var(--text-muted)]">Git Repository</p>
+                    <p className="mt-1 font-mono text-[var(--text-primary)] truncate">
+                      {project.gitRepoUrl || "Manual / Template"}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[var(--text-muted)]">Branch</p>
+                    <p className="mt-1 font-mono text-[var(--text-primary)]">
+                      {project.branch || "main"}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[var(--text-muted)]">Framework</p>
+                    <p className="mt-1 font-mono text-[var(--text-primary)]">
+                      {project.framework}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-4">
+                <h3 className="font-display text-base font-semibold text-[var(--text-primary)]">
+                  Latest Deployment
+                </h3>
+                {latestDeploy ? (
+                  <div className="space-y-3 text-xs">
+                    <div>
+                      <p className="text-[var(--text-muted)]">Commit</p>
+                      <p className="mt-0.5 font-medium text-[var(--text-primary)]">
+                        {latestDeploy.commitMessage || "Manual deployment"}
+                      </p>
+                      <p className="font-mono text-[11px] text-[var(--text-muted)]">
+                        {latestDeploy.commitHash?.slice(0, 7) || latestDeploy.id.slice(0, 8)}
+                      </p>
+                    </div>
+                    <div className="flex items-center justify-between text-[var(--text-muted)]">
+                      <span>Duration</span>
+                      <span className="font-mono text-[var(--text-primary)]">
+                        {latestDeploy.duration ? `${latestDeploy.duration}s` : "—"}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-[var(--text-muted)]">
+                      <span>Deployed</span>
+                      <span>{formatRelativeTime(latestDeploy.createdAt)}</span>
+                    </div>
+                    <div className="pt-2 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab("deployments")}
+                        className="h-8 px-3 rounded-md semay-btn-secondary text-xs font-medium cursor-pointer"
+                      >
+                        View Build Logs
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab("logs")}
+                        className="h-8 px-3 rounded-md semay-btn-secondary text-xs font-medium cursor-pointer"
+                      >
+                        Runtime Logs
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-xs text-[var(--text-muted)]">
+                    No deployments recorded yet.
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* Tab 1: Deployments & Live Logs */}
           {activeTab === "deployments" && (
@@ -827,11 +977,10 @@ export default function ProjectDashboard({
                     </span>
                     {activeDeployment && (
                       <span
-                        className={`px-2 py-0.5 rounded text-[10px] font-mono border ${
-                          activeDeployment.environment === "PREVIEW"
-                            ? "border-purple-500/35 bg-[#10B981]/10 text-[#10B981]"
-                            : "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]"
-                        }`}
+                        className={`px-2 py-0.5 rounded text-[10px] font-mono border ${activeDeployment.environment === "PREVIEW"
+                          ? "border-purple-500/35 bg-[#10B981]/10 text-[#10B981]"
+                          : "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]"
+                          }`}
                       >
                         {activeDeployment.environment || "PRODUCTION"}
                         {activeDeployment.prNumber ? ` #PR-${activeDeployment.prNumber}` : ""}
@@ -904,11 +1053,10 @@ export default function ProjectDashboard({
                               </span>
 
                               <span
-                                className={`font-mono text-[10px] px-2 py-0.5 rounded border ${
-                                  isPreview
-                                    ? "border-purple-500/35 bg-[#10B981]/10 text-[#10B981]"
-                                    : "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]"
-                                }`}
+                                className={`font-mono text-[10px] px-2 py-0.5 rounded border ${isPreview
+                                  ? "border-purple-500/35 bg-[#10B981]/10 text-[#10B981]"
+                                  : "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]"
+                                  }`}
                               >
                                 {isPreview ? (dep.prNumber ? `PR #${dep.prNumber}` : "PREVIEW") : "PRODUCTION"}
                               </span>
@@ -954,11 +1102,10 @@ export default function ProjectDashboard({
                             <button
                               type="button"
                               onClick={() => handleSelectDeploymentLogs(dep)}
-                              className={`h-8 px-2.5 rounded-md border font-mono text-[11px] cursor-pointer transition-colors ${
-                                selectedDeploymentId === dep.id
-                                  ? "border-[#10B981] text-[#10B981] bg-[#10B981]/10"
-                                  : "border-[var(--border-hairline)] semay-btn-secondary"
-                              }`}
+                              className={`h-8 px-2.5 rounded-md border font-mono text-[11px] cursor-pointer transition-colors ${selectedDeploymentId === dep.id
+                                ? "border-[#10B981] text-[#10B981] bg-[#10B981]/10"
+                                : "border-[var(--border-hairline)] semay-btn-secondary"
+                                }`}
                             >
                               Logs
                             </button>
@@ -1031,6 +1178,33 @@ export default function ProjectDashboard({
             </div>
           )}
 
+          {/* Tab: Runtime Logs */}
+          {activeTab === "logs" && <ProjectRuntimeLogsTab projectId={project.id} />}
+
+          {/* Tab: Analytics */}
+          {activeTab === "analytics" && (
+            <ProjectAnalyticsTab projectId={project.id} canMutate={canMutate} />
+          )}
+
+          {/* Tab: Speed Insights */}
+          {activeTab === "speed" && (
+            <ProjectSpeedInsightsTab projectId={project.id} canMutate={canMutate} />
+          )}
+
+          {/* Tab: Storage */}
+          {activeTab === "storage" && (
+            <ProjectStorageTab
+              projectId={project.id}
+              canMutate={canMutate}
+              onAttached={fetchProject}
+            />
+          )}
+
+          {/* Tab: Firewall */}
+          {activeTab === "firewall" && (
+            <ProjectFirewallTab projectId={project.id} canMutate={canMutate} />
+          )}
+
           {/* Tab 2: Environment & Service Linking */}
           {activeTab === "env" && (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
@@ -1092,13 +1266,12 @@ export default function ProjectDashboard({
                           <div className="flex items-center gap-2.5 min-w-0 truncate">
                             <span className="text-[#10B981] font-medium">{ev.key}</span>
                             <span
-                              className={`px-1.5 py-0.5 rounded text-[10px] font-mono border ${
-                                ev.environment === "PRODUCTION"
-                                  ? "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]"
-                                  : ev.environment === "PREVIEW"
-                                    ? "border-purple-500/35 bg-[#10B981]/10 text-[#10B981]"
-                                    : "border-zinc-500/35 bg-zinc-500/10 text-zinc-400"
-                              }`}
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-mono border ${ev.environment === "PRODUCTION"
+                                ? "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]"
+                                : ev.environment === "PREVIEW"
+                                  ? "border-purple-500/35 bg-[#10B981]/10 text-[#10B981]"
+                                  : "border-zinc-500/35 bg-zinc-500/10 text-zinc-400"
+                                }`}
                             >
                               {ev.environment || "ALL"}
                             </span>
@@ -1309,13 +1482,12 @@ export default function ProjectDashboard({
                         </div>
 
                         <span
-                          className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border font-mono text-[11px] w-fit ${
-                            dom.verified
-                              ? dom.sslStatus === "LOCAL_INTERNAL"
-                                ? "border-[#0EA5E9]/35 bg-[#0EA5E9]/10 text-[#0EA5E9]"
-                                : "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]"
-                              : "border-[#F59E0B]/35 bg-[#F59E0B]/10 text-[#F59E0B]"
-                          }`}
+                          className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border font-mono text-[11px] w-fit ${dom.verified
+                            ? dom.sslStatus === "LOCAL_INTERNAL"
+                              ? "border-[#0EA5E9]/35 bg-[#0EA5E9]/10 text-[#0EA5E9]"
+                              : "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]"
+                            : "border-[#F59E0B]/35 bg-[#F59E0B]/10 text-[#F59E0B]"
+                            }`}
                         >
                           {dom.verified
                             ? dom.sslStatus === "LOCAL_INTERNAL"

@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Activity } from "lucide-react";
+import Link from "next/link";
+import { Activity, ArrowUpRight, Cpu, Globe, HardDrive, Timer, Zap } from "lucide-react";
 import { ConsoleShell } from "../../components/console/ConsoleShell";
 import { PageContainer } from "../../components/console/PageContainer";
 import { PageHeader } from "../../components/console/PageHeader";
@@ -17,6 +18,29 @@ interface MetricPoint {
   createdAt: string;
 }
 
+interface MonthlyUsage {
+  avgCpuPercent: number;
+  peakMemoryMb: number;
+  ramMbHours: number;
+  bandwidthMb: number;
+  bandwidthGb: number;
+  buildMinutes: number;
+  deploymentsCount: number;
+  plan: {
+    id: string;
+    name: string;
+    priceEtb: number;
+    billingStatus: string;
+    maxMemoryMb: number;
+    maxCpu: number;
+    maxStorageMb: number;
+    buildMinutesLimit: number;
+    bandwidthGbLimit: number;
+    nearLimit: boolean;
+    atLimit: boolean;
+  };
+}
+
 interface MetricsSummary {
   range: string;
   activeContainers: number;
@@ -25,6 +49,7 @@ interface MetricsSummary {
   projects: Array<{ id: string; name: string }>;
   series: MetricPoint[];
   deploymentActivity: Array<{ label: string; count: number }>;
+  monthlyUsage?: MonthlyUsage;
 }
 
 function SvgLineChart({
@@ -206,6 +231,104 @@ export default function MonitoringPage() {
             loading={loading}
           />
         </div>
+
+        {/* Monthly Usage & Billing Plan Limits */}
+        {summary?.monthlyUsage && (
+          <section className="space-y-3">
+            {(summary.monthlyUsage.plan.atLimit ||
+              summary.monthlyUsage.plan.nearLimit) && (
+              <div
+                className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-md border px-4 py-3 ${
+                  summary.monthlyUsage.plan.atLimit
+                    ? "border-red-500/40 bg-red-500/10 text-red-300"
+                    : "border-amber-500/40 bg-amber-500/10 text-amber-300"
+                }`}
+              >
+                <div className="flex items-center gap-2 text-xs">
+                  <Zap className="w-4 h-4 shrink-0" />
+                  <span>
+                    {summary.monthlyUsage.plan.atLimit
+                      ? "You have reached your monthly plan limit."
+                      : "You are approaching your monthly plan limit."}{" "}
+                    Upgrade your plan with Chapa to unlock higher quotas.
+                  </span>
+                </div>
+                <Link
+                  href="/billing"
+                  className="inline-flex items-center gap-1 rounded-md bg-[#0EA5E9] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90 shrink-0"
+                >
+                  <span>Upgrade via Chapa</span>
+                  <ArrowUpRight className="w-3.5 h-3.5" />
+                </Link>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 space-y-1.5">
+                <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
+                  <span>RAM / CPU (This Month)</span>
+                  <Cpu className="w-3.5 h-3.5 text-[#0EA5E9]" />
+                </div>
+                <p className="font-mono text-lg font-semibold text-[var(--text-primary)]">
+                  {summary.monthlyUsage.ramMbHours} MB·h
+                </p>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  Avg CPU {summary.monthlyUsage.avgCpuPercent}% · Peak RAM{" "}
+                  {summary.monthlyUsage.peakMemoryMb} MB
+                </p>
+              </div>
+
+              <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 space-y-1.5">
+                <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
+                  <span>Bandwidth Used</span>
+                  <Globe className="w-3.5 h-3.5 text-emerald-400" />
+                </div>
+                <p className="font-mono text-lg font-semibold text-[var(--text-primary)]">
+                  {summary.monthlyUsage.bandwidthGb >= 0.01
+                    ? `${summary.monthlyUsage.bandwidthGb} GB`
+                    : `${summary.monthlyUsage.bandwidthMb} MB`}
+                </p>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  of {summary.monthlyUsage.plan.bandwidthGbLimit} GB monthly limit
+                </p>
+              </div>
+
+              <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 space-y-1.5">
+                <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
+                  <span>Build Minutes</span>
+                  <Timer className="w-3.5 h-3.5 text-amber-400" />
+                </div>
+                <p className="font-mono text-lg font-semibold text-[var(--text-primary)]">
+                  {summary.monthlyUsage.buildMinutes} min
+                </p>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  {summary.monthlyUsage.deploymentsCount} builds ·{" "}
+                  {summary.monthlyUsage.plan.buildMinutesLimit} min limit
+                </p>
+              </div>
+
+              <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 space-y-1.5">
+                <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
+                  <span>Plan &amp; Billing</span>
+                  <HardDrive className="w-3.5 h-3.5 text-violet-400" />
+                </div>
+                <p className="font-mono text-lg font-semibold text-[var(--text-primary)]">
+                  {summary.monthlyUsage.plan.name} ·{" "}
+                  {summary.monthlyUsage.plan.priceEtb} ETB/mo
+                </p>
+                <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+                  <span>{summary.monthlyUsage.plan.billingStatus}</span>
+                  <Link
+                    href="/billing"
+                    className="text-[#0EA5E9] hover:underline font-medium"
+                  >
+                    Manage plan
+                  </Link>
+                </div>
+              </div>
+            </div>
+          </section>
+        )}
 
         {tab === "metrics" ? (
           loading ? (

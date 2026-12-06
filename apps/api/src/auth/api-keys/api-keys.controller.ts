@@ -8,7 +8,7 @@ import {
   Request,
   UseGuards,
 } from '@nestjs/common';
-import { ArrayNotEmpty, IsArray, IsNotEmpty, IsString } from 'class-validator';
+import { ArrayNotEmpty, IsArray, IsInt, IsNotEmpty, IsOptional, IsString } from 'class-validator';
 import { JwtAuthGuard } from '../guards/jwt-auth.guard';
 import { OrgRoleGuard, RequireRole } from '../guards/org-role.guard';
 import { ApiKeysService } from './api-keys.service';
@@ -22,6 +22,10 @@ class CreateApiKeyDto {
   @ArrayNotEmpty()
   @IsString({ each: true })
   scopes: string[];
+
+  @IsOptional()
+  @IsInt()
+  expiresInDays?: number | null;
 }
 
 @UseGuards(JwtAuthGuard, OrgRoleGuard)
@@ -37,6 +41,7 @@ export class ApiKeysController {
       req.user.id,
       dto.name,
       dto.scopes,
+      dto.expiresInDays,
     );
   }
 

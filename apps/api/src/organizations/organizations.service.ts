@@ -97,6 +97,9 @@ export class OrganizationsService {
       name: m.organization.name,
       slug: m.organization.slug,
       ownerId: m.organization.ownerId,
+      require2fa: m.organization.require2fa,
+      webhookUrl: m.organization.webhookUrl,
+      webhookEvents: m.organization.webhookEvents,
       role: m.role,
       joinedAt: m.joinedAt,
       createdAt: m.organization.createdAt,
@@ -165,7 +168,7 @@ export class OrganizationsService {
   async inviteMember(
     orgId: string,
     email: string,
-    role: 'DEVELOPER' | 'VIEWER',
+    role: 'OWNER' | 'DEVELOPER' | 'VIEWER',
   ) {
     const cleanEmail = email.trim().toLowerCase();
     const org = await this.prisma.organization.findUnique({
@@ -361,5 +364,176 @@ export class OrganizationsService {
       where: { id: inviteId },
     });
     return { revoked: true };
+  }
+
+  async resendInvitation(orgId: string, inviteId: string) {
+    const invite = await this.prisma.organizationInvitation.findFirst({
+      where: { id: inviteId, organizationId: orgId, acceptedAt: null },
+      include: { organization: true },
+    });
+    if (!invite) {
+      throw new NotFoundException('Pending invitation not found.');
+    }
+
+    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    const updated = await this.prisma.organizationInvitation.update({
+      where: { id: inviteId },
+      data: { expiresAt },
+    });
+
+    await this.emailService
+      .sendOrganizationInviteEmail(
+        invite.email,
+        invite.organization.name,
+        invite.role,
+        invite.token,
+      )
+      .catch((err: any) => {
+        this.logger.warn(
+          `Failed to resend invite email to ${invite.email}: ${err.message}`,
+        );
+      });
+
+    return updated;
+  }
+
+  async updateOrganization(
+    orgId: string,
+    userId: string,
+    dto: {
+      name?: string;
+      slug?: string;
+      require2fa?: boolean;
+      webhookUrl?: string | null;
+      webhookEvents?: string[];
+    },
+  ) {
+    const org = await this.prisma.organization.findUnique({
+      where: { id: orgId },
+    });
+    if (!org) throw new NotFoundException('Workspace not found.');
+
+    const data: Record<string, any> = {};
+    if (dto.name !== undefined) {
+      const clean = dto.name.trim();
+      if (!clean) throw new BadRequestException('Workspace name cannot be empty.');
+      data.name = clean;
+    }
+    if (dto.slug !== undefined) {
+      const cleanSlug = dto.slug
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9-]+/g, '-')
+        .replace(/^-|-$/g, '');
+      if (!cleanSlug) throw new BadRequestException('Valid workspace slug is required.');
+      const existing = await this.prisma.organization.findFirst({
+        where: { slug: cleanSlug, NOT: { id: orgId } },
+      });
+      if (existing) {
+        throw new BadRequestException('Workspace slug is already taken.');
+      }
+      data.slug = cleanSlug;
+    }
+    if (dto.require2fa !== undefined) {
+      data.require2fa = Boolean(dto.require2fa);
+    }
+    if (dto.webhookUrl !== undefined) {
+      data.webhookUrl = dto.webhookUrl ? dto.webhookUrl.trim() : null;
+    }
+    if (dto.webhookEvents !== undefined) {
+      data.webhookEvents = Array.isArray(dto.webhookEvents)
+        ? dto.webhookEvents
+        : [];
+    }
+
+    const updated = await this.prisma.organization.update({
+      where: { id: orgId },
+      data,
+    });
+
+    void this.activity?.recordAudit({
+      organizationId: orgId,
+      actorUserId: userId,
+      category: 'team',
+      action: 'WORKSPACE_UPDATED',
+      title: 'Updated workspace settings',
+      subtitle: `${updated.name} (${updated.slug})`,
+    });
+
+    return updated;
+  }
+
+  async leaveOrganization(orgId: string, userId: string) {
+    const membership = await this.prisma.organizationMember.findUnique({
+      where: { organizationId_userId: { organizationId: orgId, userId } },
+    });
+    if (!membership) {
+      throw new NotFoundException('Membership not found.');
+    }
+
+    if (membership.role === 'OWNER') {
+      const ownerCount = await this.prisma.organizationMember.count({
+        where: { organizationId: orgId, role: 'OWNER' },
+      });
+      if (ownerCount <= 1) {
+        throw new ForbiddenException(
+          'You are the sole Owner of this workspace. Transfer ownership or delete the workspace instead.',
+        );
+      }
+    }
+
+    await this.prisma.organizationMember.delete({
+      where: { id: membership.id },
+    });
+
+    void this.activity?.recordAudit({
+      organizationId: orgId,
+      actorUserId: userId,
+      category: 'team',
+      action: 'WORKSPACE_LEFT',
+      title: 'Member left workspace',
+      subtitle: `User ${userId} left workspace`,
+    });
+
+    return { left: true };
+  }
+
+  async deleteOrganization(orgId: string, userId: string, confirmName: string) {
+    const org = await this.prisma.organization.findUnique({
+      where: { id: orgId },
+    });
+    if (!org) throw new NotFoundException('Workspace not found.');
+
+    if ((confirmName || '').trim() !== org.name) {
+      throw new BadRequestException(
+        `Please type "${org.name}" to confirm workspace deletion.`,
+      );
+    }
+
+    const [projectCount, dbCount, domainCount] = await Promise.all([
+      this.prisma.project.count({ where: { organizationId: orgId } }),
+      this.prisma.databaseInstance.count({ where: { organizationId: orgId } }),
+      this.prisma.customDomain.count({
+        where: { project: { organizationId: orgId } },
+      }),
+    ]);
+
+    if (projectCount > 0 || dbCount > 0 || domainCount > 0) {
+      throw new BadRequestException(
+        `Delete or transfer all resources first (${projectCount} project(s), ${dbCount} database(s), ${domainCount} domain(s) remaining).`,
+      );
+    }
+
+    await this.prisma.organization.delete({ where: { id: orgId } });
+
+    void this.activity?.recordAudit({
+      actorUserId: userId,
+      category: 'team',
+      action: 'WORKSPACE_DELETED',
+      title: `Deleted workspace ${org.name}`,
+      subtitle: org.slug,
+    });
+
+    return { deleted: true };
   }
 }

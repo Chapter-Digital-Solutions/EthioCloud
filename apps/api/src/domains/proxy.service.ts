@@ -411,4 +411,68 @@ export class ProxyService implements OnModuleInit {
     }
     return `http://${host}:${proxyPort}`;
   }
+
+  async applyProjectFirewall(
+    projectName: string,
+    customDomains: string[],
+    blockedIps: string[],
+    enabled: boolean,
+  ): Promise<boolean> {
+    try {
+      const ready = await this.ensureCaddyServer();
+      if (!ready) return false;
+
+      const slug = projectName.toLowerCase().replace(/[^a-z0-9-]/g, '-');
+      const fwId = `fw-${slug}`;
+      await this.caddyRequest('DELETE', `/id/${fwId}`).catch(() => {});
+
+      if (!enabled || blockedIps.length === 0) {
+        return true;
+      }
+
+      const hosts = Array.from(
+        new Set([this.getSubdomainHost(projectName), ...customDomains]),
+      );
+
+      const fwRoute = {
+        '@id': fwId,
+        match: [
+          {
+            host: hosts,
+            remote_ip: { ranges: blockedIps },
+          },
+        ],
+        handle: [
+          {
+            handler: 'static_response',
+            status_code: '403',
+            body: 'Access denied by Semay Firewall',
+          },
+        ],
+        terminal: true,
+      };
+
+      // Insert at index 0 so firewall rules evaluate before reverse_proxy routes
+      const res = await this.caddyRequest(
+        'PUT',
+        `/config/apps/http/servers/${this.serverName}/routes/0`,
+        fwRoute,
+      );
+      if (!res.ok) {
+        // Fallback to POST append if routes array is empty
+        const appendRes = await this.caddyRequest(
+          'POST',
+          `/config/apps/http/servers/${this.serverName}/routes`,
+          fwRoute,
+        );
+        return appendRes.ok;
+      }
+      return true;
+    } catch (err: any) {
+      this.logger.warn(
+        `Could not sync Caddy firewall for ${projectName}: ${err.message}`,
+      );
+      return false;
+    }
+  }
 }

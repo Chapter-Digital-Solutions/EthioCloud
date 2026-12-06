@@ -70,6 +70,8 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
             cpuPercent: stats.cpuPercent,
             memoryMb: stats.memoryMb,
             memoryLimitMb: proj.memoryLimitMb || 512,
+            netRxMb: stats.netRxMb ?? 0,
+            netTxMb: stats.netTxMb ?? 0,
             status: health,
           },
         });
@@ -392,7 +394,7 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
 
     const encryptedValue = isSecret ? this.encryption.encrypt(value) : value;
 
-    return this.prisma.environmentVariable.upsert({
+    const saved = await this.prisma.environmentVariable.upsert({
       where: {
         projectId_key: {
           projectId,
@@ -412,6 +414,17 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
         isSecret,
       },
     });
+
+    void this.activity?.recordAudit({
+      organizationId: project.organizationId,
+      actorUserId: userId,
+      category: 'deploy',
+      action: 'ENV_VAR_UPDATED',
+      title: `Updated environment variable ${trimmedKey}`,
+      subtitle: `Project ${project.name} (${validEnv})`,
+    });
+
+    return saved;
   }
 
   async removeEnvVar(
@@ -446,6 +459,15 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
           key,
         },
       },
+    });
+
+    void this.activity?.recordAudit({
+      organizationId: project.organizationId,
+      actorUserId: userId,
+      category: 'deploy',
+      action: 'ENV_VAR_REMOVED',
+      title: `Removed environment variable ${key}`,
+      subtitle: `Project ${project.name}`,
     });
 
     return {
@@ -864,6 +886,113 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
       bucketCounts[label] = (bucketCounts[label] || 0) + 1;
     }
 
+    const startOfMonth = new Date();
+    startOfMonth.setUTCDate(1);
+    startOfMonth.setUTCHours(0, 0, 0, 0);
+
+    const allProjectIds = projects.map((p) => p.id);
+    const [monthlyMetrics, monthlyDeployments, subscription] =
+      await Promise.all([
+        allProjectIds.length > 0
+          ? this.prisma.containerMetric.findMany({
+              where: {
+                projectId: { in: allProjectIds },
+                createdAt: { gte: startOfMonth },
+              },
+              select: {
+                projectId: true,
+                cpuPercent: true,
+                memoryMb: true,
+                netRxMb: true,
+                netTxMb: true,
+              },
+            })
+          : Promise.resolve(
+              [] as Array<{
+                projectId: string;
+                cpuPercent: number;
+                memoryMb: number;
+                netRxMb: number;
+                netTxMb: number;
+              }>,
+            ),
+        allProjectIds.length > 0
+          ? this.prisma.deployment.findMany({
+              where: {
+                projectId: { in: allProjectIds },
+                createdAt: { gte: startOfMonth },
+              },
+              select: { duration: true },
+            })
+          : Promise.resolve([] as Array<{ duration: number | null }>),
+        this.prisma.subscription.findFirst({
+          where: organizationId
+            ? { organizationId }
+            : { userId, organizationId: null },
+          include: { plan: true },
+          orderBy: { createdAt: 'desc' },
+        }),
+      ]);
+
+    const avgCpuPercent =
+      monthlyMetrics.length > 0
+        ? Math.round(
+            (monthlyMetrics.reduce((s, m) => s + m.cpuPercent, 0) /
+              monthlyMetrics.length) *
+              10,
+          ) / 10
+        : 0;
+    const peakMemoryMb =
+      monthlyMetrics.length > 0
+        ? Math.round(
+            Math.max(...monthlyMetrics.map((m) => m.memoryMb)) * 10,
+          ) / 10
+        : 0;
+    // Each metric tick represents ~30s = 1/120th of an hour
+    const ramMbHours =
+      Math.round(
+        (monthlyMetrics.reduce((s, m) => s + m.memoryMb, 0) / 120) * 10,
+      ) / 10;
+
+    // Sum peak netRxMb + netTxMb observed per project this month
+    const netByProject = new Map<string, { rx: number; tx: number }>();
+    for (const m of monthlyMetrics) {
+      const prev = netByProject.get(m.projectId) || { rx: 0, tx: 0 };
+      netByProject.set(m.projectId, {
+        rx: Math.max(prev.rx, m.netRxMb || 0),
+        tx: Math.max(prev.tx, m.netTxMb || 0),
+      });
+    }
+    let bandwidthMb = 0;
+    for (const v of netByProject.values()) {
+      bandwidthMb += v.rx + v.tx;
+    }
+    bandwidthMb = Math.round(bandwidthMb * 100) / 100;
+
+    const totalBuildSeconds = monthlyDeployments.reduce(
+      (s, d) => s + (d.duration || 0),
+      0,
+    );
+    const buildMinutes = Math.round((totalBuildSeconds / 60) * 10) / 10;
+
+    const planId = subscription?.plan?.id || 'free';
+    const planName = subscription?.plan?.name || 'Free';
+    const priceEtb = subscription?.plan?.priceEtb ?? 0;
+    const maxMemoryMb = subscription?.plan?.maxMemoryMb ?? 512;
+    const maxCpu = subscription?.plan?.maxCpu ?? 0.5;
+    const maxStorageMb = subscription?.plan?.maxStorageMb ?? 1024;
+    const buildMinutesLimit =
+      planId === 'pro' ? 2000 : planId === 'starter' ? 500 : 100;
+    const bandwidthGbLimit =
+      planId === 'pro' ? 500 : planId === 'starter' ? 100 : 10;
+    const bandwidthGb = Math.round((bandwidthMb / 1024) * 1000) / 1000;
+
+    const buildRatio = buildMinutes / buildMinutesLimit;
+    const bwRatio = bandwidthGb / bandwidthGbLimit;
+    const storageRatio =
+      storageQuotaMb > 0 ? storageUsedMb / storageQuotaMb : 0;
+    const maxRatio = Math.max(buildRatio, bwRatio, storageRatio);
+
     return {
       range,
       activeContainers,
@@ -882,6 +1011,28 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
           count,
         }),
       ),
+      monthlyUsage: {
+        avgCpuPercent,
+        peakMemoryMb,
+        ramMbHours,
+        bandwidthMb,
+        bandwidthGb,
+        buildMinutes,
+        deploymentsCount: monthlyDeployments.length,
+        plan: {
+          id: planId,
+          name: planName,
+          priceEtb,
+          billingStatus: subscription?.status || 'FREE_TIER',
+          maxMemoryMb,
+          maxCpu,
+          maxStorageMb,
+          buildMinutesLimit,
+          bandwidthGbLimit,
+          nearLimit: maxRatio >= 0.8 && maxRatio < 1,
+          atLimit: maxRatio >= 1,
+        },
+      },
     };
   }
 }

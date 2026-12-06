@@ -18,6 +18,7 @@ import { BillingModule } from './billing/billing.module';
 import { OrganizationsModule } from './organizations/organizations.module';
 import { AdminModule } from './admin/admin.module';
 import { ActivityModule } from './activity/activity.module';
+import { PlatformModule } from './platform/platform.module';
 
 @Module({
   imports: [
@@ -43,6 +44,7 @@ import { ActivityModule } from './activity/activity.module';
     OrganizationsModule,
     AdminModule,
     ActivityModule,
+    PlatformModule,
   ],
   controllers: [AppController],
   providers: [AppService],

@@ -3,9 +3,9 @@ import {
   NotFoundException,
   ConflictException,
   BadRequestException,
-  Optional,
   Logger,
   OnModuleInit,
+  Optional,
 } from '@nestjs/common';
 import * as crypto from 'crypto';
 import * as dns from 'dns';
@@ -313,14 +313,28 @@ export class DomainsService implements OnModuleInit {
       category: 'domain',
       action: 'DOMAIN_VERIFIED',
       title: 'Domain SSL verified',
-      subtitle: `${record.domain} (TLS active)`,
+      subtitle: `${record.domain} (${updated.sslStatus})`,
     });
+    void this.activity?.notifyWebhook(
+      record.project.organizationId,
+      'domain.verified',
+      {
+        domain: record.domain,
+        projectId: record.projectId,
+        sslStatus: updated.sslStatus,
+        message: `Domain ${record.domain} verified (${updated.sslStatus})`,
+      },
+    );
     return updated;
   }
 
-  async syncDomainRoute(userId: string, domainId: string) {
+  async syncDomainRoute(
+    userId: string,
+    domainId: string,
+    organizationId?: string,
+  ) {
     const record = await this.prisma.customDomain.findFirst({
-      where: { id: domainId, project: { ownerId: userId } },
+      where: { id: domainId, project: workspaceWhere(userId, organizationId) },
       include: {
         project: {
           include: {
@@ -417,9 +431,13 @@ export class DomainsService implements OnModuleInit {
     };
   }
 
-  async clearRedirect(userId: string, domainId: string) {
+  async clearRedirect(
+    userId: string,
+    domainId: string,
+    organizationId?: string,
+  ) {
     const record = await this.prisma.customDomain.findFirst({
-      where: { id: domainId, project: { ownerId: userId } },
+      where: { id: domainId, project: workspaceWhere(userId, organizationId) },
       include: {
         project: {
           include: {

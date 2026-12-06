@@ -189,4 +189,45 @@ export class ActivityService {
     });
     return { updated: result.count };
   }
+
+  async notifyWebhook(
+    organizationId: string | null | undefined,
+    event: 'deployment.ready' | 'deployment.failed' | 'domain.verified',
+    payload: Record<string, any>,
+  ): Promise<void> {
+    if (!organizationId) return;
+    try {
+      const org = await this.prisma.organization.findUnique({
+        where: { id: organizationId },
+        select: { name: true, webhookUrl: true, webhookEvents: true },
+      });
+      if (!org?.webhookUrl) return;
+      if (
+        Array.isArray(org.webhookEvents) &&
+        org.webhookEvents.length > 0 &&
+        !org.webhookEvents.includes(event)
+      ) {
+        return;
+      }
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4000);
+      await fetch(org.webhookUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          event,
+          workspace: org.name,
+          timestamp: new Date().toISOString(),
+          text: `[${org.name}] ${event}: ${payload.message || JSON.stringify(payload)}`,
+          ...payload,
+        }),
+        signal: controller.signal,
+      }).finally(() => clearTimeout(timer));
+    } catch (err: any) {
+      this.logger.warn(
+        `Webhook dispatch failed for ${event}: ${err?.message || err}`,
+      );
+    }
+  }
 }
