@@ -257,13 +257,30 @@ export class DomainsService implements OnModuleInit {
     } else {
       try {
         const cnames = await dns.promises.resolveCname(record.domain);
-        if (
-          cnames.some(
-            (c) =>
-              c.toLowerCase().includes(expectedTarget) ||
-              c.toLowerCase().includes('semay'),
-          )
-        ) {
+        const tlsCfg = this.proxy.getTlsConfig();
+        const baseDomain = (tlsCfg.baseDomain || '').toLowerCase();
+        const isAllowedTarget = (raw: string) => {
+          const target = raw.trim().replace(/\.+$/, '').toLowerCase();
+          if (!target) return false;
+          if (target === expectedTarget.toLowerCase()) return true;
+          if (
+            target === 'edge.semay.et' ||
+            target === 'edge.semay.app' ||
+            target.endsWith('.semay.app') ||
+            target.endsWith('.semay.et')
+          ) {
+            return true;
+          }
+          if (
+            baseDomain &&
+            !this.proxy.isLocalDomain(baseDomain) &&
+            (target === baseDomain || target.endsWith(`.${baseDomain}`))
+          ) {
+            return true;
+          }
+          return false;
+        };
+        if (cnames.some(isAllowedTarget)) {
           dnsVerified = true;
         }
       } catch {}
@@ -287,8 +304,9 @@ export class DomainsService implements OnModuleInit {
       );
     }
 
+    let routeSynced = false;
     if (record.redirectTo) {
-      await this.proxy.registerRedirect(
+      routeSynced = await this.proxy.registerRedirect(
         record.domain,
         record.redirectTo,
         record.redirectStatusCode || 301,
@@ -296,15 +314,25 @@ export class DomainsService implements OnModuleInit {
     } else {
       const hostPort = await this.resolveProjectHostPort(record.project);
       if (hostPort) {
-        await this.proxy.registerRoute(record.domain, hostPort);
+        routeSynced = await this.proxy.registerRoute(record.domain, hostPort);
       }
+    }
+
+    let sslStatus: string;
+    if (!routeSynced) {
+      sslStatus = 'PENDING_PROXY';
+    } else if (isLocal) {
+      sslStatus = 'LOCAL_INTERNAL';
+    } else {
+      const tlsReady = await this.proxy.isDomainTlsActive(record.domain);
+      sslStatus = tlsReady ? 'SECURED' : 'PROVISIONING';
     }
 
     const updated = await this.prisma.customDomain.update({
       where: { id: record.id },
       data: {
         verified: true,
-        sslStatus: isLocal ? 'LOCAL_INTERNAL' : 'SECURED',
+        sslStatus,
       },
     });
     void this.activity?.recordAudit({
@@ -313,7 +341,7 @@ export class DomainsService implements OnModuleInit {
       category: 'domain',
       action: 'DOMAIN_VERIFIED',
       title: 'Domain SSL verified',
-      subtitle: `${record.domain} (${updated.sslStatus})`,
+      subtitle: `${record.domain} (${sslStatus})`,
     });
     void this.activity?.notifyWebhook(
       record.project.organizationId,
@@ -392,11 +420,24 @@ export class DomainsService implements OnModuleInit {
     }
 
     const cleanTarget = targetDomain.trim().replace(/\/+$/, '');
-    const normalizedHost = cleanTarget
-      .replace(/^https?:\/\//i, '')
-      .replace(/\/.*$/, '')
-      .toLowerCase();
-    if (!cleanTarget || normalizedHost === record.domain) {
+    let normalizedHost = '';
+    if (cleanTarget) {
+      try {
+        const parsed = new URL(
+          /^https?:\/\//i.test(cleanTarget)
+            ? cleanTarget
+            : `http://${cleanTarget}`,
+        );
+        normalizedHost = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+      } catch {
+        normalizedHost = cleanTarget
+          .replace(/^https?:\/\//i, '')
+          .replace(/\/.*$/, '')
+          .replace(/:\d+$/, '')
+          .toLowerCase();
+      }
+    }
+    if (!cleanTarget || !normalizedHost || normalizedHost === record.domain.toLowerCase()) {
       throw new BadRequestException(
         'Please provide a valid target domain different from the source domain.',
       );

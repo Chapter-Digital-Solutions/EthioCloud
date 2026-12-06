@@ -185,9 +185,15 @@ export default function DomainsPage() {
         targetDomain: redirectTarget.trim(),
         statusCode: redirectCode,
       });
-      setActionMsg(
-        `Configured ${res.data.statusCode} redirect: ${dom.domain} -> ${res.data.redirectTo}.`,
-      );
+      if (res.data?.proxySynced === false) {
+        setErrorMsg(
+          `Saved ${res.data.statusCode} redirect (${dom.domain} -> ${res.data.redirectTo}), but Caddy proxy sync failed. Click "Sync route" once Caddy is reachable.`,
+        );
+      } else {
+        setActionMsg(
+          `Configured ${res.data.statusCode} redirect: ${dom.domain} -> ${res.data.redirectTo}.`,
+        );
+      }
       setEditingRedirectId(null);
       await loadData();
     } catch (err) {

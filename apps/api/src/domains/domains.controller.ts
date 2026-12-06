@@ -85,7 +85,11 @@ export class DomainsController {
   @Post(':id/sync')
   @RequireRole('OWNER', 'DEVELOPER')
   syncDomainRoute(@Request() req: any, @Param('id') id: string) {
-    return this.domainsService.syncDomainRoute(req.user.id, id);
+    return this.domainsService.syncDomainRoute(
+      req.user.id,
+      id,
+      req.organizationId,
+    );
   }
 
   @Post(':id/redirect')
@@ -107,7 +111,11 @@ export class DomainsController {
   @Delete(':id/redirect')
   @RequireRole('OWNER', 'DEVELOPER')
   clearRedirect(@Request() req: any, @Param('id') id: string) {
-    return this.domainsService.clearRedirect(req.user.id, id);
+    return this.domainsService.clearRedirect(
+      req.user.id,
+      id,
+      req.organizationId,
+    );
   }
 
   @Delete(':id')

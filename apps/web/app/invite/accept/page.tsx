@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { CheckCircle2, AlertCircle, Loader2 } from "lucide-react";
 import { api } from "../../../lib/api";
@@ -8,8 +8,12 @@ import { api } from "../../../lib/api";
 export default function AcceptInvitePage() {
   const [status, setStatus] = useState<"loading" | "success" | "error">("loading");
   const [message, setMessage] = useState("Accepting workspace invitation...");
+  const ranRef = useRef(false);
 
   useEffect(() => {
+    if (ranRef.current) return;
+    ranRef.current = true;
+
     const params = new URLSearchParams(window.location.search);
     const token = params.get("token");
     if (!token) {

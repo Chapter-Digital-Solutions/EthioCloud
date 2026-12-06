@@ -1,17 +1,20 @@
-import { Injectable } from '@nestjs/common';
+import {
+  Injectable,
+  InternalServerErrorException,
+  Logger,
+} from '@nestjs/common';
 import * as crypto from 'crypto';
+import { resolveEncryptionSecret } from '../config/secrets';
 
 const PREFIX = 'enc:v1:';
 
 @Injectable()
 export class EncryptionService {
+  private readonly logger = new Logger(EncryptionService.name);
   private readonly key: Buffer;
 
   constructor() {
-    const rawSecret =
-      process.env.ENCRYPTION_KEY ||
-      process.env.JWT_SECRET ||
-      'semay-dev-encryption-key-change-in-prod';
+    const rawSecret = resolveEncryptionSecret();
     this.key = crypto.createHash('sha256').update(rawSecret).digest();
   }
 
@@ -29,10 +32,17 @@ export class EncryptionService {
 
   decrypt(cipherText: string): string {
     if (!cipherText || !cipherText.startsWith(PREFIX)) return cipherText;
+
+    const payload = cipherText.slice(PREFIX.length);
+    const [ivHex, tagHex, dataHex] = payload.split(':');
+    if (!ivHex || !tagHex || !dataHex) {
+      this.logger.error('Malformed encrypted payload encountered during decrypt.');
+      throw new InternalServerErrorException(
+        'Failed to decrypt sensitive credential (corrupted payload).',
+      );
+    }
+
     try {
-      const payload = cipherText.slice(PREFIX.length);
-      const [ivHex, tagHex, dataHex] = payload.split(':');
-      if (!ivHex || !tagHex || !dataHex) return cipherText;
       const decipher = crypto.createDecipheriv(
         'aes-256-gcm',
         this.key,
@@ -44,8 +54,13 @@ export class EncryptionService {
         decipher.final(),
       ]);
       return decrypted.toString('utf8');
-    } catch {
-      return cipherText;
+    } catch (err: any) {
+      this.logger.error(
+        `Failed to decrypt sensitive credential: ${err?.message || 'unknown error'}`,
+      );
+      throw new InternalServerErrorException(
+        'Failed to decrypt sensitive credential (key mismatch or tampered ciphertext).',
+      );
     }
   }
 }

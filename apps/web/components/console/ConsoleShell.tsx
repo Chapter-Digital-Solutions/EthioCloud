@@ -41,6 +41,7 @@ import {
 } from "lucide-react";
 import { useTheme } from "../ThemeProvider";
 import { useOrgRole } from "../../hooks/useOrgRole";
+import { useAuthStore } from "../../store/useAuthStore";
 import { SemayLogo } from "../SemayLogo";
 import { api } from "../../lib/api";
 
@@ -209,12 +210,8 @@ export function ConsoleShell({
 
   useEffect(() => {
     if (propUser) return;
-    try {
-      const raw = localStorage.getItem("user");
-      if (raw) setStoredUser(JSON.parse(raw));
-    } catch {
-      // ignore malformed localStorage
-    }
+    const hydrated = useAuthStore.getState().hydrate();
+    if (hydrated) setStoredUser(hydrated);
   }, [propUser]);
 
   const activeUser = propUser ?? storedUser;
@@ -251,13 +248,9 @@ export function ConsoleShell({
   const handleSignOut = async () => {
     setSigningOut(true);
     try {
-      await api.post(`/auth/logout`, {}).catch(() => {});
+      await useAuthStore.getState().logout();
     } finally {
-      localStorage.removeItem("user");
-      localStorage.removeItem("semay_org_id");
-      localStorage.removeItem("semay_org_role");
       sessionStorage.removeItem("semay_session_only");
-      sessionStorage.removeItem("semay_shell_cache");
       window.location.href = "/login";
     }
   };

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, use, useCallback } from "react";
+import { useEffect, useState, use, useCallback, useRef } from "react";
 import Link from "next/link";
 import { io } from "socket.io-client";
 import {
@@ -29,11 +29,6 @@ import {
 import { api } from "../../../lib/api";
 import { ConsoleShell } from "../../../components/console/ConsoleShell";
 import { useOrgRole } from "../../../hooks/useOrgRole";
-import { ProjectAnalyticsTab } from "../../../components/projects/ProjectAnalyticsTab";
-import { ProjectSpeedInsightsTab } from "../../../components/projects/ProjectSpeedInsightsTab";
-import { ProjectRuntimeLogsTab } from "../../../components/projects/ProjectRuntimeLogsTab";
-import { ProjectStorageTab } from "../../../components/projects/ProjectStorageTab";
-import { ProjectFirewallTab } from "../../../components/projects/ProjectFirewallTab";
 
 interface Deployment {
   id: string;
@@ -194,6 +189,7 @@ export default function ProjectDashboard({
   const [redeployingVersionId, setRedeployingVersionId] = useState<string | null>(null);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [selectedDeploymentId, setSelectedDeploymentId] = useState<string | null>(null);
+  const selectedDeploymentIdRef = useRef<string | null>(null);
   const [restarting, setRestarting] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [starting, setStarting] = useState(false);
@@ -225,6 +221,8 @@ export default function ProjectDashboard({
   const [newEnvVal, setNewEnvVal] = useState("");
   const [newEnvEnv, setNewEnvEnv] = useState<"ALL" | "PRODUCTION" | "PREVIEW">("ALL");
   const [savingEnv, setSavingEnv] = useState(false);
+  const { canMutate } = useOrgRole();
+  const [showWebhookSecret, setShowWebhookSecret] = useState(false);
   const [showEnvValues, setShowEnvValues] = useState<Record<string, boolean>>({});
 
   const [allProjects, setAllProjects] = useState<Array<{ id: string; name: string }>>([]);
@@ -270,14 +268,27 @@ export default function ProjectDashboard({
       setSettingPort(proj.port || 3000);
       setSettingHealthCheckPath(proj.healthCheckPath || "/");
       setSettingRestartPolicy(proj.restartPolicy || "unless-stopped");
-      const latest = proj?.deployments?.[0];
-      if (latest?.buildLogs) {
-        setLiveLogs(latest.buildLogs);
-      } else if (latest?.id) {
+      const targetDep = selectedDeploymentIdRef.current
+        ? proj?.deployments?.find((d) => d.id === selectedDeploymentIdRef.current)
+        : proj?.deployments?.[0];
+      if (targetDep?.buildLogs) {
+        setLiveLogs((prev) =>
+          targetDep.buildLogs &&
+          (selectedDeploymentIdRef.current
+            ? targetDep.buildLogs !== prev
+            : targetDep.buildLogs.length >= prev.length)
+            ? targetDep.buildLogs
+            : prev,
+        );
+      } else if (targetDep?.id && !selectedDeploymentIdRef.current) {
         api
-          .get(`/deployments/${latest.id}/logs`)
+          .get(`/deployments/${targetDep.id}/logs`)
           .then((logRes) => {
-            if (typeof logRes.data?.logs === "string") {
+            if (
+              !selectedDeploymentIdRef.current &&
+              typeof logRes.data?.logs === "string" &&
+              logRes.data.logs.length > 0
+            ) {
               setLiveLogs(logRes.data.logs);
             }
           })
@@ -361,6 +372,7 @@ export default function ProjectDashboard({
   };
 
   const handleSelectDeploymentLogs = async (dep: Deployment) => {
+    selectedDeploymentIdRef.current = dep.id;
     setSelectedDeploymentId(dep.id);
     if (dep.buildLogs) {
       setLiveLogs(dep.buildLogs);
@@ -375,6 +387,7 @@ export default function ProjectDashboard({
   };
 
   const handleSwitchToLatest = () => {
+    selectedDeploymentIdRef.current = null;
     setSelectedDeploymentId(null);
     const latest = project?.deployments?.[0];
     if (latest?.buildLogs) {
@@ -651,8 +664,20 @@ export default function ProjectDashboard({
   };
 
   const latestDeploy = project?.deployments?.[0];
-  const st = statusMeta(latestDeploy?.status ?? project?.status);
-  const liveUrl = latestDeploy?.url || (project ? `https://${project.name}.semay.app` : "");
+  const effectiveStatus =
+    (project?.status || "").toUpperCase() === "STOPPED"
+      ? "STOPPED"
+      : (latestDeploy?.status ?? project?.status);
+  const st = statusMeta(effectiveStatus);
+  const baseDomain = process.env.NEXT_PUBLIC_APP_BASE_DOMAIN;
+  const projectSlug = project ? project.name.toLowerCase().replace(/[^a-z0-9-]/g, "-") : "";
+  const liveUrl =
+    latestDeploy?.url ||
+    (project
+      ? baseDomain
+        ? `https://${projectSlug}.${baseDomain}`
+        : `http://${projectSlug}.localhost:8080`
+      : "");
 
   return (
     <ConsoleShell
@@ -734,84 +759,90 @@ export default function ProjectDashboard({
               </a>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-              {project.status === "STOPPED" ? (
-                <button
-                  type="button"
-                  onClick={handleStart}
-                  disabled={starting}
-                  className="h-9 px-3.5 rounded-md semay-btn-primary inline-flex items-center gap-2 text-xs font-semibold cursor-pointer disabled:opacity-50"
-                >
-                  <Power className="w-3.5 h-3.5" />
-                  <span>{starting ? "Starting..." : "Start Application"}</span>
-                </button>
-              ) : (
-                <>
+            {canMutate ? (
+              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                {project.status === "STOPPED" ? (
                   <button
                     type="button"
-                    onClick={handleRedeploy}
-                    disabled={redeploying}
+                    onClick={handleStart}
+                    disabled={starting}
                     className="h-9 px-3.5 rounded-md semay-btn-primary inline-flex items-center gap-2 text-xs font-semibold cursor-pointer disabled:opacity-50"
                   >
-                    <RotateCw className={`w-3.5 h-3.5 ${redeploying ? "animate-spin" : ""}`} />
-                    <span>{redeploying ? "Deploying..." : "Redeploy"}</span>
+                    <Power className="w-3.5 h-3.5" />
+                    <span>{starting ? "Starting..." : "Start Application"}</span>
                   </button>
-
-                  <button
-                    type="button"
-                    onClick={() => handleDeployEnvironment("PREVIEW")}
-                    disabled={redeploying}
-                    className="h-9 px-3 rounded-md border border-purple-500/35 bg-[#10B981]/10 text-[#10B981] hover:bg-purple-500/20 inline-flex items-center gap-1.5 text-xs font-mono cursor-pointer disabled:opacity-50"
-                    title="Deploy an isolated preview environment"
-                  >
-                    <GitBranch className="w-3.5 h-3.5" />
-                    <span>Deploy Preview</span>
-                  </button>
-
-                  {(latestDeploy?.status === "BUILDING" || latestDeploy?.status === "QUEUED") && (
+                ) : (
+                  <>
                     <button
                       type="button"
-                      onClick={() => handleCancelDeployment(latestDeploy.id)}
-                      disabled={cancellingId === latestDeploy.id}
-                      className="h-9 px-3 rounded-md border border-rose-500/40 bg-rose-500/10 text-rose-400 hover:bg-rose-500/20 inline-flex items-center gap-1.5 text-xs font-mono cursor-pointer disabled:opacity-50"
+                      onClick={handleRedeploy}
+                      disabled={redeploying}
+                      className="h-9 px-3.5 rounded-md semay-btn-primary inline-flex items-center gap-2 text-xs font-semibold cursor-pointer disabled:opacity-50"
                     >
-                      <XCircle className="w-3.5 h-3.5" />
-                      <span>{cancellingId === latestDeploy.id ? "Cancelling..." : "Cancel Deploy"}</span>
+                      <RotateCw className={`w-3.5 h-3.5 ${redeploying ? "animate-spin" : ""}`} />
+                      <span>{redeploying ? "Deploying..." : "Redeploy"}</span>
                     </button>
-                  )}
 
-                  <button
-                    type="button"
-                    onClick={handleRestart}
-                    disabled={restarting}
-                    className="h-9 px-3.5 rounded-md semay-btn-secondary inline-flex items-center gap-2 text-xs font-mono cursor-pointer disabled:opacity-50"
-                  >
-                    <RotateCw className={`w-3.5 h-3.5 ${restarting ? "animate-spin" : ""}`} />
-                    <span>{restarting ? "Restarting..." : "Restart"}</span>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeployEnvironment("PREVIEW")}
+                      disabled={redeploying}
+                      className="h-9 px-3 rounded-md border border-purple-500/35 bg-[#10B981]/10 text-[#10B981] hover:bg-purple-500/20 inline-flex items-center gap-1.5 text-xs font-mono cursor-pointer disabled:opacity-50"
+                      title="Deploy an isolated preview environment"
+                    >
+                      <GitBranch className="w-3.5 h-3.5" />
+                      <span>Deploy Preview</span>
+                    </button>
 
-                  <button
-                    type="button"
-                    onClick={handleStop}
-                    disabled={stopping}
-                    className="h-9 px-3.5 rounded-md border border-amber-500/30 bg-amber-500/10 text-amber-400 hover:bg-amber-500/20 inline-flex items-center gap-1.5 text-xs font-mono cursor-pointer disabled:opacity-50"
-                  >
-                    <Power className="w-3.5 h-3.5" />
-                    <span>{stopping ? "Stopping..." : "Stop"}</span>
-                  </button>
-                </>
-              )}
+                    {(latestDeploy?.status === "BUILDING" || latestDeploy?.status === "QUEUED") && (
+                      <button
+                        type="button"
+                        onClick={() => handleCancelDeployment(latestDeploy.id)}
+                        disabled={cancellingId === latestDeploy.id}
+                        className="h-9 px-3 rounded-md border border-rose-500/40 bg-rose-500/10 text-rose-400 hover:bg-rose-500/20 inline-flex items-center gap-1.5 text-xs font-mono cursor-pointer disabled:opacity-50"
+                      >
+                        <XCircle className="w-3.5 h-3.5" />
+                        <span>{cancellingId === latestDeploy.id ? "Cancelling..." : "Cancel Deploy"}</span>
+                      </button>
+                    )}
 
-              <button
-                type="button"
-                onClick={handleDeleteProject}
-                disabled={deletingProject}
-                className="h-9 px-3.5 rounded-md border border-rose-500/30 bg-rose-500/10 text-rose-400 hover:bg-rose-500/20 inline-flex items-center gap-1.5 text-xs font-mono cursor-pointer disabled:opacity-50"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>Delete</span>
-              </button>
-            </div>
+                    <button
+                      type="button"
+                      onClick={handleRestart}
+                      disabled={restarting}
+                      className="h-9 px-3.5 rounded-md semay-btn-secondary inline-flex items-center gap-2 text-xs font-mono cursor-pointer disabled:opacity-50"
+                    >
+                      <RotateCw className={`w-3.5 h-3.5 ${restarting ? "animate-spin" : ""}`} />
+                      <span>{restarting ? "Restarting..." : "Restart"}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleStop}
+                      disabled={stopping}
+                      className="h-9 px-3.5 rounded-md border border-amber-500/30 bg-amber-500/10 text-amber-400 hover:bg-amber-500/20 inline-flex items-center gap-1.5 text-xs font-mono cursor-pointer disabled:opacity-50"
+                    >
+                      <Power className="w-3.5 h-3.5" />
+                      <span>{stopping ? "Stopping..." : "Stop"}</span>
+                    </button>
+                  </>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleDeleteProject}
+                  disabled={deletingProject}
+                  className="h-9 px-3.5 rounded-md border border-rose-500/30 bg-rose-500/10 text-rose-400 hover:bg-rose-500/20 inline-flex items-center gap-1.5 text-xs font-mono cursor-pointer disabled:opacity-50"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Delete</span>
+                </button>
+              </div>
+            ) : (
+              <span className="font-mono text-[11px] px-2.5 py-1 rounded border border-[var(--border-hairline)] text-[var(--text-muted)] shrink-0">
+                Viewer (Read-Only)
+              </span>
+            )}
           </section>
 
           {error && (
@@ -1110,7 +1141,7 @@ export default function ProjectDashboard({
                               Logs
                             </button>
 
-                            {isBuilding ? (
+                            {canMutate && (isBuilding ? (
                               <button
                                 type="button"
                                 onClick={() => handleCancelDeployment(dep.id)}
@@ -1133,9 +1164,9 @@ export default function ProjectDashboard({
                                 />
                                 <span>{redeployingVersionId === dep.id ? "..." : "Redeploy"}</span>
                               </button>
-                            )}
+                            ))}
 
-                            {idx > 0 && !isPreview && (
+                            {canMutate && idx > 0 && !isPreview && (
                               <button
                                 type="button"
                                 onClick={() => handleRollback(dep.id)}
@@ -1155,25 +1186,69 @@ export default function ProjectDashboard({
               </div>
 
               {/* GitHub Webhook Info */}
-              <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 font-mono text-xs">
-                <div className="min-w-0">
-                  <span className="text-[10px] uppercase tracking-wider text-[var(--text-muted)] block">
-                    GitHub Auto-Deploy Webhook
-                  </span>
-                  <span className="text-[var(--text-primary)] break-all">{webhookUrl}</span>
+              <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 space-y-3 font-mono text-xs">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <span className="text-[10px] uppercase tracking-wider text-[var(--text-muted)] block">
+                      GitHub Auto-Deploy Webhook
+                    </span>
+                    <span className="text-[var(--text-primary)] break-all">{webhookUrl}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => copyValue(webhookUrl, "webhook")}
+                    className="h-8 px-3 rounded-md semay-btn-secondary inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                  >
+                    {copiedKey === "webhook" ? (
+                      <Check className="w-3.5 h-3.5 text-[#10B981]" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                    <span>{copiedKey === "webhook" ? "Copied" : "Copy URL"}</span>
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => copyValue(webhookUrl, "webhook")}
-                  className="h-8 px-3 rounded-md semay-btn-secondary inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
-                >
-                  {copiedKey === "webhook" ? (
-                    <Check className="w-3.5 h-3.5 text-[#10B981]" />
-                  ) : (
-                    <Copy className="w-3.5 h-3.5" />
-                  )}
-                  <span>{copiedKey === "webhook" ? "Copied" : "Copy URL"}</span>
-                </button>
+
+                {project.webhookSecret && (
+                  <div className="pt-3 border-t border-[var(--border-hairline)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <span className="text-[10px] uppercase tracking-wider text-[var(--text-muted)] block">
+                        Webhook Secret (HMAC-SHA256)
+                      </span>
+                      <span className="text-[var(--text-primary)] break-all">
+                        {showWebhookSecret
+                          ? project.webhookSecret
+                          : "•".repeat(Math.min(28, project.webhookSecret.length))}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setShowWebhookSecret((prev) => !prev)}
+                        className="h-8 px-2.5 rounded-md semay-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
+                        aria-label={showWebhookSecret ? "Hide webhook secret" : "Reveal webhook secret"}
+                      >
+                        {showWebhookSecret ? (
+                          <EyeOff className="w-3.5 h-3.5" />
+                        ) : (
+                          <Eye className="w-3.5 h-3.5" />
+                        )}
+                        <span>{showWebhookSecret ? "Hide" : "Reveal"}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => copyValue(project.webhookSecret!, "webhook-secret")}
+                        className="h-8 px-3 rounded-md semay-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        {copiedKey === "webhook-secret" ? (
+                          <Check className="w-3.5 h-3.5 text-[#10B981]" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                        <span>{copiedKey === "webhook-secret" ? "Copied" : "Copy Secret"}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -1213,42 +1288,44 @@ export default function ProjectDashboard({
                   Environment Variables ({project.envVars?.length || 0})
                 </h2>
 
-                <form
-                  onSubmit={handleAddEnvVar}
-                  className="flex flex-col sm:flex-row gap-2"
-                >
-                  <input
-                    type="text"
-                    value={newEnvKey}
-                    onChange={(e) => setNewEnvKey(e.target.value)}
-                    placeholder="KEY"
-                    className="sm:w-1/4 h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono text-xs text-[var(--text-primary)]"
-                  />
-                  <input
-                    type="text"
-                    value={newEnvVal}
-                    onChange={(e) => setNewEnvVal(e.target.value)}
-                    placeholder="VALUE"
-                    className="flex-1 h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono text-xs text-[var(--text-primary)]"
-                  />
-                  <select
-                    value={newEnvEnv}
-                    onChange={(e) => setNewEnvEnv(e.target.value as any)}
-                    className="h-9 px-2.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono text-xs text-[var(--text-primary)] cursor-pointer"
+                {canMutate && (
+                  <form
+                    onSubmit={handleAddEnvVar}
+                    className="flex flex-col sm:flex-row gap-2"
                   >
-                    <option value="ALL">All Environments</option>
-                    <option value="PRODUCTION">Production Only</option>
-                    <option value="PREVIEW">Preview Only</option>
-                  </select>
-                  <button
-                    type="submit"
-                    disabled={savingEnv}
-                    className="h-9 px-3.5 rounded-md semay-btn-primary inline-flex items-center justify-center gap-1.5 text-xs font-semibold cursor-pointer disabled:opacity-50 shrink-0"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>{savingEnv ? "Saving..." : "Add"}</span>
-                  </button>
-                </form>
+                    <input
+                      type="text"
+                      value={newEnvKey}
+                      onChange={(e) => setNewEnvKey(e.target.value)}
+                      placeholder="KEY"
+                      className="sm:w-1/4 h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono text-xs text-[var(--text-primary)]"
+                    />
+                    <input
+                      type="text"
+                      value={newEnvVal}
+                      onChange={(e) => setNewEnvVal(e.target.value)}
+                      placeholder="VALUE"
+                      className="flex-1 h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono text-xs text-[var(--text-primary)]"
+                    />
+                    <select
+                      value={newEnvEnv}
+                      onChange={(e) => setNewEnvEnv(e.target.value as any)}
+                      className="h-9 px-2.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono text-xs text-[var(--text-primary)] cursor-pointer"
+                    >
+                      <option value="ALL">All Environments</option>
+                      <option value="PRODUCTION">Production Only</option>
+                      <option value="PREVIEW">Preview Only</option>
+                    </select>
+                    <button
+                      type="submit"
+                      disabled={savingEnv}
+                      className="h-9 px-3.5 rounded-md semay-btn-primary inline-flex items-center justify-center gap-1.5 text-xs font-semibold cursor-pointer disabled:opacity-50 shrink-0"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>{savingEnv ? "Saving..." : "Add"}</span>
+                    </button>
+                  </form>
+                )}
 
                 <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] divide-y divide-[var(--border-hairline)]">
                   {project.envVars?.length === 0 ? (
@@ -1297,13 +1374,15 @@ export default function ProjectDashboard({
                                 <Eye className="w-3.5 h-3.5" />
                               )}
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteEnvVar(ev.key)}
-                              className="text-[var(--text-muted)] hover:text-rose-400 cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            {canMutate && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteEnvVar(ev.key)}
+                                className="text-[var(--text-muted)] hover:text-rose-400 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </div>
                         </div>
                       );
@@ -1312,99 +1391,101 @@ export default function ProjectDashboard({
                 </div>
               </div>
 
-              <div className="lg:col-span-5 space-y-6">
-                {/* Attach Managed Database */}
-                <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 space-y-3">
-                  <h3 className="font-display text-sm font-semibold text-[var(--text-primary)] inline-flex items-center gap-2">
-                    <Database className="w-4 h-4 text-[#10B981]" />
-                    <span>Attach Managed Database</span>
-                  </h3>
-                  <p className="text-xs text-[var(--text-muted)]">
-                    Injects the database&apos;s <code className="font-mono text-[#10B981]">DATABASE_URL</code> directly into this service.
-                  </p>
-                  {databases.length === 0 ? (
-                    <Link
-                      href="/databases/new"
-                      className="inline-flex h-9 px-3 rounded-md semay-btn-secondary items-center text-xs font-mono"
-                    >
-                      + Provision Database
-                    </Link>
-                  ) : (
-                    <div className="flex gap-2">
-                      <select
-                        value={selectedDbId}
-                        onChange={(e) => setSelectedDbId(e.target.value)}
-                        className="flex-1 h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+              {canMutate && (
+                <div className="lg:col-span-5 space-y-6">
+                  {/* Attach Managed Database */}
+                  <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 space-y-3">
+                    <h3 className="font-display text-sm font-semibold text-[var(--text-primary)] inline-flex items-center gap-2">
+                      <Database className="w-4 h-4 text-[#10B981]" />
+                      <span>Attach Managed Database</span>
+                    </h3>
+                    <p className="text-xs text-[var(--text-muted)]">
+                      Injects the database&apos;s <code className="font-mono text-[#10B981]">DATABASE_URL</code> directly into this service.
+                    </p>
+                    {databases.length === 0 ? (
+                      <Link
+                        href="/databases/new"
+                        className="inline-flex h-9 px-3 rounded-md semay-btn-secondary items-center text-xs font-mono"
                       >
-                        {databases.map((d) => (
-                          <option key={d.id} value={d.id}>
-                            {d.name} ({d.type})
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        onClick={handleAttachDb}
-                        disabled={attachingDb}
-                        className="h-9 px-3.5 rounded-md semay-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-50"
-                      >
-                        {attachingDb ? "Attaching..." : "Attach"}
-                      </button>
+                        + Provision Database
+                      </Link>
+                    ) : (
+                      <div className="flex gap-2">
+                        <select
+                          value={selectedDbId}
+                          onChange={(e) => setSelectedDbId(e.target.value)}
+                          className="flex-1 h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                        >
+                          {databases.map((d) => (
+                            <option key={d.id} value={d.id}>
+                              {d.name} ({d.type})
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={handleAttachDb}
+                          disabled={attachingDb}
+                          className="h-9 px-3.5 rounded-md semay-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-50"
+                        >
+                          {attachingDb ? "Attaching..." : "Attach"}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Link Backend Service */}
+                  {allProjects.length > 0 && (
+                    <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 space-y-3">
+                      <h3 className="font-display text-sm font-semibold text-[var(--text-primary)]">
+                        Link Backend Service
+                      </h3>
+                      <p className="text-xs text-[var(--text-muted)]">
+                        Inject another service&apos;s URL as{" "}
+                        <code className="font-mono text-[#10B981]">NEXT_PUBLIC_API_URL</code>.
+                      </p>
+                      <div className="flex gap-2">
+                        <select
+                          value={linkTargetId}
+                          onChange={(e) => setLinkTargetId(e.target.value)}
+                          className="flex-1 h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                        >
+                          {allProjects.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.name}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={linkingService}
+                          onClick={async () => {
+                            setLinkingService(true);
+                            try {
+                              const res = await api.post(
+                                `/projects/${project.id}/link-service`,
+                                { targetProjectId: linkTargetId },
+                              );
+                              setActionMsg(res.data?.message || "Service linked.");
+                              await fetchProject();
+                            } catch (err: unknown) {
+                              const msg = (
+                                err as { response?: { data?: { message?: string } } }
+                              )?.response?.data?.message;
+                              setError(msg || "Failed to link service.");
+                            } finally {
+                              setLinkingService(false);
+                            }
+                          }}
+                          className="h-9 px-3.5 rounded-md semay-btn-secondary text-xs font-mono cursor-pointer disabled:opacity-50"
+                        >
+                          {linkingService ? "Linking..." : "Link"}
+                        </button>
+                      </div>
                     </div>
                   )}
                 </div>
-
-                {/* Link Backend Service */}
-                {allProjects.length > 0 && (
-                  <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 space-y-3">
-                    <h3 className="font-display text-sm font-semibold text-[var(--text-primary)]">
-                      Link Backend Service
-                    </h3>
-                    <p className="text-xs text-[var(--text-muted)]">
-                      Inject another service&apos;s URL as{" "}
-                      <code className="font-mono text-[#10B981]">NEXT_PUBLIC_API_URL</code>.
-                    </p>
-                    <div className="flex gap-2">
-                      <select
-                        value={linkTargetId}
-                        onChange={(e) => setLinkTargetId(e.target.value)}
-                        className="flex-1 h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
-                      >
-                        {allProjects.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.name}
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        disabled={linkingService}
-                        onClick={async () => {
-                          setLinkingService(true);
-                          try {
-                            const res = await api.post(
-                              `/projects/${project.id}/link-service`,
-                              { targetProjectId: linkTargetId },
-                            );
-                            setActionMsg(res.data?.message || "Service linked.");
-                            await fetchProject();
-                          } catch (err: unknown) {
-                            const msg = (
-                              err as { response?: { data?: { message?: string } } }
-                            )?.response?.data?.message;
-                            setError(msg || "Failed to link service.");
-                          } finally {
-                            setLinkingService(false);
-                          }
-                        }}
-                        className="h-9 px-3.5 rounded-md semay-btn-secondary text-xs font-mono cursor-pointer disabled:opacity-50"
-                      >
-                        {linkingService ? "Linking..." : "Link"}
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
+              )}
             </div>
           )}
 
@@ -1443,22 +1524,24 @@ export default function ProjectDashboard({
                 </a>
               </div>
 
-              <form onSubmit={handleAddDomain} className="flex flex-col sm:flex-row gap-2.5">
-                <input
-                  type="text"
-                  value={newDomain}
-                  onChange={(e) => setNewDomain(e.target.value)}
-                  placeholder="api.shegerpay.et"
-                  className="flex-1 h-10 px-3.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono text-xs text-[var(--text-primary)]"
-                />
-                <button
-                  type="submit"
-                  disabled={addingDomain}
-                  className="h-10 px-4 rounded-md semay-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-50"
-                >
-                  {addingDomain ? "Adding..." : "Add Domain"}
-                </button>
-              </form>
+              {canMutate && (
+                <form onSubmit={handleAddDomain} className="flex flex-col sm:flex-row gap-2.5">
+                  <input
+                    type="text"
+                    value={newDomain}
+                    onChange={(e) => setNewDomain(e.target.value)}
+                    placeholder="api.shegerpay.et"
+                    className="flex-1 h-10 px-3.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono text-xs text-[var(--text-primary)]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={addingDomain}
+                    className="h-10 px-4 rounded-md semay-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    {addingDomain ? "Adding..." : "Add Domain"}
+                  </button>
+                </form>
+              )}
 
               <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] divide-y divide-[var(--border-hairline)]">
                 {!project.domains || project.domains.length === 0 ? (
@@ -1571,74 +1654,76 @@ export default function ProjectDashboard({
                         </div>
                       )}
 
-                      <div className="flex flex-wrap items-center gap-3 font-mono text-xs">
-                        {!dom.verified && (
+                      {canMutate && (
+                        <div className="flex flex-wrap items-center gap-3 font-mono text-xs">
+                          {!dom.verified && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await api.post(`/domains/${dom.id}/verify`);
+                                  await fetchProject();
+                                } catch (err: unknown) {
+                                  const msg = (
+                                    err as { response?: { data?: { message?: string } } }
+                                  )?.response?.data?.message;
+                                  setError(msg || "Verification failed.");
+                                }
+                              }}
+                              className="text-[#10B981] hover:underline cursor-pointer"
+                            >
+                              Verify DNS
+                            </button>
+                          )}
+                          {dom.verified && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingRedirectDomainId(dom.id);
+                                setRedirectTargetInput(dom.redirectTo || "");
+                                setRedirectStatusInput(dom.redirectStatusCode === 302 ? 302 : 301);
+                              }}
+                              className="text-[#0EA5E9] hover:underline cursor-pointer"
+                            >
+                              {dom.redirectTo ? "Edit Redirect" : "Configure Redirect"}
+                            </button>
+                          )}
+                          {dom.redirectTo && (
+                            <button
+                              type="button"
+                              disabled={savingRedirect}
+                              onClick={async () => {
+                                setSavingRedirect(true);
+                                try {
+                                  await api.delete(`/domains/${dom.id}/redirect`);
+                                  setActionMsg(`Cleared redirect on '${dom.domain}'.`);
+                                  await fetchProject();
+                                } catch (err: unknown) {
+                                  const msg = (
+                                    err as { response?: { data?: { message?: string } } }
+                                  )?.response?.data?.message;
+                                  setError(msg || "Failed to clear redirect.");
+                                } finally {
+                                  setSavingRedirect(false);
+                                }
+                              }}
+                              className="text-amber-400 hover:underline cursor-pointer disabled:opacity-50"
+                            >
+                              Clear Redirect
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={async () => {
-                              try {
-                                await api.post(`/domains/${dom.id}/verify`);
-                                await fetchProject();
-                              } catch (err: unknown) {
-                                const msg = (
-                                  err as { response?: { data?: { message?: string } } }
-                                )?.response?.data?.message;
-                                setError(msg || "Verification failed.");
-                              }
+                              await api.delete(`/domains/${dom.id}`);
+                              await fetchProject();
                             }}
-                            className="text-[#10B981] hover:underline cursor-pointer"
+                            className="text-rose-400 hover:underline cursor-pointer ml-auto"
                           >
-                            Verify DNS
+                            Remove
                           </button>
-                        )}
-                        {dom.verified && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingRedirectDomainId(dom.id);
-                              setRedirectTargetInput(dom.redirectTo || "");
-                              setRedirectStatusInput(dom.redirectStatusCode === 302 ? 302 : 301);
-                            }}
-                            className="text-[#0EA5E9] hover:underline cursor-pointer"
-                          >
-                            {dom.redirectTo ? "Edit Redirect" : "Configure Redirect"}
-                          </button>
-                        )}
-                        {dom.redirectTo && (
-                          <button
-                            type="button"
-                            disabled={savingRedirect}
-                            onClick={async () => {
-                              setSavingRedirect(true);
-                              try {
-                                await api.delete(`/domains/${dom.id}/redirect`);
-                                setActionMsg(`Cleared redirect on '${dom.domain}'.`);
-                                await fetchProject();
-                              } catch (err: unknown) {
-                                const msg = (
-                                  err as { response?: { data?: { message?: string } } }
-                                )?.response?.data?.message;
-                                setError(msg || "Failed to clear redirect.");
-                              } finally {
-                                setSavingRedirect(false);
-                              }
-                            }}
-                            className="text-amber-400 hover:underline cursor-pointer disabled:opacity-50"
-                          >
-                            Clear Redirect
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await api.delete(`/domains/${dom.id}`);
-                            await fetchProject();
-                          }}
-                          className="text-rose-400 hover:underline cursor-pointer ml-auto"
-                        >
-                          Remove
-                        </button>
-                      </div>
+                        </div>
+                      )}
                     </div>
                   ))
                 )}
@@ -1908,14 +1993,20 @@ export default function ProjectDashboard({
                 </div>
 
                 <div className="pt-2 border-t border-[var(--border-hairline)] flex justify-end">
-                  <button
-                    type="submit"
-                    disabled={savingSettings}
-                    className="h-10 px-5 rounded-md semay-btn-primary inline-flex items-center gap-2 text-xs font-semibold cursor-pointer disabled:opacity-50"
-                  >
-                    <Save className="w-3.5 h-3.5" />
-                    <span>{savingSettings ? "Saving Settings..." : "Save Settings"}</span>
-                  </button>
+                  {canMutate ? (
+                    <button
+                      type="submit"
+                      disabled={savingSettings}
+                      className="h-10 px-5 rounded-md semay-btn-primary inline-flex items-center gap-2 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>{savingSettings ? "Saving Settings..." : "Save Settings"}</span>
+                    </button>
+                  ) : (
+                    <span className="font-mono text-xs text-[var(--text-muted)]">
+                      Only Workspace Owners and Developers can modify application settings.
+                    </span>
+                  )}
                 </div>
               </div>
             </form>

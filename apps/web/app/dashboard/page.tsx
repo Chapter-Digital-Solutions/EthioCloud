@@ -19,6 +19,8 @@ export default function DashboardPage() {
   const [user, setUser] = useState<ConsoleUser | null>(null);
   const [projects, setProjects] = useState<DashboardProject[]>([]);
   const [metrics, setMetrics] = useState<OverviewMetrics | null>(null);
+  const [metricsRange, setMetricsRange] = useState<"1h" | "24h" | "7d">("7d");
+  const [metricsLoading, setMetricsLoading] = useState(false);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
 
@@ -38,7 +40,9 @@ export default function DashboardPage() {
 
     Promise.all([
       api.get<DashboardProject[]>("/projects"),
-      api.get<OverviewMetrics>("/projects/metrics/overview").catch(() => ({ data: null })),
+      api
+        .get<OverviewMetrics>("/projects/metrics/overview?range=7d")
+        .catch(() => ({ data: null })),
     ])
       .then(([projRes, metricsRes]) => {
         if (Array.isArray(projRes.data)) setProjects(projRes.data);
@@ -52,6 +56,21 @@ export default function DashboardPage() {
       })
       .finally(() => setLoading(false));
   }, []);
+
+  const handleMetricsRangeChange = async (nextRange: "1h" | "24h" | "7d") => {
+    setMetricsRange(nextRange);
+    setMetricsLoading(true);
+    try {
+      const res = await api.get<OverviewMetrics>(
+        `/projects/metrics/overview?range=${nextRange}`,
+      );
+      if (res?.data) setMetrics(res.data);
+    } catch {
+      // keep existing metrics on transient error
+    } finally {
+      setMetricsLoading(false);
+    }
+  };
 
   const hasLiveApp = (metrics?.counts.runningDeployments ?? 0) > 0;
 
@@ -78,7 +97,12 @@ export default function DashboardPage() {
           showLiveUrl
         />
 
-        <ResourceMetricsPanel metrics={metrics} loading={loading} />
+        <ResourceMetricsPanel
+          metrics={metrics}
+          loading={loading || metricsLoading}
+          range={metricsRange}
+          onRangeChange={handleMetricsRangeChange}
+        />
 
         <SystemSummaryReport metrics={metrics} loading={loading} />
 

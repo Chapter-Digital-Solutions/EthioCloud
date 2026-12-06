@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   ForbiddenException,
   UnauthorizedException,
@@ -52,6 +53,27 @@ describe('AuthService', () => {
       },
       organization: {
         create: jest.fn().mockResolvedValue({ id: 'org-1', name: 'Workspace' }),
+        findMany: jest.fn().mockResolvedValue([]),
+        update: jest.fn().mockResolvedValue({}),
+        deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
+      project: {
+        deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
+      databaseInstance: {
+        deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
+      storageBucket: {
+        deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
+      subscription: {
+        deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
+      paymentTransaction: {
+        deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
+      notification: {
+        deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
       verificationToken: {
         deleteMany: jest.fn(({ where }) => {
@@ -85,6 +107,13 @@ describe('AuthService', () => {
             : usersByEmail[where.email];
           if (u) Object.assign(u, data);
           return Promise.resolve(u);
+        }),
+        delete: jest.fn(({ where }) => {
+          const entry = Object.entries(usersByEmail).find(
+            ([, u]) => u.id === where.id,
+          );
+          if (entry) delete usersByEmail[entry[0]];
+          return Promise.resolve({ id: where.id });
         }),
       },
       oAuthAccount: {
@@ -120,6 +149,7 @@ describe('AuthService', () => {
           if (row) Object.assign(row, data);
           return Promise.resolve(row);
         }),
+        deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
       refreshToken: {
         create: jest.fn(({ data }) => {
@@ -154,7 +184,9 @@ describe('AuthService', () => {
           });
           return Promise.resolve({ count: 1 });
         }),
+        deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
+      $transaction: jest.fn((cb: (tx: any) => Promise<any>) => cb(prismaMock)),
     };
 
     emailServiceMock = {
@@ -288,5 +320,75 @@ describe('AuthService', () => {
       ),
     ).rejects.toThrow(ConflictException);
     expect(oauthAccounts[0].userId).toBe(userA.id);
+  });
+
+  it('deletes solo workspace resources and rejects account deletion when non-owner members remain', async () => {
+    const user = await service.register({
+      firstName: 'Dawit',
+      lastName: 'Bekele',
+      email: 'dawit@semay.et',
+      password: 'StrongPassword123!',
+    });
+
+    // Owned org with a non-owner member must block account deletion
+    prismaMock.organization.findMany.mockResolvedValueOnce([
+      {
+        id: 'org-shared',
+        name: 'Shared Team',
+        ownerId: user.id,
+        members: [
+          { userId: user.id, role: 'OWNER' },
+          { userId: 'other-dev', role: 'DEVELOPER' },
+        ],
+      },
+    ]);
+    await expect(service.deleteAccount(user.id)).rejects.toThrow(
+      BadRequestException,
+    );
+    expect(prismaMock.user.delete).not.toHaveBeenCalled();
+
+    // Owned solo org + org with co-owner succeeds: transfers co-owner org & deletes solo org resources
+    prismaMock.organization.findMany.mockResolvedValueOnce([
+      {
+        id: 'org-solo',
+        name: 'Solo Org',
+        ownerId: user.id,
+        members: [{ userId: user.id, role: 'OWNER' }],
+      },
+      {
+        id: 'org-coowned',
+        name: 'Co-owned Org',
+        ownerId: user.id,
+        members: [
+          { userId: user.id, role: 'OWNER' },
+          { userId: 'co-owner-2', role: 'OWNER' },
+        ],
+      },
+    ]);
+
+    const res = await service.deleteAccount(user.id);
+    expect(res).toEqual({ message: 'Account deleted successfully.' });
+    expect(prismaMock.organization.update).toHaveBeenCalledWith({
+      where: { id: 'org-coowned' },
+      data: { ownerId: 'co-owner-2' },
+    });
+    expect(prismaMock.project.deleteMany).toHaveBeenCalledWith({
+      where: { organizationId: { in: ['org-solo'] } },
+    });
+    expect(prismaMock.databaseInstance.deleteMany).toHaveBeenCalledWith({
+      where: { organizationId: { in: ['org-solo'] } },
+    });
+    expect(prismaMock.storageBucket.deleteMany).toHaveBeenCalledWith({
+      where: { organizationId: { in: ['org-solo'] } },
+    });
+    expect(prismaMock.subscription.deleteMany).toHaveBeenCalledWith({
+      where: { organizationId: { in: ['org-solo'] } },
+    });
+    expect(prismaMock.organization.deleteMany).toHaveBeenCalledWith({
+      where: { id: { in: ['org-solo'] } },
+    });
+    expect(prismaMock.user.delete).toHaveBeenCalledWith({
+      where: { id: user.id },
+    });
   });
 });

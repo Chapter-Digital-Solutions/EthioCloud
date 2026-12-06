@@ -41,7 +41,12 @@ export class StorageController {
   @Get('buckets/:id')
   @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
   getBucket(@Request() req: any, @Param('id') id: string) {
-    return this.storageService.findOne(req.user.id, id, req.organizationId);
+    return this.storageService.findOne(
+      req.user.id,
+      id,
+      req.organizationId,
+      req.orgRole,
+    );
   }
 
   @Delete('buckets/:id')

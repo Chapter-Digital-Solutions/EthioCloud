@@ -1,8 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import Link from "next/link";
-import { Activity, ArrowUpRight, Cpu, Globe, HardDrive, Timer, Zap } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { Activity, RefreshCw, Terminal } from "lucide-react";
 import { ConsoleShell } from "../../components/console/ConsoleShell";
 import { PageContainer } from "../../components/console/PageContainer";
 import { PageHeader } from "../../components/console/PageHeader";
@@ -18,27 +17,27 @@ interface MetricPoint {
   createdAt: string;
 }
 
-interface MonthlyUsage {
-  avgCpuPercent: number;
-  peakMemoryMb: number;
-  ramMbHours: number;
-  bandwidthMb: number;
-  bandwidthGb: number;
-  buildMinutes: number;
-  deploymentsCount: number;
-  plan: {
-    id: string;
-    name: string;
-    priceEtb: number;
-    billingStatus: string;
-    maxMemoryMb: number;
-    maxCpu: number;
-    maxStorageMb: number;
-    buildMinutesLimit: number;
-    bandwidthGbLimit: number;
-    nearLimit: boolean;
-    atLimit: boolean;
-  };
+interface ContainerRuntimeLogs {
+  projectId: string;
+  projectName: string;
+  containerId: string;
+  lines: string[];
+}
+
+interface DeploymentLogSummary {
+  id: string;
+  projectId: string;
+  projectName: string;
+  status: string;
+  branch: string;
+  environment: string;
+  createdAt: string;
+  tailLines: string[];
+}
+
+interface MetricsLogsPayload {
+  containerLogs: ContainerRuntimeLogs[];
+  deployments: DeploymentLogSummary[];
 }
 
 interface MetricsSummary {
@@ -113,28 +112,40 @@ export default function MonitoringPage() {
   const [range, setRange] = useState<"1h" | "24h" | "7d">("24h");
   const [projectId, setProjectId] = useState<string>("all");
   const [summary, setSummary] = useState<MetricsSummary | null>(null);
-  const [events, setEvents] = useState<Array<{ id: string; title: string; subtitle: string; createdAt: string }>>([]);
+  const [runtimeLogs, setRuntimeLogs] = useState<MetricsLogsPayload | null>(null);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
+  const loadMonitoring = useCallback(async (showSpinner = false) => {
     if (!localStorage.getItem("user")) {
       window.location.href = "/login";
       return;
     }
-    setLoading(true);
-    Promise.all([
-      api.get<MetricsSummary>(`/projects/metrics/summary?range=${range}&projectId=${encodeURIComponent(projectId)}`),
-      api.get("/projects/metrics/overview").catch(() => ({ data: null })),
-    ])
-      .then(([sumRes, ovRes]) => {
-        setSummary(sumRes.data);
-        if (Array.isArray(ovRes.data?.recentActivity)) {
-          setEvents(ovRes.data.recentActivity);
-        }
-      })
-      .catch(() => { })
-      .finally(() => setLoading(false));
+    if (showSpinner) setLoading(true);
+    try {
+      const [sumRes, logsRes] = await Promise.all([
+        api.get<MetricsSummary>(`/projects/metrics/summary?range=${range}&projectId=${encodeURIComponent(projectId)}`),
+        api.get<MetricsLogsPayload>(`/projects/metrics/logs?range=${range}&projectId=${encodeURIComponent(projectId)}`),
+      ]);
+      setSummary(sumRes.data);
+      setRuntimeLogs(logsRes.data);
+    } catch {
+      // ignore transient errors
+    } finally {
+      if (showSpinner) setLoading(false);
+    }
   }, [range, projectId]);
+
+  useEffect(() => {
+    loadMonitoring(true);
+  }, [loadMonitoring]);
+
+  useEffect(() => {
+    if (tab !== "logs") return;
+    const interval = setInterval(() => {
+      loadMonitoring(false);
+    }, 5000);
+    return () => clearInterval(interval);
+  }, [tab, loadMonitoring]);
 
   const series = summary?.series || [];
   const cpuPoints = series.map((s) => ({
@@ -423,42 +434,105 @@ export default function MonitoringPage() {
             </div>
           )
         ) : (
-          <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-[var(--border-hairline)] flex items-center justify-between">
-              <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
-                Recent build &amp; runtime events
-              </h2>
-              <span className="text-xs text-[var(--text-muted)]">
-                {events.length} events
-              </span>
-            </div>
-            {loading ? (
-              <div className="p-6 text-xs text-[var(--text-muted)]">Loading events...</div>
-            ) : events.length === 0 ? (
-              <EmptyState
-                icon={<Activity className="w-5 h-5" />}
-                title="No runtime events yet"
-                description="Build and runtime logs appear here as deployments run."
-              />
-            ) : (
-              <div className="divide-y divide-[var(--border-hairline)] text-xs">
-                {events.map((ev) => (
-                  <div key={ev.id} className="px-5 py-3 flex items-center justify-between gap-4">
-                    <div>
-                      <p className="font-medium text-[var(--text-primary)]">{ev.title}</p>
-                      <p className="font-mono text-[11px] text-[var(--text-muted)]">{ev.subtitle}</p>
-                    </div>
-                    <span
-                      className="text-xs text-[var(--text-muted)] shrink-0"
-                      title={formatFullDate(ev.createdAt)}
-                    >
-                      {formatRelativeTime(ev.createdAt)}
-                    </span>
-                  </div>
-                ))}
+          <div className="space-y-6">
+            {/* Live Container Stdout/Stderr Logs */}
+            <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-[var(--border-hairline)] flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <Terminal className="w-4 h-4 text-[#10B981]" />
+                  <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
+                    Live container runtime logs
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => loadMonitoring(false)}
+                  className="h-7 px-2.5 rounded semay-btn-secondary font-mono text-[11px] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>Refresh</span>
+                </button>
               </div>
-            )}
-          </section>
+              {loading ? (
+                <div className="p-6 text-xs text-[var(--text-muted)]">Loading runtime logs...</div>
+              ) : !runtimeLogs || runtimeLogs.containerLogs.length === 0 ? (
+                <EmptyState
+                  icon={<Terminal className="w-5 h-5" />}
+                  title="No active containers streaming logs"
+                  description="Start or deploy an application to stream live container stdout/stderr logs here."
+                />
+              ) : (
+                <div className="divide-y divide-[var(--border-hairline)]">
+                  {runtimeLogs.containerLogs.map((cl) => (
+                    <div key={cl.containerId} className="p-5 space-y-2">
+                      <div className="flex items-center justify-between font-mono text-xs">
+                        <span className="font-semibold text-[var(--text-primary)]">
+                          {cl.projectName}
+                        </span>
+                        <span className="text-[11px] text-[var(--text-muted)]">
+                          container: {cl.containerId.slice(0, 12)}
+                        </span>
+                      </div>
+                      <pre className="p-3.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-[11px] text-[#10B981] overflow-x-auto max-h-64 whitespace-pre-wrap">
+                        {cl.lines.length > 0
+                          ? cl.lines.join("\n")
+                          : "No stdout/stderr output recorded yet."}
+                      </pre>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {/* Filtered Deployment Build Logs */}
+            <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-[var(--border-hairline)] flex items-center justify-between">
+                <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
+                  Deployment build logs ({range})
+                </h2>
+                <span className="text-xs text-[var(--text-muted)]">
+                  {runtimeLogs?.deployments.length || 0} deployments
+                </span>
+              </div>
+              {loading ? (
+                <div className="p-6 text-xs text-[var(--text-muted)]">Loading build logs...</div>
+              ) : !runtimeLogs || runtimeLogs.deployments.length === 0 ? (
+                <EmptyState
+                  icon={<Activity className="w-5 h-5" />}
+                  title="No deployments in this window"
+                  description="Deployment logs matching the selected project and time window appear here."
+                />
+              ) : (
+                <div className="divide-y divide-[var(--border-hairline)] text-xs">
+                  {runtimeLogs.deployments.map((dep) => (
+                    <div key={dep.id} className="p-5 space-y-2">
+                      <div className="flex items-center justify-between gap-4">
+                        <div className="flex items-center gap-2 font-mono">
+                          <span className="font-semibold text-[var(--text-primary)]">
+                            {dep.projectName}
+                          </span>
+                          <span className="text-[11px] text-[var(--text-muted)]">
+                            ({dep.branch} · {dep.environment} · {dep.status})
+                          </span>
+                        </div>
+                        <span
+                          className="text-xs text-[var(--text-muted)] shrink-0"
+                          title={formatFullDate(dep.createdAt)}
+                        >
+                          {formatRelativeTime(dep.createdAt)}
+                        </span>
+                      </div>
+                      {dep.tailLines.length > 0 && (
+                        <pre className="p-3 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-[11px] text-[var(--text-muted)] overflow-x-auto max-h-40 whitespace-pre-wrap">
+                          {dep.tailLines.join("\n")}
+                        </pre>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
         )}
       </PageContainer>
     </ConsoleShell>

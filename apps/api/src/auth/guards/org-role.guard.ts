@@ -15,6 +15,13 @@ export const ORG_ROLES_KEY = 'org_roles';
 export const RequireRole = (...roles: OrgRole[]) =>
   SetMetadata(ORG_ROLES_KEY, roles);
 
+export const SKIP_ORG_CONTEXT_KEY = 'skip_org_context';
+export const SkipOrgContext = () => SetMetadata(SKIP_ORG_CONTEXT_KEY, true);
+
+export const ORG_PARAM_KEY = 'org_param';
+export const OrgFromParam = (paramName = 'id') =>
+  SetMetadata(ORG_PARAM_KEY, paramName);
+
 @Injectable()
 export class OrgRoleGuard implements CanActivate {
   constructor(
@@ -27,6 +34,14 @@ export class OrgRoleGuard implements CanActivate {
       ORG_ROLES_KEY,
       [context.getHandler(), context.getClass()],
     );
+    const skipOrgContext = this.reflector.getAllAndOverride<boolean>(
+      SKIP_ORG_CONTEXT_KEY,
+      [context.getHandler(), context.getClass()],
+    );
+    const orgParamName = this.reflector.getAllAndOverride<string>(
+      ORG_PARAM_KEY,
+      [context.getHandler(), context.getClass()],
+    );
 
     const req = context.switchToHttp().getRequest();
     const userId: string | undefined = req.user?.id;
@@ -34,14 +49,31 @@ export class OrgRoleGuard implements CanActivate {
       throw new ForbiddenException('Authentication required.');
     }
 
+    if (skipOrgContext && (!requiredRoles || requiredRoles.length === 0)) {
+      return true;
+    }
+
+    const isOrganizationsRoute =
+      Boolean(orgParamName) ||
+      Boolean(req.baseUrl?.includes('/organizations')) ||
+      Boolean(req.route?.path?.includes('organizations')) ||
+      context.getClass()?.name === 'OrganizationsController';
+
+    const paramKey = orgParamName || 'id';
+    const paramOrgId = isOrganizationsRoute ? req.params?.[paramKey] : undefined;
+
     const headerOrgId = req.headers?.['x-organization-id'];
-    const requestedOrgId = Array.isArray(headerOrgId)
+    const normalizedHeaderOrgId = Array.isArray(headerOrgId)
       ? headerOrgId[0]
-      : headerOrgId ||
-        (req.baseUrl?.includes('/organizations') ||
-        req.route?.path?.includes('organizations')
-          ? req.params?.id
-          : undefined);
+      : headerOrgId;
+
+    // On organization-parameterized routes (/organizations/:id/...), the path param
+    // MUST take precedence over x-organization-id to prevent cross-tenant RBAC bypass.
+    const requestedOrgId = paramOrgId
+      ? String(paramOrgId)
+      : normalizedHeaderOrgId
+        ? String(normalizedHeaderOrgId)
+        : undefined;
 
     let membership = requestedOrgId
       ? await this.prisma.organizationMember.findUnique({

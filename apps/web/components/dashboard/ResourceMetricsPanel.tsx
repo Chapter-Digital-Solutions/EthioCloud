@@ -7,6 +7,8 @@ import type { OverviewMetrics } from "./types";
 interface Props {
   metrics: OverviewMetrics | null;
   loading: boolean;
+  range?: "1h" | "24h" | "7d";
+  onRangeChange?: (range: "1h" | "24h" | "7d") => void;
 }
 
 const TICK_COUNT = 24;
@@ -57,8 +59,19 @@ function TickMatrixMeter({
   );
 }
 
-export function ResourceMetricsPanel({ metrics, loading }: Props) {
-  const [windowRange, setWindowRange] = useState<"1h" | "24h" | "7d">("7d");
+export function ResourceMetricsPanel({
+  metrics,
+  loading,
+  range = "7d",
+  onRangeChange,
+}: Props) {
+  const [internalRange, setInternalRange] = useState<"1h" | "24h" | "7d">(range);
+  const windowRange = onRangeChange ? range : internalRange;
+
+  const handleRangeSelect = (nextRange: "1h" | "24h" | "7d") => {
+    setInternalRange(nextRange);
+    onRangeChange?.(nextRange);
+  };
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
   const cpu = metrics?.resources.cpuPercent ?? 0;
@@ -68,7 +81,10 @@ export function ResourceMetricsPanel({ metrics, loading }: Props) {
   const memLimit = metrics?.resources.memoryLimitMb ?? (activeContainers > 0 ? activeContainers * 512 : 512);
   const storageUsed = metrics?.resources.storageUsedMb ?? 0;
   const storageLimit = metrics?.resources.storageLimitMb ?? 0;
-  const vcpuUsed = ((cpu / 100) * 0.5 * Math.max(1, activeContainers)).toFixed(2);
+  const vcpuUsed = (
+    metrics?.resources.vcpuUsed ??
+    (cpu / 100) * (metrics?.resources.vcpuLimit ?? 0.5 * Math.max(1, activeContainers))
+  ).toFixed(2);
 
   const activity = metrics?.deploymentActivity ?? [];
   const maxCount = Math.max(1, ...activity.map((a) => a.count));
@@ -111,18 +127,18 @@ export function ResourceMetricsPanel({ metrics, loading }: Props) {
         </div>
 
         <div className="inline-flex items-center gap-3 font-mono text-[11px]">
-          {(["1h", "24h", "7d"] as const).map((range) => (
+          {(["1h", "24h", "7d"] as const).map((rangeOption) => (
             <button
-              key={range}
+              key={rangeOption}
               type="button"
-              onClick={() => setWindowRange(range)}
+              onClick={() => handleRangeSelect(rangeOption)}
               className={`pb-1 border-b-2 transition-colors cursor-pointer ${
-                windowRange === range
+                windowRange === rangeOption
                   ? "border-[#0EA5E9] text-[var(--text-primary)] font-semibold"
                   : "border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)]"
               }`}
             >
-              {range}
+              {rangeOption}
             </button>
           ))}
         </div>

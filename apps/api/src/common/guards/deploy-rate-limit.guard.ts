@@ -4,11 +4,13 @@ import {
   HttpException,
   HttpStatus,
   Injectable,
+  OnModuleDestroy,
 } from '@nestjs/common';
+import { SharedRateLimiter } from './rate-limit.helper';
 
 @Injectable()
-export class DeployRateLimitGuard implements CanActivate {
-  private readonly hits = new Map<string, number[]>();
+export class DeployRateLimitGuard implements CanActivate, OnModuleDestroy {
+  private readonly limiter = new SharedRateLimiter('deploy');
   private readonly windowMs = Number(
     process.env.DEPLOY_RATE_LIMIT_WINDOW_MS || 60_000,
   );
@@ -16,23 +18,29 @@ export class DeployRateLimitGuard implements CanActivate {
     process.env.DEPLOY_RATE_LIMIT_MAX || 10,
   );
 
-  canActivate(context: ExecutionContext): boolean {
+  async onModuleDestroy() {
+    await this.limiter.close();
+  }
+
+  async canActivate(context: ExecutionContext): Promise<boolean> {
     const req = context.switchToHttp().getRequest();
+    const res = context.switchToHttp().getResponse();
     const key = String(req.user?.id || req.ip || 'anonymous');
-    const now = Date.now();
-    const recent = (this.hits.get(key) || []).filter(
-      (ts) => now - ts < this.windowMs,
+
+    const result = await this.limiter.consume(
+      key,
+      this.maxRequests,
+      this.windowMs,
     );
 
-    if (recent.length >= this.maxRequests) {
+    if (!result.allowed) {
+      res?.setHeader?.('Retry-After', String(result.retryAfterSec));
       throw new HttpException(
         'Too many deployment requests. Please wait a minute before deploying again.',
         HttpStatus.TOO_MANY_REQUESTS,
       );
     }
 
-    recent.push(now);
-    this.hits.set(key, recent);
     return true;
   }
 }

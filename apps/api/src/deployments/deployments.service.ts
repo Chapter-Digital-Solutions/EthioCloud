@@ -14,8 +14,7 @@ import { EncryptionService } from '../common/crypto/encryption.service';
 import { AppRunnerService } from './app-runner.service';
 import { DeploymentsGateway } from './deployments.gateway';
 import { BuildJobData } from './deployments.processor';
-import { workspaceWhere } from '../common/workspace/workspace-scope';
-import { ActivityService } from '../activity/activity.service';
+import { DatabasesService } from '../databases/databases.service';
 
 export class TriggerDeployDto {
   @IsOptional()
@@ -49,7 +48,7 @@ export class DeploymentsService implements OnModuleInit {
     private appRunner: AppRunnerService,
     private gateway: DeploymentsGateway,
     @InjectQueue('builds') private readonly buildsQueue: Queue<BuildJobData>,
-    @Optional() private readonly activity?: ActivityService,
+    @Optional() private readonly databasesService?: DatabasesService,
   ) {}
 
   async onModuleInit() {
@@ -172,7 +171,9 @@ export class DeploymentsService implements OnModuleInit {
     const githubAccount = (project.owner as any)?.accounts?.find(
       (a: any) => a.provider?.toUpperCase() === 'GITHUB',
     );
-    const gitToken = githubAccount?.accessToken || null;
+    const gitToken = githubAccount?.accessToken
+      ? this.encryption.decrypt(githubAccount.accessToken)
+      : null;
 
     await this.buildsQueue.add(
       'build',
@@ -466,6 +467,21 @@ export class DeploymentsService implements OnModuleInit {
     });
   }
 
+  private resolveProjectWithDecryptedEnv(project: any, targetEnv: string) {
+    const normalizedEnv = (targetEnv || 'PRODUCTION').toUpperCase();
+    const applicableEnvVars = (project.envVars || []).filter((v: any) => {
+      const vEnv = (v.environment || 'ALL').toUpperCase();
+      return vEnv === 'ALL' || vEnv === normalizedEnv;
+    });
+    return {
+      ...project,
+      envVars: applicableEnvVars.map((v: any) => ({
+        key: v.key,
+        value: this.encryption.decrypt(v.value),
+      })),
+    };
+  }
+
   async rollback(
     userId: string,
     deploymentId: string,
@@ -473,7 +489,14 @@ export class DeploymentsService implements OnModuleInit {
   ) {
     const targetDeployment = await this.prisma.deployment.findUnique({
       where: { id: deploymentId },
-      include: { project: true },
+      include: {
+        project: {
+          include: {
+            envVars: true,
+            domains: { where: { verified: true } },
+          },
+        },
+      },
     });
 
     if (!targetDeployment) {
@@ -487,6 +510,13 @@ export class DeploymentsService implements OnModuleInit {
     }
 
     if (targetDeployment.imageName) {
+      const targetEnv = (
+        targetDeployment.environment || 'PRODUCTION'
+      ).toUpperCase();
+      const decryptedProject = this.resolveProjectWithDecryptedEnv(
+        targetDeployment.project,
+        targetEnv,
+      );
       let logs = `[ROLLBACK] Rolling back '${targetDeployment.project.name}' to immutable image '${targetDeployment.imageName}'...\n`;
       const rbDeployment = await this.prisma.deployment.create({
         data: {
@@ -502,8 +532,17 @@ export class DeploymentsService implements OnModuleInit {
       });
 
       try {
+        await this.databasesService?.ensureAttachedDatabasesReadyAndConnected(
+          targetDeployment.projectId,
+          decryptedProject.envVars,
+          (msg) => {
+            logs += `${msg}\n`;
+            this.gateway.emitLog(rbDeployment.id, msg);
+          },
+        );
+
         const result = await this.appRunner.rollbackToImage(
-          targetDeployment.project,
+          decryptedProject,
           targetDeployment.imageName,
           (msg) => {
             logs += `${msg}\n`;
@@ -772,20 +811,12 @@ export class DeploymentsService implements OnModuleInit {
     }
 
     // Filter environment variables by deployment environment (PRODUCTION or PREVIEW)
+    // and decrypt stored values for build/container injection
     const targetEnv = (initialCheck.environment || 'PRODUCTION').toUpperCase();
-    const applicableEnvVars = (project.envVars || []).filter((v) => {
-      const vEnv = (v.environment || 'ALL').toUpperCase();
-      return vEnv === 'ALL' || vEnv === targetEnv;
-    });
-
-    // Decrypt stored environment variables for build/container injection
-    const decryptedProject = {
-      ...project,
-      envVars: applicableEnvVars.map((v) => ({
-        key: v.key,
-        value: this.encryption.decrypt(v.value),
-      })),
-    };
+    const decryptedProject = this.resolveProjectWithDecryptedEnv(
+      project,
+      targetEnv,
+    );
 
     const startTime = Date.now();
     let accumulatedLogs =
@@ -854,6 +885,13 @@ export class DeploymentsService implements OnModuleInit {
 
       let result;
       try {
+        await this.databasesService?.ensureAttachedDatabasesReadyAndConnected(
+          project.id,
+          decryptedProject.envVars,
+          (msg) => appendLog(msg),
+          buildAbortController.signal,
+        );
+
         result = await this.appRunner.deployApp(
           decryptedProject,
           branch,
@@ -864,6 +902,7 @@ export class DeploymentsService implements OnModuleInit {
           {
             environment: targetEnv,
             prNumber: initialCheck.prNumber || undefined,
+            commitHash: initialCheck.commitHash || undefined,
             deploymentId,
             signal: buildAbortController.signal,
           },

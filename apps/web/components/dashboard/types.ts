@@ -40,6 +40,8 @@ export interface OverviewMetrics {
     cpuPercent: number;
     memoryPercent: number;
     storagePercent: number;
+    vcpuUsed?: number;
+    vcpuLimit?: number;
     memoryUsedMb?: number;
     memoryLimitMb?: number;
     storageUsedMb?: number;

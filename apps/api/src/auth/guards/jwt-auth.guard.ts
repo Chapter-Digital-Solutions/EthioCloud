@@ -1,3 +1,4 @@
+import * as path from 'path';
 import {
   ExecutionContext,
   ForbiddenException,
@@ -15,20 +16,26 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
     super();
   }
 
-  private resolveRequiredScope(method: string, path: string): string | null {
-    const cleanPath = (path || '').toLowerCase();
+  private resolveRequiredScope(method: string, rawUrl: string): string | null {
+    const rawPath = (rawUrl || '').split('?')[0].split('#')[0].toLowerCase();
+    const normalizedPath = path.posix.normalize(rawPath || '/');
+    if (normalizedPath.includes('..')) {
+      return null;
+    }
+
+    const routePath = normalizedPath.replace(/^\/api\/v1(?=\/|$)/, '') || '/';
     const upperMethod = (method || 'GET').toUpperCase();
 
-    if (cleanPath.includes('/projects')) {
+    const matchesPrefix = (prefix: string) =>
+      routePath === prefix || routePath.startsWith(`${prefix}/`);
+
+    if (matchesPrefix('/projects') || matchesPrefix('/deployments')) {
       return upperMethod === 'GET' ? 'projects:read' : 'projects:deploy';
     }
-    if (cleanPath.includes('/deployments')) {
-      return upperMethod === 'GET' ? 'projects:read' : 'projects:deploy';
-    }
-    if (cleanPath.includes('/databases')) {
+    if (matchesPrefix('/databases')) {
       return 'databases:read';
     }
-    if (cleanPath.includes('/storage')) {
+    if (matchesPrefix('/storage')) {
       return 'storage:write';
     }
     return null;
@@ -63,7 +70,12 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
         req.method,
         req.originalUrl || req.url,
       );
-      if (requiredScope && !apiKey.scopes.includes(requiredScope)) {
+      if (!requiredScope) {
+        throw new ForbiddenException(
+          'API keys are not permitted to access this endpoint.',
+        );
+      }
+      if (!apiKey.scopes.includes(requiredScope)) {
         throw new ForbiddenException(
           `API key lacks required scope '${requiredScope}'.`,
         );

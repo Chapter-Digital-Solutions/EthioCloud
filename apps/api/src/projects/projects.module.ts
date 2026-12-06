@@ -7,15 +7,12 @@ import { TelemetryController } from './telemetry.controller';
 import { PrismaModule } from '../common/prisma/prisma.module';
 import { DeploymentsModule } from '../deployments/deployments.module';
 import { BillingModule } from '../billing/billing.module';
+import { DatabasesModule } from '../databases/databases.module';
 
 @Module({
-  imports: [PrismaModule, DeploymentsModule, BillingModule],
-  controllers: [
-    ProjectsController,
-    ProjectInsightsController,
-    TelemetryController,
-  ],
-  providers: [ProjectsService, ProjectInsightsService],
-  exports: [ProjectsService, ProjectInsightsService],
+  imports: [PrismaModule, DeploymentsModule, BillingModule, DatabasesModule],
+  controllers: [ProjectsController],
+  providers: [ProjectsService],
+  exports: [ProjectsService],
 })
 export class ProjectsModule {}

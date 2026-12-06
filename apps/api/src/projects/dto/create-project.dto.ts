@@ -96,6 +96,10 @@ export class CreateProjectDto {
   @IsOptional()
   restartPolicy?: string;
 
+  @IsString()
+  @IsOptional()
+  databaseId?: string;
+
   @IsArray()
   @IsOptional()
   @ValidateNested({ each: true })

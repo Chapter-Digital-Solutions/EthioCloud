@@ -1,6 +1,7 @@
 import { create } from 'zustand';
+import { api, clearClientSessionStorage } from '../lib/api';
 
-interface User {
+export interface AuthUser {
   id: string;
   email: string;
   firstName: string;
@@ -9,28 +10,46 @@ interface User {
 }
 
 interface AuthState {
-  user: User | null;
-  setAuth: (user: User) => void;
-  logout: () => void;
+  user: AuthUser | null;
+  hydrate: () => AuthUser | null;
+  setAuth: (user: AuthUser) => void;
+  logout: () => Promise<void>;
 }
 
 export const useAuthStore = create<AuthState>((set) => ({
   user: null,
 
+  hydrate: () => {
+    if (typeof window === 'undefined') return null;
+    try {
+      const raw = localStorage.getItem('user');
+      if (!raw) {
+        set({ user: null });
+        return null;
+      }
+      const parsed = JSON.parse(raw) as AuthUser;
+      set({ user: parsed });
+      return parsed;
+    } catch {
+      set({ user: null });
+      return null;
+    }
+  },
+
   setAuth: (user) => {
-    localStorage.setItem('user', JSON.stringify(user));
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('user', JSON.stringify(user));
+    }
     set({ user });
   },
 
-  logout: () => {
-    const baseURL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001/api/v1';
-    fetch(`${baseURL}/auth/logout`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({}),
-    }).catch(() => {});
-    localStorage.removeItem('user');
+  logout: async () => {
+    try {
+      await api.post('/auth/logout', {});
+    } catch {
+      // always clear local session even if token already expired
+    }
+    clearClientSessionStorage();
     set({ user: null });
   },
 }));

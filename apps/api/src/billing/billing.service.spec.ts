@@ -8,24 +8,29 @@ describe('BillingService (Plan Limits & Chapa Sandbox Webhook)', () => {
 
   // In-memory state simulating database tables
   let plansTable: Record<string, any>;
-  let subscriptionRow: any;
+  let subscriptionRows: any[];
   let paymentRows: Record<string, any>;
   let projectCount = 0;
   let databaseCount = 0;
   let bucketsList: Array<{ sizeMb: number; usedMb: number }> = [];
 
+  const attachPlan = (sub: any) =>
+    sub ? { ...sub, plan: plansTable[sub.planId] } : null;
+
   beforeEach(() => {
     plansTable = Object.fromEntries(DEFAULT_PLANS.map((p) => [p.id, { ...p }]));
-    subscriptionRow = {
-      id: 'sub-1',
-      userId: 'user-1',
-      planId: 'free',
-      status: 'ACTIVE',
-      provider: 'FREE',
-      currentPeriodStart: new Date(),
-      currentPeriodEnd: null,
-      plan: plansTable['free'],
-    };
+    subscriptionRows = [
+      {
+        id: 'sub-1',
+        userId: 'user-1',
+        organizationId: null,
+        planId: 'free',
+        status: 'ACTIVE',
+        provider: 'FREE',
+        currentPeriodStart: new Date(),
+        currentPeriodEnd: null,
+      },
+    ];
     paymentRows = {};
     projectCount = 0;
     databaseCount = 0;
@@ -43,34 +48,71 @@ describe('BillingService (Plan Limits & Chapa Sandbox Webhook)', () => {
         findMany: jest.fn(() => Promise.resolve(Object.values(plansTable))),
       },
       subscription: {
-        findUnique: jest.fn(() =>
-          Promise.resolve(
-            subscriptionRow
-              ? { ...subscriptionRow, plan: plansTable[subscriptionRow.planId] }
-              : null,
-          ),
-        ),
-        create: jest.fn(({ data }) => {
-          subscriptionRow = {
-            id: 'sub-1',
-            ...data,
-            plan: plansTable[data.planId],
-          };
-          return Promise.resolve(subscriptionRow);
+        findUnique: jest.fn(({ where }) => {
+          const found = subscriptionRows.find((s) =>
+            where.organizationId
+              ? s.organizationId === where.organizationId
+              : s.id === where.id,
+          );
+          return Promise.resolve(attachPlan(found));
         }),
-        upsert: jest.fn(({ update }) => {
-          subscriptionRow = {
-            ...subscriptionRow,
-            ...update,
-            plan: plansTable[update.planId],
+        findFirst: jest.fn(({ where }) => {
+          const found = subscriptionRows.find((s) => {
+            if (where.organizationId !== undefined) {
+              if (where.userId !== undefined) {
+                return (
+                  s.userId === where.userId &&
+                  s.organizationId === where.organizationId
+                );
+              }
+              return s.organizationId === where.organizationId;
+            }
+            if (where.userId !== undefined) {
+              return s.userId === where.userId;
+            }
+            return false;
+          });
+          return Promise.resolve(attachPlan(found));
+        }),
+        create: jest.fn(({ data }) => {
+          const row = {
+            id: `sub-${subscriptionRows.length + 1}`,
+            organizationId: null,
+            ...data,
           };
-          return Promise.resolve(subscriptionRow);
+          subscriptionRows.push(row);
+          return Promise.resolve(attachPlan(row));
+        }),
+        update: jest.fn(({ where, data }) => {
+          const idx = subscriptionRows.findIndex((s) => s.id === where.id);
+          if (idx === -1) return Promise.resolve(null);
+          subscriptionRows[idx] = { ...subscriptionRows[idx], ...data };
+          return Promise.resolve(attachPlan(subscriptionRows[idx]));
+        }),
+        upsert: jest.fn(({ where, update, create }) => {
+          const idx = subscriptionRows.findIndex((s) =>
+            where.organizationId
+              ? s.organizationId === where.organizationId
+              : s.id === where.id,
+          );
+          if (idx !== -1) {
+            subscriptionRows[idx] = { ...subscriptionRows[idx], ...update };
+            return Promise.resolve(attachPlan(subscriptionRows[idx]));
+          }
+          const row = {
+            id: `sub-${subscriptionRows.length + 1}`,
+            organizationId: null,
+            ...create,
+          };
+          subscriptionRows.push(row);
+          return Promise.resolve(attachPlan(row));
         }),
       },
       paymentTransaction: {
         create: jest.fn(({ data }) => {
           const row = {
             id: `tx-${Object.keys(paymentRows).length + 1}`,
+            organizationId: null,
             ...data,
           };
           paymentRows[data.txRef] = row;
@@ -79,13 +121,25 @@ describe('BillingService (Plan Limits & Chapa Sandbox Webhook)', () => {
         findUnique: jest.fn(({ where }) =>
           Promise.resolve(paymentRows[where.txRef] || null),
         ),
-        findFirst: jest.fn(({ where }) =>
-          Promise.resolve(
-            Object.values(paymentRows).find(
-              (r) => r.txRef === where.txRef && r.userId === where.userId,
-            ) || null,
-          ),
-        ),
+        findFirst: jest.fn(({ where }) => {
+          const match = Object.values(paymentRows).find((r) => {
+            if (where.txRef && r.txRef !== where.txRef) return false;
+            if (Array.isArray(where.OR)) {
+              return where.OR.some((cond: any) =>
+                Object.entries(cond).every(([k, v]) => r[k] === v),
+              );
+            }
+            if (where.userId && r.userId !== where.userId) return false;
+            if (
+              where.organizationId !== undefined &&
+              r.organizationId !== where.organizationId
+            ) {
+              return false;
+            }
+            return true;
+          });
+          return Promise.resolve(match || null);
+        }),
         update: jest.fn(({ where, data }) => {
           const row = Object.values(paymentRows).find((r) => r.id === where.id);
           if (!row) return Promise.resolve(null);
@@ -275,5 +329,26 @@ describe('BillingService (Plan Limits & Chapa Sandbox Webhook)', () => {
       where: { organizationId: 'org-team-1' },
       select: { sizeMb: true, usedMb: true },
     });
+  });
+
+  it('isolates workspace subscriptions across organizations owned by the same user', async () => {
+    const checkout = await service.initiateCheckout(
+      'user-1',
+      { planId: 'pro', provider: 'TELEBIRR' },
+      'org-1',
+    );
+    await service.simulateSandboxPayment('user-1', checkout.txRef!, 'org-1');
+
+    // org-1 should now be on Pro plan (4096 MB / 2.0 vCPU)
+    await expect(
+      service.assertCanCreateProject('user-1', 4096, 2.0, 'org-1'),
+    ).resolves.toBeUndefined();
+
+    // org-2 owned by the same user must remain isolated on Free plan (max 512 MB)
+    const org2Summary = await service.getSubscriptionSummary('user-1', 'org-2');
+    expect(org2Summary.subscription.planId).toBe('free');
+    await expect(
+      service.assertCanCreateProject('user-1', 1024, 0.5, 'org-2'),
+    ).rejects.toThrow(ForbiddenException);
   });
 });

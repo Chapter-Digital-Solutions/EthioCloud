@@ -118,4 +118,62 @@ describe('ApiKeysService & Scoped JwtAuthGuard', () => {
       ),
     ).rejects.toThrow(UnauthorizedException);
   });
+
+  it('blocks smy_live_ API keys (even ADMIN-created) from unmapped protected routes and query/path spoofing', async () => {
+    const key = await service.createKey('org-1', 'admin-user-1', 'All Scopes', [
+      'projects:read',
+      'projects:deploy',
+      'databases:read',
+      'storage:write',
+    ]);
+    // Simulate ADMIN creator on this key
+    prismaMock.apiKey.findUnique.mockImplementationOnce(({ where }: any) => {
+      const row = keysStore[where.keyHash];
+      return Promise.resolve({
+        ...row,
+        createdBy: {
+          id: 'admin-user-1',
+          email: 'admin@semay.et',
+          role: 'ADMIN',
+          status: 'ACTIVE',
+        },
+      });
+    });
+
+    await expect(
+      guard.canActivate(
+        mockHttp(`Bearer ${key.rawKey}`, 'GET', '/api/v1/admin/overview'),
+      ),
+    ).rejects.toThrow(ForbiddenException);
+
+    const blockedRoutes = [
+      ['GET', '/api/v1/organizations'],
+      ['GET', '/api/v1/billing/summary'],
+      ['GET', '/api/v1/domains'],
+      ['GET', '/api/v1/api-keys'],
+      ['GET', '/api/v1/audit-logs'],
+      ['GET', '/api/v1/notifications'],
+      ['GET', '/api/v1/auth/profile'],
+      ['GET', '/api/v1/admin/users?next=/projects'],
+      ['GET', '/api/v1/projects/../admin/overview'],
+    ] as const;
+
+    for (const [method, url] of blockedRoutes) {
+      await expect(
+        guard.canActivate(mockHttp(`Bearer ${key.rawKey}`, method, url)),
+      ).rejects.toThrow(ForbiddenException);
+    }
+
+    // Valid scoped routes remain permitted
+    await expect(
+      guard.canActivate(
+        mockHttp(`Bearer ${key.rawKey}`, 'GET', '/api/v1/databases'),
+      ),
+    ).resolves.toBe(true);
+    await expect(
+      guard.canActivate(
+        mockHttp(`Bearer ${key.rawKey}`, 'POST', '/api/v1/storage/buckets'),
+      ),
+    ).resolves.toBe(true);
+  });
 });

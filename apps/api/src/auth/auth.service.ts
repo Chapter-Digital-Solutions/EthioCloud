@@ -16,6 +16,7 @@ import { LoginDto } from './dto/login.dto';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { EmailService } from '../common/email/email.service';
 import { ActivityService } from '../activity/activity.service';
+import { EncryptionService } from '../common/crypto/encryption.service';
 
 @Injectable()
 export class AuthService {
@@ -25,7 +26,18 @@ export class AuthService {
     private prisma: PrismaService,
     private emailService: EmailService,
     @Optional() private readonly activity?: ActivityService,
+    @Optional() private readonly encryption?: EncryptionService,
   ) {}
+
+  private encryptOAuthToken(token?: string | null): string | null {
+    if (!token) return null;
+    return this.encryption ? this.encryption.encrypt(token) : token;
+  }
+
+  private decryptOAuthToken(token?: string | null): string | null {
+    if (!token) return null;
+    return this.encryption ? this.encryption.decrypt(token) : token;
+  }
 
   private hashRefreshToken(token: string): string {
     return crypto.createHash('sha256').update(token).digest('hex');
@@ -380,7 +392,11 @@ export class AuthService {
     if (existingAccount) {
       await this.prisma.oAuthAccount.update({
         where: { id: existingAccount.id },
-        data: { accessToken: accessToken || existingAccount.accessToken },
+        data: {
+          accessToken: accessToken
+            ? this.encryptOAuthToken(accessToken)
+            : existingAccount.accessToken,
+        },
       });
       return { linked: true, provider };
     }
@@ -394,7 +410,7 @@ export class AuthService {
         where: { id: userProviderRow.id },
         data: {
           providerAccountId: providerId,
-          accessToken: accessToken || null,
+          accessToken: this.encryptOAuthToken(accessToken),
         },
       });
     } else {
@@ -403,7 +419,7 @@ export class AuthService {
           userId: loggedInUserId,
           provider,
           providerAccountId: providerId,
-          accessToken: accessToken || null,
+          accessToken: this.encryptOAuthToken(accessToken),
         },
       });
     }
@@ -430,10 +446,17 @@ export class AuthService {
       if (oauthAccount.user.status !== 'ACTIVE') {
         throw new ForbiddenException('Your account is suspended or inactive.');
       }
-      if (accessToken && accessToken !== oauthAccount.accessToken) {
+      const existingPlainToken = oauthAccount.accessToken
+        ? this.decryptOAuthToken(oauthAccount.accessToken)
+        : null;
+      if (
+        accessToken &&
+        (accessToken !== existingPlainToken ||
+          !oauthAccount.accessToken?.startsWith('enc:v1:'))
+      ) {
         await this.prisma.oAuthAccount.update({
           where: { id: oauthAccount.id },
-          data: { accessToken },
+          data: { accessToken: this.encryptOAuthToken(accessToken) },
         });
       }
       let linkedUser = oauthAccount.user;
@@ -477,7 +500,7 @@ export class AuthService {
         userId: user.id,
         provider,
         providerAccountId: providerId,
-        accessToken: accessToken || null,
+        accessToken: this.encryptOAuthToken(accessToken),
       },
     });
 
@@ -696,10 +719,70 @@ export class AuthService {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user) throw new NotFoundException('User not found');
 
-    await this.prisma.$transaction([
-      this.prisma.refreshToken.deleteMany({ where: { userId } }),
-      this.prisma.user.delete({ where: { id: userId } }),
-    ]);
+    const ownedOrgs = await this.prisma.organization.findMany({
+      where: { ownerId: userId },
+      include: {
+        members: {
+          select: { userId: true, role: true },
+        },
+      },
+    });
+
+    const orgsToTransfer: Array<{ orgId: string; newOwnerId: string }> = [];
+    const soloOrgIds: string[] = [];
+
+    for (const org of ownedOrgs) {
+      const otherMembers = org.members.filter((m) => m.userId !== userId);
+      if (otherMembers.length === 0) {
+        soloOrgIds.push(org.id);
+        continue;
+      }
+      const nextOwner = otherMembers.find((m) => m.role === 'OWNER');
+      if (nextOwner) {
+        orgsToTransfer.push({ orgId: org.id, newOwnerId: nextOwner.userId });
+      } else {
+        throw new BadRequestException(
+          `Transfer ownership or remove other members from '${org.name}' before deleting your account.`,
+        );
+      }
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      for (const transfer of orgsToTransfer) {
+        await tx.organization.update({
+          where: { id: transfer.orgId },
+          data: { ownerId: transfer.newOwnerId },
+        });
+      }
+
+      if (soloOrgIds.length > 0) {
+        await tx.project.deleteMany({
+          where: { organizationId: { in: soloOrgIds } },
+        });
+        await tx.databaseInstance.deleteMany({
+          where: { organizationId: { in: soloOrgIds } },
+        });
+        await tx.storageBucket.deleteMany({
+          where: { organizationId: { in: soloOrgIds } },
+        });
+        await tx.subscription.deleteMany({
+          where: { organizationId: { in: soloOrgIds } },
+        });
+        await tx.organization.deleteMany({
+          where: { id: { in: soloOrgIds } },
+        });
+      }
+
+      await tx.project.deleteMany({ where: { ownerId: userId } });
+      await tx.databaseInstance.deleteMany({ where: { ownerId: userId } });
+      await tx.storageBucket.deleteMany({ where: { ownerId: userId } });
+      await tx.subscription.deleteMany({ where: { userId } });
+      await tx.paymentTransaction.deleteMany({ where: { userId } });
+      await tx.notification.deleteMany({ where: { userId } });
+      await tx.oAuthAccount.deleteMany({ where: { userId } });
+      await tx.refreshToken.deleteMany({ where: { userId } });
+      await tx.user.delete({ where: { id: userId } });
+    });
 
     return { message: 'Account deleted successfully.' };
   }

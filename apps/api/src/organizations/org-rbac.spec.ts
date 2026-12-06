@@ -75,7 +75,13 @@ describe('Organization RBAC (OWNER, DEVELOPER, VIEWER)', () => {
         ),
       },
       user: {
-        findUnique: jest.fn(() => Promise.resolve(null)),
+        findUnique: jest.fn(({ where }) => {
+          const users: Record<string, any> = {
+            'new-user-99': { id: 'new-user-99', email: 'newdev@semay.et' },
+            'wrong-user-1': { id: 'wrong-user-1', email: 'wrong@semay.et' },
+          };
+          return Promise.resolve(users[where.id] || null);
+        }),
       },
       organizationInvitation: {
         create: jest.fn(({ data }) => {
@@ -85,6 +91,19 @@ describe('Organization RBAC (OWNER, DEVELOPER, VIEWER)', () => {
           };
           invitations[data.token] = row;
           return Promise.resolve(row);
+        }),
+        findMany: jest.fn(({ where, select }) => {
+          const rows = Object.values(invitations).filter(
+            (i) => i.organizationId === where.organizationId && !i.acceptedAt,
+          );
+          if (!select) return Promise.resolve(rows);
+          return Promise.resolve(
+            rows.map((row) =>
+              Object.fromEntries(
+                Object.entries(row).filter(([key]) => Boolean(select[key])),
+              ),
+            ),
+          );
         }),
         findUnique: jest.fn(({ where }) =>
           Promise.resolve(invitations[where.token] || null),
@@ -96,6 +115,13 @@ describe('Organization RBAC (OWNER, DEVELOPER, VIEWER)', () => {
         }),
       },
     };
+    prismaMock.organizationMember.findMany = jest.fn(({ where }) =>
+      Promise.resolve(
+        Object.values(membersByKey).filter(
+          (m) => m.organizationId === where.organizationId,
+        ),
+      ),
+    );
 
     guard = new OrgRoleGuard(reflector, prismaMock);
     orgsService = new OrganizationsService(prismaMock, {
@@ -108,6 +134,7 @@ describe('Organization RBAC (OWNER, DEVELOPER, VIEWER)', () => {
     methodName: string,
     userId: string,
     orgId = 'org-1',
+    headerOrgId = orgId,
   ): ExecutionContext {
     const handler = controllerClass.prototype[methodName];
     return {
@@ -116,7 +143,7 @@ describe('Organization RBAC (OWNER, DEVELOPER, VIEWER)', () => {
       switchToHttp: () => ({
         getRequest: () => ({
           user: { id: userId },
-          headers: { 'x-organization-id': orgId },
+          headers: headerOrgId ? { 'x-organization-id': headerOrgId } : {},
           params: { id: orgId },
           baseUrl: '',
           route: { path: '' },
@@ -196,5 +223,88 @@ describe('Organization RBAC (OWNER, DEVELOPER, VIEWER)', () => {
     await expect(
       guard.canActivate(mockContext(ProjectsController, 'remove', 'viewer-1')),
     ).rejects.toThrow(ForbiddenException);
+  });
+
+  it('blocks cross-tenant RBAC bypass when x-organization-id differs from :id param', async () => {
+    await expect(
+      guard.canActivate(
+        mockContext(
+          OrganizationsController,
+          'invite',
+          'owner-1',
+          'org-2',
+          'org-1',
+        ),
+      ),
+    ).rejects.toThrow(ForbiddenException);
+
+    await expect(
+      guard.canActivate(
+        mockContext(
+          OrganizationsController,
+          'getMembers',
+          'owner-1',
+          'org-2',
+          'org-1',
+        ),
+      ),
+    ).rejects.toThrow(ForbiddenException);
+  });
+
+  it('does not block list, create, or acceptInvite when x-organization-id is stale', async () => {
+    await expect(
+      guard.canActivate(
+        mockContext(
+          OrganizationsController,
+          'list',
+          'owner-1',
+          '',
+          'deleted-org-999',
+        ),
+      ),
+    ).resolves.toBe(true);
+
+    await expect(
+      guard.canActivate(
+        mockContext(
+          OrganizationsController,
+          'create',
+          'owner-1',
+          '',
+          'deleted-org-999',
+        ),
+      ),
+    ).resolves.toBe(true);
+
+    await expect(
+      guard.canActivate(
+        mockContext(
+          OrganizationsController,
+          'acceptInvite',
+          'owner-1',
+          '',
+          'deleted-org-999',
+        ),
+      ),
+    ).resolves.toBe(true);
+  });
+
+  it('rejects invitation acceptance by a user with a different email and hides invite tokens from VIEWERs', async () => {
+    const inv = await orgsService.inviteMember(
+      'org-1',
+      'newdev@semay.et',
+      'DEVELOPER',
+    );
+
+    await expect(
+      orgsService.acceptInvitation('wrong-user-1', inv.token),
+    ).rejects.toThrow(ForbiddenException);
+
+    const viewerResult = await orgsService.getMembers('org-1', 'VIEWER');
+    expect(viewerResult.invitations.length).toBeGreaterThan(0);
+    expect(viewerResult.invitations[0]).not.toHaveProperty('token');
+
+    const ownerResult = await orgsService.getMembers('org-1', 'OWNER');
+    expect(ownerResult.invitations[0]).toHaveProperty('token');
   });
 });
