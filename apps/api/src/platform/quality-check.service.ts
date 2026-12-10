@@ -1,0 +1,420 @@
+import { Injectable } from '@nestjs/common';
+import { spawn } from 'child_process';
+import * as fs from 'fs';
+import * as path from 'path';
+import { EncryptionService } from '../common/crypto/encryption.service';
+import { redactSecrets } from '../common/util/redact.util';
+
+export type QualityCheckStatus = 'PASSED' | 'FAILED' | 'SKIPPED';
+
+export interface QualityCheckResult {
+  status: QualityCheckStatus;
+  durationMs: number;
+  summary: string;
+}
+
+const CHECK_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
+const CLONE_TIMEOUT_MS = 2 * 60 * 1000; // 2 minutes
+const LOG_TAIL_LINES = 8;
+const MAX_SUMMARY_CHARS = 900;
+
+interface Plan {
+  image: string;
+  install: string;
+  command: string;
+}
+
+/**
+ * Runs real quality checks (TypeScript, ESLint, tests) on the project's
+ * repository inside a throw-away Docker container. No project secret or
+ * environment variable is passed to the container.
+ */
+@Injectable()
+export class QualityCheckService {
+  private readonly rootDir: string;
+
+  constructor(private readonly encryption: EncryptionService) {
+    this.rootDir = path.resolve(process.cwd(), 'builds', 'quality-checks');
+    fs.mkdirSync(this.rootDir, { recursive: true });
+  }
+
+  async run(
+    project: any,
+    checkTypeRaw: string,
+    branchRaw: string,
+  ): Promise<QualityCheckResult> {
+    const checkType = (checkTypeRaw || 'TYPECHECK').toUpperCase();
+    const branch = branchRaw || project.branch || 'main';
+    const startedAt = Date.now();
+
+    if (!project.repositoryUrl) {
+      return {
+        status: 'SKIPPED',
+        durationMs: 0,
+        summary:
+          'Not run: this project has no Git repository. A check needs source code.',
+      };
+    }
+
+    const workDir = path.resolve(
+      this.rootDir,
+      `${project.id}-${Date.now()}`.replace(/[^a-zA-Z0-9_-]/g, ''),
+    );
+    fs.mkdirSync(workDir, { recursive: true });
+
+    try {
+      await this.clone(project, branch, workDir);
+
+      const scanDir = project.rootDirectory
+        ? path.resolve(workDir, project.rootDirectory)
+        : workDir;
+      if (!scanDir.startsWith(workDir) || !fs.existsSync(scanDir)) {
+        return {
+          status: 'SKIPPED',
+          durationMs: Date.now() - startedAt,
+          summary: `Not run: root directory '${project.rootDirectory}' was not found in the repository.`,
+        };
+      }
+
+      const plan = this.buildPlan(project, checkType, scanDir);
+      if ('skipped' in plan) {
+        return {
+          status: 'SKIPPED',
+          durationMs: Date.now() - startedAt,
+          summary: plan.skipped,
+        };
+      }
+
+      const result = await this.runContainer(
+        plan,
+        workDir,
+        project.rootDirectory,
+      );
+      return {
+        status: result.code === 0 ? 'PASSED' : 'FAILED',
+        durationMs: Date.now() - startedAt,
+        summary: this.summarize(checkType, branch, result.code, result.output),
+      };
+    } catch (err: any) {
+      return {
+        status: 'FAILED',
+        durationMs: Date.now() - startedAt,
+        summary: redactSecrets(
+          `Could not run the check: ${err?.message || String(err)}`,
+        ).slice(0, MAX_SUMMARY_CHARS),
+      };
+    } finally {
+      fs.rmSync(workDir, { recursive: true, force: true });
+    }
+  }
+
+  private gitToken(project: any): string | null {
+    const account = (project.owner as any)?.accounts?.find(
+      (a: any) => a.provider?.toUpperCase() === 'GITHUB',
+    );
+    if (!account?.accessToken) return null;
+    try {
+      return this.encryption.decrypt(account.accessToken);
+    } catch {
+      return null;
+    }
+  }
+
+  private async clone(project: any, branch: string, workDir: string) {
+    const token = this.gitToken(project);
+    // Never let git open a login window: a private repository without a
+    // connected GitHub account must fail fast, not block the request.
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      GIT_TERMINAL_PROMPT: '0',
+      GCM_INTERACTIVE: 'Never',
+      GIT_ASKPASS: 'echo',
+      SSH_ASKPASS: 'echo',
+    };
+    if (token) {
+      const basic = Buffer.from(`x-access-token:${token}`).toString('base64');
+      env.GIT_CONFIG_COUNT = '1';
+      env.GIT_CONFIG_KEY_0 = 'http.https://github.com/.extraheader';
+      env.GIT_CONFIG_VALUE_0 = `AUTHORIZATION: basic ${basic}`;
+    }
+
+    const runClone = (args: string[]) =>
+      this.exec('git', args, this.rootDir, env, CLONE_TIMEOUT_MS);
+
+    try {
+      await runClone([
+        'clone',
+        '--depth',
+        '1',
+        '-b',
+        branch,
+        project.repositoryUrl,
+        workDir,
+      ]);
+    } catch (err: any) {
+      fs.rmSync(workDir, { recursive: true, force: true });
+      fs.mkdirSync(workDir, { recursive: true });
+      try {
+        await runClone([
+          'clone',
+          '--depth',
+          '1',
+          project.repositoryUrl,
+          workDir,
+        ]);
+      } catch (fallbackErr: any) {
+        const detail = fallbackErr.message || err.message;
+        throw new Error(
+          /authentication|could not read|terminal prompts disabled|repository not found/i.test(
+            detail,
+          )
+            ? `git clone failed on '${project.repositoryUrl}': the repository is private or missing. Connect the GitHub account that owns it, then run the check again.`
+            : `git clone failed on branch '${branch}': ${detail}`,
+        );
+      }
+    }
+  }
+
+  private buildPlan(
+    project: any,
+    checkType: string,
+    dir: string,
+  ): Plan | { skipped: string } {
+    const hasPackageJson = fs.existsSync(path.join(dir, 'package.json'));
+    const hasPython =
+      fs.existsSync(path.join(dir, 'requirements.txt')) ||
+      fs.existsSync(path.join(dir, 'pyproject.toml'));
+
+    if (hasPackageJson) {
+      let pkg: any = {};
+      try {
+        pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+      } catch {
+        return { skipped: 'Not run: package.json is not valid JSON.' };
+      }
+      const scripts = pkg.scripts || {};
+      const hasLock = fs.existsSync(path.join(dir, 'package-lock.json'));
+      let install = project.installCommand || (hasLock ? 'npm ci' : 'npm install');
+      if (install.trim() === 'npm ci' && !hasLock) install = 'npm install';
+
+      const image = project.runtimeVersion?.includes('node')
+        ? project.runtimeVersion.includes('alpine')
+          ? project.runtimeVersion
+          : `${project.runtimeVersion}-alpine`
+        : 'node:20-alpine';
+
+      if (checkType === 'TYPECHECK') {
+        if (!fs.existsSync(path.join(dir, 'tsconfig.json'))) {
+          return {
+            skipped:
+              'Not run: this project has no tsconfig.json, so there is no TypeScript to check.',
+          };
+        }
+        return { image, install, command: 'npx tsc --noEmit' };
+      }
+
+      if (checkType === 'LINT') {
+        const hasLintScript = typeof scripts.lint === 'string';
+        const hasEslintConfig = fs
+          .readdirSync(dir)
+          .some(
+            (f) =>
+              f.startsWith('.eslintrc') ||
+              f.startsWith('eslint.config.'),
+          );
+        if (!hasLintScript && !hasEslintConfig) {
+          return {
+            skipped: 'Not run: this project has no lint script and no ESLint config.',
+          };
+        }
+        return {
+          image,
+          install,
+          command: hasLintScript
+            ? 'npm run lint'
+            : 'npx eslint . --max-warnings=0',
+        };
+      }
+
+      if (checkType === 'UNIT_TESTS') {
+        if (typeof scripts.test !== 'string') {
+          return { skipped: 'Not run: this project has no test script.' };
+        }
+        return {
+          image,
+          install,
+          command: 'CI=true npm test --if-present',
+        };
+      }
+
+      return { skipped: `Not run: unknown check type '${checkType}'.` };
+    }
+
+    if (hasPython) {
+      const install = fs.existsSync(path.join(dir, 'requirements.txt'))
+        ? 'pip install -q --no-cache-dir -r requirements.txt'
+        : 'pip install -q --no-cache-dir .';
+
+      if (checkType === 'TYPECHECK') {
+        return {
+          image: 'python:3.12-slim',
+          install,
+          command: 'python -m compileall -q .',
+        };
+      }
+      if (checkType === 'UNIT_TESTS') {
+        return {
+          image: 'python:3.12-slim',
+          install,
+          command: 'python -m pytest -q',
+        };
+      }
+      return {
+        skipped:
+          'Not run: this Python project has no lint tool configured (add ruff or flake8).',
+      };
+    }
+
+    return {
+      skipped:
+        'Not run: no package.json, requirements.txt or pyproject.toml found in the repository.',
+    };
+  }
+
+  private runContainer(
+    plan: Plan,
+    workDir: string,
+    rootDirectory?: string | null,
+  ): Promise<{ code: number; output: string }> {
+    const name = `semay-check-${Date.now()}`;
+    const hostDir = workDir.replace(/\\/g, '/');
+    const workPath = rootDirectory ? `/app/${rootDirectory}` : '/app';
+    const script = `set -e\n${plan.install}\n${plan.command}`;
+
+    const args = [
+      'run',
+      '--rm',
+      '--name',
+      name,
+      '--cap-drop=ALL',
+      '--security-opt=no-new-privileges:true',
+      '--pids-limit=512',
+      '--memory=1024m',
+      '--memory-swap=1024m',
+      '--cpus=1',
+      '-v',
+      `${hostDir}:/app`,
+      '-w',
+      workPath,
+      plan.image,
+      'sh',
+      '-c',
+      script,
+    ];
+
+    return new Promise((resolve, reject) => {
+      const child = spawn('docker', args, { stdio: ['ignore', 'pipe', 'pipe'] });
+      let output = '';
+      const append = (chunk: Buffer) => {
+        output += chunk.toString();
+        if (output.length > 200_000) output = output.slice(-200_000);
+      };
+      child.stdout?.on('data', append);
+      child.stderr?.on('data', append);
+
+      const timer = setTimeout(() => {
+        try {
+          spawn('docker', ['rm', '-f', name], { stdio: 'ignore' });
+        } catch {}
+        child.kill();
+        reject(new Error('Check exceeded the 5-minute limit and was stopped.'));
+      }, CHECK_TIMEOUT_MS);
+
+      child.on('error', (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+      child.on('close', (code) => {
+        clearTimeout(timer);
+        resolve({ code: code ?? 1, output: redactSecrets(output) });
+      });
+    });
+  }
+
+  private summarize(
+    checkType: string,
+    branch: string,
+    code: number,
+    output: string,
+  ): string {
+    const label =
+      checkType === 'TYPECHECK'
+        ? 'TypeScript check'
+        : checkType === 'LINT'
+          ? 'Lint check'
+          : 'Unit tests';
+    const verdict = code === 0 ? 'passed' : 'failed';
+    const noise =
+      /^(npm notice|npm warn|added \d+ package|found \d+ vulnerabilit|up to date|> |\$ )/;
+    const tail = output
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line && !noise.test(line))
+      .slice(-LOG_TAIL_LINES)
+      .join('\n');
+    const head = `${label} ${verdict} on ${branch} (exit code ${code}).`;
+    return (tail ? `${head}\n${tail}` : head).slice(0, MAX_SUMMARY_CHARS);
+  }
+
+  private exec(
+    command: string,
+    args: string[],
+    cwd: string,
+    env: NodeJS.ProcessEnv = process.env,
+    timeoutMs = CLONE_TIMEOUT_MS,
+  ): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const child = spawn(command, args, { cwd, shell: false, stdio: 'pipe', env });
+      let stderr = '';
+      child.stderr?.on('data', (d) => {
+        stderr += d.toString();
+        if (stderr.length > 20_000) stderr = stderr.slice(-20_000);
+      });
+      child.stdout?.on('data', () => {});
+
+      const timer = setTimeout(() => {
+        try {
+          if (process.platform === 'win32' && child.pid) {
+            spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+              stdio: 'ignore',
+            });
+          } else {
+            child.kill('SIGKILL');
+          }
+        } catch {}
+        reject(
+          new Error(
+            `${command} did not finish within ${Math.round(timeoutMs / 1000)}s and was stopped.`,
+          ),
+        );
+      }, timeoutMs);
+
+      child.on('error', (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+      child.on('close', (code) => {
+        clearTimeout(timer);
+        if (code === 0) return resolve();
+        reject(
+          new Error(
+            redactSecrets(
+              stderr.trim().split(/\r?\n/).slice(-5).join(' ') ||
+                `${command} exited with code ${code}`,
+            ),
+          ),
+        );
+      });
+    });
+  }
+}

@@ -3,11 +3,13 @@ import * as crypto from 'crypto';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { ActivityService } from '../activity/activity.service';
 import { workspaceWhere } from '../common/workspace/workspace-scope';
+import { QualityCheckService } from './quality-check.service';
 
 @Injectable()
 export class PlatformService {
   constructor(
     private readonly prisma: PrismaService,
+    private readonly qualityChecks: QualityCheckService,
     @Optional() private readonly activity?: ActivityService,
   ) {}
 
@@ -48,33 +50,24 @@ export class PlatformService {
   ) {
     const project = await this.prisma.project.findFirst({
       where: { id: dto.projectId, ...workspaceWhere(userId, organizationId) },
+      include: { owner: { include: { accounts: true } } },
     });
     if (!project) throw new NotFoundException('Project not found');
 
-    const latestDeploy = await this.prisma.deployment.findFirst({
-      where: { projectId: project.id },
-      orderBy: { createdAt: 'desc' },
-    });
-
-    const isFailed =
-      latestDeploy && ['ERROR', 'FAILED'].includes(latestDeploy.status);
-    const status = isFailed ? 'FAILED' : 'PASSED';
     const checkType = (dto.checkType || 'TYPECHECK').toUpperCase();
-    const durationMs = 900 + Math.floor(Math.random() * 2400);
-    const summary = isFailed
-      ? `${checkType} failed: ${latestDeploy?.failureReason || 'Build/test error detected in latest deployment'}`
-      : `${checkType} passed cleanly on ${dto.branch || project.branch || 'main'}`;
+    const branch = dto.branch || project.branch || 'main';
+    const result = await this.qualityChecks.run(project, checkType, branch);
 
     const run = await this.prisma.qualityCheckRun.create({
       data: {
         organizationId: project.organizationId,
         projectId: project.id,
         projectName: project.name,
-        branch: dto.branch || project.branch || 'main',
+        branch,
         checkType,
-        status,
-        durationMs,
-        summary,
+        status: result.status,
+        durationMs: result.durationMs,
+        summary: result.summary,
       },
     });
 
@@ -83,7 +76,7 @@ export class PlatformService {
       actorUserId: userId,
       category: 'deploy',
       action: 'QUALITY_CHECK_RAN',
-      title: `Quality Check (${checkType}): ${status}`,
+      title: `Quality Check (${checkType}): ${result.status}`,
       subtitle: `${project.name} · ${run.branch}`,
     });
 

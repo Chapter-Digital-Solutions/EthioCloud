@@ -29,6 +29,12 @@ import {
 import { api } from "../../../lib/api";
 import { ConsoleShell } from "../../../components/console/ConsoleShell";
 import { useOrgRole } from "../../../hooks/useOrgRole";
+import { formatRelativeTime } from "../../../lib/format";
+import { ProjectAnalyticsTab } from "../../../components/projects/ProjectAnalyticsTab";
+import { ProjectSpeedInsightsTab } from "../../../components/projects/ProjectSpeedInsightsTab";
+import { ProjectRuntimeLogsTab } from "../../../components/projects/ProjectRuntimeLogsTab";
+import { ProjectStorageTab } from "../../../components/projects/ProjectStorageTab";
+import { ProjectFirewallTab } from "../../../components/projects/ProjectFirewallTab";
 
 interface Deployment {
   id: string;
@@ -57,6 +63,7 @@ interface Project {
   id: string;
   name: string;
   framework: string;
+  gitRepoUrl?: string | null;
   appType?: string;
   branch?: string | null;
   buildCommand?: string | null;
@@ -221,7 +228,6 @@ export default function ProjectDashboard({
   const [newEnvVal, setNewEnvVal] = useState("");
   const [newEnvEnv, setNewEnvEnv] = useState<"ALL" | "PRODUCTION" | "PREVIEW">("ALL");
   const [savingEnv, setSavingEnv] = useState(false);
-  const { canMutate } = useOrgRole();
   const [showWebhookSecret, setShowWebhookSecret] = useState(false);
   const [showEnvValues, setShowEnvValues] = useState<Record<string, boolean>>({});
 

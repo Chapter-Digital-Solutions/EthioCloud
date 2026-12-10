@@ -11,7 +11,7 @@ import {
   User,
   Building2,
 } from "lucide-react";
-import { api } from "../../lib/api";
+import { api, clearClientSessionStorage } from "../../lib/api";
 
 export interface SettingsProfile {
   id: string;
@@ -198,8 +198,10 @@ export function SettingsGeneralTab({
     setDangerErr("");
     try {
       await api.delete("/auth/account");
-      localStorage.clear();
-      sessionStorage.clear();
+      clearClientSessionStorage();
+      localStorage.removeItem("semay_token");
+      localStorage.removeItem("semay_user");
+      sessionStorage.removeItem("semay_session_only");
       window.location.assign("/register");
     } catch (err: any) {
       setDangerErr(

@@ -10,6 +10,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { execFile, spawn } from 'child_process';
 import { ProxyService } from '../domains/proxy.service';
+import { redactSecrets } from '../common/util/redact.util';
 
 interface RunningContainer {
   projectId: string;
@@ -176,20 +177,45 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private execCapture(command: string, cwd: string): Promise<string> {
+  /**
+   * Builds a child-process environment that authenticates `git` over HTTPS
+   * without ever putting the token on a command line.
+   */
+  private gitAuthEnv(gitToken?: string | null): NodeJS.ProcessEnv {
+    const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+    if (!gitToken) return env;
+    const basic = Buffer.from(`x-access-token:${gitToken}`).toString('base64');
+    env.GIT_CONFIG_COUNT = '1';
+    env.GIT_CONFIG_KEY_0 = 'http.https://github.com/.extraheader';
+    env.GIT_CONFIG_VALUE_0 = `AUTHORIZATION: basic ${basic}`;
+    return env;
+  }
+
+  private execCapture(
+    command: string,
+    cwd: string,
+    env?: NodeJS.ProcessEnv,
+  ): Promise<string> {
     return new Promise((resolve, reject) => {
-      const child = spawn(command, { cwd, shell: true, stdio: 'pipe' });
+      const child = spawn(command, {
+        cwd,
+        shell: true,
+        stdio: 'pipe',
+        env: env ?? process.env,
+      });
       let out = '';
       let errOut = '';
       child.stdout?.on('data', (d) => (out += d.toString()));
       child.stderr?.on('data', (d) => (errOut += d.toString()));
       child.on('error', reject);
       child.on('close', (code) => {
-        if (code === 0) resolve(out.trim());
+        if (code === 0) resolve(redactSecrets(out.trim()));
         else
           reject(
             new Error(
-              errOut.trim() || `Command '${command}' exited with code ${code}`,
+              redactSecrets(
+                errOut.trim() || `Command '${command}' exited with code ${code}`,
+              ),
             ),
           );
       });
@@ -201,12 +227,18 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
     cwd: string,
     onLog: (msg: string) => void,
     signal?: AbortSignal,
+    env?: NodeJS.ProcessEnv,
   ): Promise<void> {
     return new Promise((resolve, reject) => {
       if (signal?.aborted) {
         return reject(new Error('Build aborted due to timeout.'));
       }
-      const child = spawn(command, { cwd, shell: true, stdio: 'pipe' });
+      const child = spawn(command, {
+        cwd,
+        shell: true,
+        stdio: 'pipe',
+        env: env ?? process.env,
+      });
       const onAbort = () => {
         try {
           if (process.platform === 'win32' && child.pid) {
@@ -225,11 +257,11 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
 
       child.stdout?.on('data', (d) => {
         const text = d.toString().trim();
-        if (text) onLog(text);
+        if (text) onLog(redactSecrets(text));
       });
       child.stderr?.on('data', (d) => {
         const text = d.toString().trim();
-        if (text) onLog(text);
+        if (text) onLog(redactSecrets(text));
       });
       child.on('error', (err) => {
         signal?.removeEventListener('abort', onAbort);
@@ -238,7 +270,12 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
       child.on('close', (code) => {
         signal?.removeEventListener('abort', onAbort);
         if (code === 0) resolve();
-        else reject(new Error(`Command '${command}' exited with code ${code}`));
+        else
+          reject(
+            new Error(
+              redactSecrets(`Command '${command}' exited with code ${code}`),
+            ),
+          );
       });
     });
   }
@@ -411,53 +448,51 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
       return projectDir;
     }
 
-    let cloneUrl = project.repositoryUrl;
-    if (gitToken && cloneUrl.includes('github.com')) {
-      cloneUrl = cloneUrl.replace('https://', `https://${gitToken}@`);
-    }
+    // The access token must never be part of the clone URL: URLs leak into
+    // `ps`/argv, `git remote -v`, and error messages that are persisted as
+    // build logs. Git picks the credential up from its own config env instead.
+    const cloneUrl = project.repositoryUrl;
+    const gitEnv = this.gitAuthEnv(gitToken);
+    const runGit = (args: string, cwd: string) =>
+      this.execCommand(args, cwd, onLog, undefined, gitEnv);
 
     if (!fs.existsSync(projectDir)) {
       onLog(
         `[GIT] Cloning repository '${project.repositoryUrl}' (branch: ${branch})...`,
       );
       try {
-        await this.execCommand(
+        await runGit(
           `git clone --depth 1 -b ${branch} "${cloneUrl}" "${projectDir}"`,
           this.buildsDir,
-          onLog,
         );
       } catch {
         onLog(
           `[WARN] Branch '${branch}' clone failed, cloning default branch...`,
         );
-        await this.execCommand(
+        await runGit(
           `git clone --depth 1 "${cloneUrl}" "${projectDir}"`,
           this.buildsDir,
-          onLog,
         );
       }
     } else {
       onLog(`[GIT] Syncing latest commits on '${branch}'...`);
       try {
-        await this.execCommand(
+        await runGit(
           `git -C "${projectDir}" fetch --depth 1 origin ${branch}`,
           projectDir,
-          onLog,
         );
-        await this.execCommand(
+        await runGit(
           `git -C "${projectDir}" reset --hard origin/${branch}`,
           projectDir,
-          onLog,
         );
       } catch (err: any) {
         onLog(
           `[WARN] Git sync failed (${err.message}). Re-cloning workspace...`,
         );
         fs.rmSync(projectDir, { recursive: true, force: true });
-        await this.execCommand(
+        await runGit(
           `git clone --depth 1 "${cloneUrl}" "${projectDir}"`,
           this.buildsDir,
-          onLog,
         );
       }
     }
@@ -470,28 +505,18 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
       const targetCommit = commitHash.trim();
       onLog(`[GIT] Checking out pinned commit '${targetCommit}'...`);
       try {
-        await this.execCommand(
+        await runGit(
           `git -C "${projectDir}" fetch --depth 1 origin ${targetCommit}`,
           projectDir,
-          onLog,
         );
       } catch {
-        await this.execCommand(
-          `git -C "${projectDir}" fetch --unshallow`,
-          projectDir,
-          onLog,
-        ).catch(() =>
-          this.execCommand(
-            `git -C "${projectDir}" fetch origin`,
-            projectDir,
-            onLog,
-          ),
+        await runGit(`git -C "${projectDir}" fetch --unshallow`, projectDir).catch(
+          () => runGit(`git -C "${projectDir}" fetch origin`, projectDir),
         );
       }
-      await this.execCommand(
+      await runGit(
         `git -C "${projectDir}" checkout --force ${targetCommit}`,
         projectDir,
-        onLog,
       );
     }
 
@@ -1004,11 +1029,14 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
             );
           } catch (dockerBuildErr: any) {
             if (activeSignal.aborted) throw dockerBuildErr;
+            // Builds must never fall back to executing project commands on the
+            // control-plane host: a repository controls installCommand/buildCmd
+            // via its project settings, so a host fallback is remote code
+            // execution. Fail closed instead and surface the real error.
             onLog(
-              `[WARN] Docker isolated build failed (${dockerBuildErr.message}). Retrying build locally...`,
+              '[ERROR] Isolated container build failed. Builds never run on the Semay host. Fix the build error or provide a Dockerfile.',
             );
-            await this.execCommand(installCmd, projectDir, onLog, activeSignal);
-            await this.execCommand(buildCmd, projectDir, onLog, activeSignal);
+            throw dockerBuildErr;
           }
         }
 
@@ -1364,6 +1392,17 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
     } catch {
       return [];
     }
+  }
+
+  private parseSizeToMb(raw: string): number {
+    const val = raw.trim().toLowerCase();
+    const num = parseFloat(val) || 0;
+    if (val.includes('gb') || val.includes('gib')) return num * 1024;
+    if (val.includes('kb') || val.includes('kib')) return num / 1024;
+    if (val.endsWith('b') && !val.endsWith('mb') && !val.endsWith('mib')) {
+      return num / (1024 * 1024);
+    }
+    return num;
   }
 
   async getContainerStats(

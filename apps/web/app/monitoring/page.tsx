@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Activity, RefreshCw, Terminal } from "lucide-react";
+import Link from "next/link";
+import { Activity, ArrowUpRight, Cpu, Globe, HardDrive, RefreshCw, Terminal, Timer, Zap } from "lucide-react";
 import { ConsoleShell } from "../../components/console/ConsoleShell";
 import { PageContainer } from "../../components/console/PageContainer";
 import { PageHeader } from "../../components/console/PageHeader";
@@ -38,6 +39,29 @@ interface DeploymentLogSummary {
 interface MetricsLogsPayload {
   containerLogs: ContainerRuntimeLogs[];
   deployments: DeploymentLogSummary[];
+}
+
+interface MonthlyUsage {
+  avgCpuPercent: number;
+  peakMemoryMb: number;
+  ramMbHours: number;
+  bandwidthMb: number;
+  bandwidthGb: number;
+  buildMinutes: number;
+  deploymentsCount: number;
+  plan: {
+    id: string;
+    name: string;
+    priceEtb: number;
+    billingStatus: string;
+    maxMemoryMb: number;
+    maxCpu: number;
+    maxStorageMb: number;
+    buildMinutesLimit: number;
+    bandwidthGbLimit: number;
+    nearLimit: boolean;
+    atLimit: boolean;
+  };
 }
 
 interface MetricsSummary {

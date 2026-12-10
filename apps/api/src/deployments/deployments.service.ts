@@ -15,6 +15,9 @@ import { AppRunnerService } from './app-runner.service';
 import { DeploymentsGateway } from './deployments.gateway';
 import { BuildJobData } from './deployments.processor';
 import { DatabasesService } from '../databases/databases.service';
+import { workspaceWhere } from '../common/workspace/workspace-scope';
+import { ActivityService } from '../activity/activity.service';
+import { redactSecrets } from '../common/util/redact.util';
 
 export class TriggerDeployDto {
   @IsOptional()
@@ -49,6 +52,7 @@ export class DeploymentsService implements OnModuleInit {
     private gateway: DeploymentsGateway,
     @InjectQueue('builds') private readonly buildsQueue: Queue<BuildJobData>,
     @Optional() private readonly databasesService?: DatabasesService,
+    @Optional() private readonly activity?: ActivityService,
   ) {}
 
   async onModuleInit() {
@@ -827,7 +831,7 @@ export class DeploymentsService implements OnModuleInit {
 
     const appendLog = (msg: string) => {
       const timestamp = new Date().toISOString().substring(11, 19);
-      const formatted = `[${timestamp}] ${msg}`;
+      const formatted = `[${timestamp}] ${redactSecrets(msg)}`;
       accumulatedLogs += formatted + '\n';
       this.gateway.emitLog(deploymentId, formatted);
     };

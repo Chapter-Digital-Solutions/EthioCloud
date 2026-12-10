@@ -7,8 +7,10 @@ import {
   MessageBody,
   ConnectedSocket,
   OnGatewayConnection,
+  OnGatewayDisconnect,
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
+import { spawn, type ChildProcessWithoutNullStreams } from 'child_process';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { ApiKeysService } from '../auth/api-keys/api-keys.service';
 import { resolveJwtSecret } from '../common/config/secrets';
@@ -25,8 +27,14 @@ interface WsAuthUser {
     credentials: true,
   },
 })
-export class DeploymentsGateway implements OnGatewayConnection {
+export class DeploymentsGateway
+  implements OnGatewayConnection, OnGatewayDisconnect
+{
   private readonly logger = new Logger(DeploymentsGateway.name);
+  private readonly runtimeStreams = new Map<
+    string,
+    ChildProcessWithoutNullStreams
+  >();
 
   @WebSocketServer()
   server: Server;
@@ -35,6 +43,22 @@ export class DeploymentsGateway implements OnGatewayConnection {
     private readonly jwtService: JwtService,
     private readonly prisma: PrismaService,
   ) {}
+
+  handleDisconnect(client: Socket) {
+    this.stopRuntimeStream(client.id);
+  }
+
+  private stopRuntimeStream(clientId: string) {
+    const existing = this.runtimeStreams.get(clientId);
+    if (existing) {
+      try {
+        existing.kill('SIGTERM');
+      } catch {
+        // ignore if already exited
+      }
+      this.runtimeStreams.delete(clientId);
+    }
+  }
 
   private extractCookieToken(cookieHeader?: string): string | null {
     if (!cookieHeader) return null;

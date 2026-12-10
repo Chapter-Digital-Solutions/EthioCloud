@@ -21,7 +21,7 @@ interface PendingInvite {
   id: string;
   email: string;
   role: string;
-  token: string;
+  token?: string;
   expiresAt: string;
 }
 

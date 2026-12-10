@@ -1,12 +1,17 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { CheckCircle2, Play, XCircle } from "lucide-react";
+import { AlertCircle, CheckCircle2, MinusCircle, Play, XCircle } from "lucide-react";
 import { ConsoleShell } from "../../components/console/ConsoleShell";
 import { PageContainer } from "../../components/console/PageContainer";
 import { PageHeader } from "../../components/console/PageHeader";
 import { api } from "../../lib/api";
 import { formatRelativeTime } from "../../lib/format";
+
+function formatDuration(ms: number) {
+  if (!ms) return "0s";
+  return ms < 1000 ? `${ms}ms` : `${Math.round(ms / 1000)}s`;
+}
 
 interface CheckRun {
   id: string;
@@ -25,6 +30,7 @@ export default function QualityChecksPage() {
   const [projectId, setProjectId] = useState("");
   const [checkType, setCheckType] = useState("TYPECHECK");
   const [running, setRunning] = useState(false);
+  const [error, setError] = useState("");
 
   const load = useCallback(async () => {
     const res = await api.get("/platform/checks");
@@ -35,15 +41,21 @@ export default function QualityChecksPage() {
   }, []);
 
   useEffect(() => {
-    load();
+    load().catch(() => setError("Could not load check history."));
   }, [load]);
 
   const handleRun = async () => {
     if (!projectId) return;
     setRunning(true);
+    setError("");
     try {
       await api.post("/platform/checks/run", { projectId, checkType });
       await load();
+    } catch (err: unknown) {
+      const message =
+        (err as { response?: { data?: { message?: string } } })?.response?.data
+          ?.message || "The check could not run.";
+      setError(message);
     } finally {
       setRunning(false);
     }
@@ -54,7 +66,7 @@ export default function QualityChecksPage() {
       <PageContainer>
         <PageHeader
           title="Quality Checks"
-          description="Automated TypeScript, lint, and unit test verification runs across your projects."
+          description="Real TypeScript, lint and test runs on your repository, inside an isolated Docker container. No environment variables are passed to the check."
           action={
             <div className="flex flex-wrap items-center gap-2">
               <select
@@ -90,6 +102,13 @@ export default function QualityChecksPage() {
           }
         />
 
+        {error && (
+          <div className="mb-3 flex items-center gap-2 rounded-md border border-[#EF4444]/35 bg-[#EF4444]/10 px-4 py-2.5 text-xs text-[#EF4444]">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{error}</span>
+          </div>
+        )}
+
         <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] divide-y divide-[var(--border-hairline)]">
           {runs.length === 0 ? (
             <p className="p-8 text-center text-xs text-[var(--text-muted)]">
@@ -105,6 +124,8 @@ export default function QualityChecksPage() {
                   <div className="flex items-center gap-2">
                     {r.status === "PASSED" ? (
                       <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                    ) : r.status === "SKIPPED" ? (
+                      <MinusCircle className="w-4 h-4 text-amber-400" />
                     ) : (
                       <XCircle className="w-4 h-4 text-red-400" />
                     )}
@@ -116,10 +137,12 @@ export default function QualityChecksPage() {
                     </span>
                     <span className="text-[var(--text-muted)]">{r.branch}</span>
                   </div>
-                  <p className="text-[var(--text-muted)]">{r.summary}</p>
+                  <p className="text-[var(--text-muted)] whitespace-pre-line break-words">
+                    {r.summary}
+                  </p>
                 </div>
                 <div className="flex items-center gap-3 text-[var(--text-muted)] shrink-0 font-mono">
-                  <span>{r.durationMs}ms</span>
+                  <span>{formatDuration(r.durationMs)}</span>
                   <span>{formatRelativeTime(r.createdAt)}</span>
                 </div>
               </div>
