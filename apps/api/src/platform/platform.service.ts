@@ -1,5 +1,8 @@
-import { Injectable, NotFoundException, Optional } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, Optional } from '@nestjs/common';
 import * as crypto from 'crypto';
+import * as fs from 'fs';
+import * as path from 'path';
+import { spawn } from 'child_process';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { ActivityService } from '../activity/activity.service';
 import { workspaceWhere } from '../common/workspace/workspace-scope';
@@ -439,8 +442,67 @@ export class PlatformService {
   }
 
   // 8. Compute: Cloud Pods, Persistent Volumes, Background Workers
+  private readonly computeRoot = path.resolve(process.cwd(), 'data', 'compute');
+
+  private ensureComputeRoot() {
+    try {
+      fs.mkdirSync(this.computeRoot, { recursive: true });
+    } catch {}
+  }
+
+  private docker(
+    args: string[],
+    timeoutMs = 120000,
+  ): Promise<{ code: number; stdout: string; stderr: string }> {
+    return new Promise((resolve) => {
+      const child = spawn('docker', args, {
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      let stdout = '';
+      let stderr = '';
+      const appendOut = (c: Buffer) => {
+        stdout += c.toString();
+        if (stdout.length > 50000) stdout = stdout.slice(-50000);
+      };
+      const appendErr = (c: Buffer) => {
+        stderr += c.toString();
+        if (stderr.length > 50000) stderr = stderr.slice(-50000);
+      };
+      child.stdout?.on('data', appendOut);
+      child.stderr?.on('data', appendErr);
+      const timer = setTimeout(() => {
+        try {
+          child.kill('SIGKILL');
+        } catch {}
+        resolve({ code: 124, stdout, stderr: stderr || 'docker timed out' });
+      }, timeoutMs);
+      child.on('error', (err) => {
+        clearTimeout(timer);
+        resolve({ code: 127, stdout, stderr: err.message });
+      });
+      child.on('close', (code) => {
+        clearTimeout(timer);
+        resolve({ code: code ?? 1, stdout, stderr });
+      });
+    });
+  }
+
+  private isProcessAlive(pid: number | null | undefined): boolean {
+    if (!pid) return false;
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private async removeContainer(nameOrId: string) {
+    await this.docker(['rm', '-f', nameOrId], 15000).catch(() => {});
+  }
+
   async listCompute(userId: string, organizationId?: string) {
-    const [projects, pods, volumes, workers] = await Promise.all([
+    const [projects, rawPods, volumes, rawWorkers] = await Promise.all([
       this.getWorkspaceProjects(userId, organizationId),
       this.prisma.cloudPod.findMany({
         where: organizationId ? { organizationId } : {},
@@ -455,6 +517,49 @@ export class PlatformService {
         orderBy: { createdAt: 'desc' },
       }),
     ]);
+
+    const now = Date.now();
+    const pods = [];
+    for (const pod of rawPods) {
+      if (pod.status === 'RUNNING' && new Date(pod.expiresAt).getTime() <= now) {
+        if (pod.containerId) await this.removeContainer(pod.containerId);
+        else await this.removeContainer(`semay-pod-${pod.id}`);
+        const updated = await this.prisma.cloudPod
+          .update({ where: { id: pod.id }, data: { status: 'EXPIRED' } })
+          .catch(() => pod);
+        pods.push(updated);
+        continue;
+      }
+      if (pod.status === 'RUNNING' && pod.containerId) {
+        const inspect = await this.docker(
+          ['inspect', '-f', '{{.State.Running}}', pod.containerId],
+          5000,
+        );
+        if (inspect.code !== 0 || inspect.stdout.trim() !== 'true') {
+          const updated = await this.prisma.cloudPod
+            .update({ where: { id: pod.id }, data: { status: 'STOPPED' } })
+            .catch(() => pod);
+          pods.push(updated);
+          continue;
+        }
+      }
+      pods.push(pod);
+    }
+
+    const workers = [];
+    for (const worker of rawWorkers) {
+      if (worker.status === 'RUNNING') {
+        if (!this.isProcessAlive(worker.pid)) {
+          const updated = await this.prisma.backgroundWorker
+            .update({ where: { id: worker.id }, data: { status: 'STOPPED' } })
+            .catch(() => worker);
+          workers.push(updated);
+          continue;
+        }
+      }
+      workers.push(worker);
+    }
+
     return { projects, pods, volumes, workers };
   }
 
@@ -462,28 +567,93 @@ export class PlatformService {
     organizationId: string | undefined,
     dto: { name: string; runtime?: string; ttlMinutes?: number },
   ) {
+    this.ensureComputeRoot();
     const ttl = Math.min(Math.max(dto.ttlMinutes || 60, 10), 1440);
-    return this.prisma.cloudPod.create({
+    const pod = await this.prisma.cloudPod.create({
       data: {
         organizationId: organizationId ?? null,
         name: dto.name.trim(),
         runtime: dto.runtime || 'node:20-alpine',
+        cpuLimit: 0.5,
+        memoryMb: 512,
         expiresAt: new Date(Date.now() + ttl * 60_000),
+        status: 'STARTING',
       },
     });
+
+    const containerName = `semay-pod-${pod.id}`;
+    try {
+      const run = await this.docker(
+        [
+          'run',
+          '-d',
+          '--name',
+          containerName,
+          '--cpus',
+          String(pod.cpuLimit),
+          '--memory',
+          `${pod.memoryMb}m`,
+          '--memory-swap',
+          `${pod.memoryMb}m`,
+          '--pids-limit',
+          '128',
+          '--cap-drop=ALL',
+          '--security-opt=no-new-privileges:true',
+          pod.runtime,
+          'sh',
+          '-c',
+          'tail -f /dev/null',
+        ],
+        120000,
+      );
+      if (run.code !== 0) {
+        throw new Error((run.stderr || run.stdout || `docker exited ${run.code}`).trim());
+      }
+      const containerId = run.stdout.trim();
+      return await this.prisma.cloudPod.update({
+        where: { id: pod.id },
+        data: { containerId: containerId || containerName, status: 'RUNNING' },
+      });
+    } catch (err: any) {
+      await this.removeContainer(containerName);
+      await this.prisma.cloudPod
+        .update({ where: { id: pod.id }, data: { status: 'FAILED' } })
+        .catch(() => {});
+      throw new BadRequestException(
+        `Could not start the pod container: ${err?.message || err}`,
+      );
+    }
   }
 
   async createVolume(
     organizationId: string | undefined,
     dto: { name: string; sizeGb?: number; mountPath?: string },
   ) {
-    return this.prisma.persistentVolume.create({
+    this.ensureComputeRoot();
+    const sizeGb = Math.min(Math.max(dto.sizeGb || 10, 1), 500);
+    const volume = await this.prisma.persistentVolume.create({
       data: {
         organizationId: organizationId ?? null,
         name: dto.name.trim(),
-        sizeGb: Math.min(Math.max(dto.sizeGb || 10, 1), 500),
+        sizeGb,
         mountPath: dto.mountPath || '/data',
+        hostPath: null,
       },
+    });
+    const hostPath = path.resolve(this.computeRoot, 'volumes', volume.id);
+    try {
+      fs.mkdirSync(hostPath, { recursive: true });
+      fs.writeFileSync(
+        path.join(hostPath, 'README.txt'),
+        `Semay persistent volume\nName: ${volume.name}\nSize: ${sizeGb} GB\nMount path: ${volume.mountPath}\nCreated: ${new Date().toISOString()}\n`,
+      );
+    } catch (err: any) {
+      await this.prisma.persistentVolume.delete({ where: { id: volume.id } }).catch(() => {});
+      throw new BadRequestException(`Could not create volume storage: ${err?.message || err}`);
+    }
+    return this.prisma.persistentVolume.update({
+      where: { id: volume.id },
+      data: { hostPath },
     });
   }
 
@@ -492,28 +662,106 @@ export class PlatformService {
     organizationId: string | undefined,
     dto: { projectId: string; name: string; command: string },
   ) {
+    this.ensureComputeRoot();
     const project = await this.prisma.project.findFirst({
       where: { id: dto.projectId, ...workspaceWhere(userId, organizationId) },
     });
     if (!project) throw new NotFoundException('Project not found');
 
-    return this.prisma.backgroundWorker.create({
+    const command = dto.command.trim();
+    if (!command) throw new BadRequestException('Command is required.');
+
+    const worker = await this.prisma.backgroundWorker.create({
       data: {
         organizationId: project.organizationId,
         projectId: project.id,
         projectName: project.name,
         name: dto.name.trim(),
-        command: dto.command.trim(),
+        command,
+        status: 'STARTING',
+        pid: null,
       },
     });
+
+    const workDir = path.resolve(this.computeRoot, 'workers', worker.id);
+    try {
+      fs.mkdirSync(workDir, { recursive: true });
+      const outFd = fs.openSync(path.join(workDir, 'stdout.log'), 'a');
+      const errFd = fs.openSync(path.join(workDir, 'stderr.log'), 'a');
+      const child = spawn(command, {
+        cwd: workDir,
+        shell: true,
+        detached: true,
+        stdio: ['ignore', outFd, errFd],
+      });
+      try {
+        fs.closeSync(outFd);
+        fs.closeSync(errFd);
+      } catch {}
+      if (!child.pid) throw new Error('process did not start');
+      child.unref();
+      child.on('exit', (code) => {
+        void this.prisma.backgroundWorker
+          .update({
+            where: { id: worker.id },
+            data: { status: code === 0 ? 'STOPPED' : 'FAILED' },
+          })
+          .catch(() => {});
+      });
+      child.on('error', () => {
+        void this.prisma.backgroundWorker
+          .update({ where: { id: worker.id }, data: { status: 'FAILED' } })
+          .catch(() => {});
+      });
+      return await this.prisma.backgroundWorker.update({
+        where: { id: worker.id },
+        data: { pid: child.pid, status: 'RUNNING' },
+      });
+    } catch (err: any) {
+      await this.prisma.backgroundWorker
+        .update({ where: { id: worker.id }, data: { status: 'FAILED' } })
+        .catch(() => {});
+      throw new BadRequestException(
+        `Could not start the worker process: ${err?.message || err}`,
+      );
+    }
   }
 
   async deleteCompute(kind: string, id: string) {
-    if (kind === 'pod') await this.prisma.cloudPod.delete({ where: { id } });
-    else if (kind === 'volume')
-      await this.prisma.persistentVolume.delete({ where: { id } });
-    else if (kind === 'worker')
-      await this.prisma.backgroundWorker.delete({ where: { id } });
+    if (kind === 'pod') {
+      const pod = await this.prisma.cloudPod.findUnique({ where: { id } }).catch(() => null);
+      if (pod?.containerId) await this.removeContainer(pod.containerId);
+      else await this.removeContainer(`semay-pod-${id}`);
+      await this.prisma.cloudPod.delete({ where: { id } }).catch(() => {});
+    } else if (kind === 'volume') {
+      const volume = await this.prisma.persistentVolume.findUnique({ where: { id } }).catch(() => null);
+      const hostPath =
+        volume?.hostPath || path.resolve(this.computeRoot, 'volumes', id);
+      try {
+        fs.rmSync(hostPath, { recursive: true, force: true });
+      } catch {}
+      await this.prisma.persistentVolume.delete({ where: { id } }).catch(() => {});
+    } else if (kind === 'worker') {
+      const worker = await this.prisma.backgroundWorker.findUnique({ where: { id } }).catch(() => null);
+      if (worker?.pid) {
+        try {
+          if (process.platform === 'win32') {
+            spawn('taskkill', ['/PID', String(worker.pid), '/T', '/F'], { stdio: 'ignore' });
+          } else {
+            try {
+              process.kill(-worker.pid, 'SIGKILL');
+            } catch {
+              process.kill(worker.pid, 'SIGKILL');
+            }
+          }
+        } catch {}
+      }
+      const workDir = path.resolve(this.computeRoot, 'workers', id);
+      try {
+        fs.rmSync(workDir, { recursive: true, force: true });
+      } catch {}
+      await this.prisma.backgroundWorker.delete({ where: { id } }).catch(() => {});
+    }
     return { deleted: true };
   }
 

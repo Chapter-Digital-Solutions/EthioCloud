@@ -10,24 +10,30 @@ import { formatRelativeTime } from "../../lib/format";
 
 export default function CloudComputePage() {
   const [projects, setProjects] = useState<Array<{ id: string; name: string }>>([]);
-  const [pods, setPods] = useState<Array<{ id: string; name: string; runtime: string; status: string; expiresAt: string }>>([]);
-  const [volumes, setVolumes] = useState<Array<{ id: string; name: string; sizeGb: number; mountPath: string }>>([]);
-  const [workers, setWorkers] = useState<Array<{ id: string; projectName: string; name: string; command: string; status: string }>>([]);
+  const [pods, setPods] = useState<Array<{ id: string; name: string; runtime: string; status: string; expiresAt: string; containerId?: string | null }>>([]);
+  const [volumes, setVolumes] = useState<Array<{ id: string; name: string; sizeGb: number; mountPath: string; hostPath?: string | null }>>([]);
+  const [workers, setWorkers] = useState<Array<{ id: string; projectName: string; name: string; command: string; status: string; pid?: number | null }>>([]);
 
   const [podName, setPodName] = useState("");
   const [volName, setVolName] = useState("");
   const [workerProjectId, setWorkerProjectId] = useState("");
   const [workerName, setWorkerName] = useState("");
   const [workerCmd, setWorkerCmd] = useState("node worker.js");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
-    const res = await api.get("/platform/compute");
-    const list = res.data?.projects || [];
-    setProjects(list);
-    setPods(res.data?.pods || []);
-    setVolumes(res.data?.volumes || []);
-    setWorkers(res.data?.workers || []);
-    if (list.length > 0) setWorkerProjectId((p) => p || list[0].id);
+    try {
+      const res = await api.get("/platform/compute");
+      const list = res.data?.projects || [];
+      setProjects(list);
+      setPods(res.data?.pods || []);
+      setVolumes(res.data?.volumes || []);
+      setWorkers(res.data?.workers || []);
+      if (list.length > 0) setWorkerProjectId((p) => p || list[0].id);
+    } catch (err: any) {
+      setError(err?.response?.data?.message || "Could not load compute data.");
+    }
   }, []);
 
   useEffect(() => {
@@ -36,35 +42,68 @@ export default function CloudComputePage() {
 
   const createPod = async (e: FormEvent) => {
     e.preventDefault();
-    if (!podName.trim()) return;
-    await api.post("/platform/compute/pods", { name: podName.trim() });
-    setPodName("");
-    await load();
+    if (!podName.trim() || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await api.post("/platform/compute/pods", { name: podName.trim() });
+      setPodName("");
+      await load();
+    } catch (err: any) {
+      setError(err?.response?.data?.message || "Could not start the pod.");
+    } finally {
+      setBusy(false);
+    }
   };
 
   const createVolume = async (e: FormEvent) => {
     e.preventDefault();
-    if (!volName.trim()) return;
-    await api.post("/platform/compute/volumes", { name: volName.trim(), sizeGb: 10 });
-    setVolName("");
-    await load();
+    if (!volName.trim() || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await api.post("/platform/compute/volumes", { name: volName.trim(), sizeGb: 10 });
+      setVolName("");
+      await load();
+    } catch (err: any) {
+      setError(err?.response?.data?.message || "Could not create the volume.");
+    } finally {
+      setBusy(false);
+    }
   };
 
   const createWorker = async (e: FormEvent) => {
     e.preventDefault();
-    if (!workerProjectId || !workerName.trim()) return;
-    await api.post("/platform/compute/workers", {
-      projectId: workerProjectId,
-      name: workerName.trim(),
-      command: workerCmd.trim(),
-    });
-    setWorkerName("");
-    await load();
+    if (!workerProjectId || !workerName.trim() || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await api.post("/platform/compute/workers", {
+        projectId: workerProjectId,
+        name: workerName.trim(),
+        command: workerCmd.trim(),
+      });
+      setWorkerName("");
+      await load();
+    } catch (err: any) {
+      setError(err?.response?.data?.message || "Could not start the worker.");
+    } finally {
+      setBusy(false);
+    }
   };
 
   const removeItem = async (kind: string, id: string) => {
-    await api.delete(`/platform/compute/${kind}/${id}`);
-    await load();
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await api.delete(`/platform/compute/${kind}/${id}`);
+      await load();
+    } catch (err: any) {
+      setError(err?.response?.data?.message || "Could not remove the item.");
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -74,6 +113,12 @@ export default function CloudComputePage() {
           title="Cloud Pods, Persistent Volumes & Background Workers"
           description="Isolated ephemeral Cloud Pods (sandboxes), mountable Persistent Volumes (drives), and always-on Background Workers (daemons)."
         />
+
+        {error && (
+          <div className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-400">
+            {error}
+          </div>
+        )}
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           {/* Cloud Pods */}
@@ -95,7 +140,8 @@ export default function CloudComputePage() {
               />
               <button
                 type="submit"
-                className="h-8 px-3 rounded semay-btn-primary text-xs font-semibold inline-flex items-center gap-1"
+                disabled={busy}
+                className="h-8 px-3 rounded semay-btn-primary text-xs font-semibold inline-flex items-center gap-1 disabled:opacity-50"
               >
                 <Play className="w-3 h-3" />
                 <span>Launch</span>
@@ -110,10 +156,15 @@ export default function CloudComputePage() {
                   <div>
                     <p className="font-medium text-[var(--text-primary)]">{p.name}</p>
                     <p className="text-[11px] text-[var(--text-muted)]">
-                      {p.runtime} · expires {formatRelativeTime(p.expiresAt)}
+                      {p.runtime} · {p.status} · expires {formatRelativeTime(p.expiresAt)}
                     </p>
+                    {p.containerId && (
+                      <p className="font-mono text-[10px] text-[var(--text-muted)] truncate">
+                        container {p.containerId.slice(0, 12)}
+                      </p>
+                    )}
                   </div>
-                  <button type="button" onClick={() => removeItem("pod", p.id)} className="text-red-400">
+                  <button type="button" onClick={() => removeItem("pod", p.id)} className="text-red-400" disabled={busy}>
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 </div>
@@ -140,7 +191,8 @@ export default function CloudComputePage() {
               />
               <button
                 type="submit"
-                className="h-8 px-3 rounded semay-btn-primary text-xs font-semibold"
+                disabled={busy}
+                className="h-8 px-3 rounded semay-btn-primary text-xs font-semibold disabled:opacity-50"
               >
                 Create
               </button>
@@ -156,6 +208,11 @@ export default function CloudComputePage() {
                     <p className="text-[11px] text-[var(--text-muted)]">
                       {v.sizeGb} GB · {v.mountPath}
                     </p>
+                    {v.hostPath && (
+                      <p className="font-mono text-[10px] text-[var(--text-muted)] truncate">
+                        {v.hostPath}
+                      </p>
+                    )}
                   </div>
                   <button type="button" onClick={() => removeItem("volume", v.id)} className="text-red-400">
                     <Trash2 className="w-3.5 h-3.5" />
@@ -196,7 +253,8 @@ export default function CloudComputePage() {
                 />
                 <button
                   type="submit"
-                  className="h-8 px-3 rounded semay-btn-primary text-xs font-semibold"
+                  disabled={busy}
+                  className="h-8 px-3 rounded semay-btn-primary text-xs font-semibold disabled:opacity-50"
                 >
                   Start
                 </button>
@@ -219,7 +277,7 @@ export default function CloudComputePage() {
                       {w.name} ({w.projectName})
                     </p>
                     <p className="font-mono text-[11px] text-[var(--text-muted)]">
-                      {w.command} · {w.status}
+                      {w.command} · {w.status}{w.pid ? ` · pid ${w.pid}` : ""}
                     </p>
                   </div>
                   <button type="button" onClick={() => removeItem("worker", w.id)} className="text-red-400">

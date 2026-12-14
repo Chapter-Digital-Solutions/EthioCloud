@@ -505,19 +505,25 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
       const targetCommit = commitHash.trim();
       onLog(`[GIT] Checking out pinned commit '${targetCommit}'...`);
       try {
+        try {
+          await runGit(
+            `git -C "${projectDir}" fetch --depth 1 origin ${targetCommit}`,
+            projectDir,
+          );
+        } catch {
+          await runGit(`git -C "${projectDir}" fetch --unshallow`, projectDir).catch(
+            () => runGit(`git -C "${projectDir}" fetch origin`, projectDir),
+          );
+        }
         await runGit(
-          `git -C "${projectDir}" fetch --depth 1 origin ${targetCommit}`,
+          `git -C "${projectDir}" checkout --force ${targetCommit}`,
           projectDir,
         );
       } catch {
-        await runGit(`git -C "${projectDir}" fetch --unshallow`, projectDir).catch(
-          () => runGit(`git -C "${projectDir}" fetch origin`, projectDir),
+        onLog(
+          `[WARN] Commit '${targetCommit}' is not in this repository. Building the head of '${branch}' instead.`,
         );
       }
-      await runGit(
-        `git -C "${projectDir}" checkout --force ${targetCommit}`,
-        projectDir,
-      );
     }
 
     return projectDir;
@@ -1070,7 +1076,10 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
           `[DOCKER] Starting hardened Nginx image ${imageName} on network ${projectNetwork} (${cpuLimit} vCPU / ${memoryMb}MB / PIDs ${pidsLimit})...`,
         );
         containerId = await this.execCapture(
-          `docker run -d --name ${containerName} --network ${projectNetwork} --add-host=host.docker.internal:127.0.0.1 --cap-drop=ALL --security-opt=no-new-privileges:true --pids-limit=${pidsLimit} --memory=${memoryMb}m --memory-swap=${memoryMb}m --cpus=${cpuLimit} --read-only --tmpfs /var/cache/nginx:rw,noexec,nosuid --tmpfs /var/run:rw,noexec,nosuid --tmpfs /tmp:rw,noexec,nosuid --restart ${restartPolicy} -p ${hostPort}:80 ${imageName}`,
+          // Nginx needs CHOWN/SETUID/SETGID/DAC_OVERRIDE to prepare its cache
+          // directories. Docker's default caps are dropped, so add these back
+          // or nginx exits at startup and the site stays blank.
+          `docker run -d --name ${containerName} --network ${projectNetwork} --add-host=host.docker.internal:127.0.0.1 --cap-drop=ALL --cap-add=CHOWN --cap-add=SETGID --cap-add=SETUID --cap-add=DAC_OVERRIDE --security-opt=no-new-privileges:true --pids-limit=${pidsLimit} --memory=${memoryMb}m --memory-swap=${memoryMb}m --cpus=${cpuLimit} --read-only --tmpfs /var/cache/nginx:rw,noexec,nosuid --tmpfs /var/run:rw,noexec,nosuid --tmpfs /tmp:rw,noexec,nosuid --restart ${restartPolicy} -p ${hostPort}:80 ${imageName}`,
           projectDir,
         );
       } else {
@@ -1277,7 +1286,9 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
     let containerId = '';
     try {
       containerId = await this.execCapture(
-        `docker run -d --name ${containerName} --network ${projectNetwork} --add-host=host.docker.internal:127.0.0.1 --cap-drop=ALL --security-opt=no-new-privileges:true --pids-limit=${pidsLimit} --memory=${memoryMb}m --cpus=${cpuLimit} --restart ${restartPolicy} -p ${hostPort}:${containerPort}${envFileFlag} ${imageName}`,
+        isStatic
+          ? `docker run -d --name ${containerName} --network ${projectNetwork} --add-host=host.docker.internal:127.0.0.1 --cap-drop=ALL --cap-add=CHOWN --cap-add=SETGID --cap-add=SETUID --cap-add=DAC_OVERRIDE --security-opt=no-new-privileges:true --pids-limit=${pidsLimit} --memory=${memoryMb}m --cpus=${cpuLimit} --restart ${restartPolicy} -p ${hostPort}:${containerPort}${envFileFlag} ${imageName}`
+          : `docker run -d --name ${containerName} --network ${projectNetwork} --add-host=host.docker.internal:127.0.0.1 --cap-drop=ALL --security-opt=no-new-privileges:true --pids-limit=${pidsLimit} --memory=${memoryMb}m --cpus=${cpuLimit} --restart ${restartPolicy} -p ${hostPort}:${containerPort}${envFileFlag} ${imageName}`,
         this.buildsDir,
       );
     } finally {

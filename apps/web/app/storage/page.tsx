@@ -274,23 +274,33 @@ export default function StorageList() {
 
         {/* Create Bucket Modal */}
         {showCreateModal && (
-          <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-            <div className="bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-md w-full max-w-lg p-6  relative">
-              <button
-                onClick={() => setShowCreateModal(false)}
-                className="absolute top-4 right-4 text-[var(--text-muted)] hover:text-white"
-              >
-                <X className="w-5 h-5" />
-              </button>
-
-              <div className="flex items-center gap-3 mb-4">
-                <div className="w-9 h-9 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-primary)] flex items-center justify-center">
-                  <HardDrive className="w-4 h-4" />
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+            <div className="w-full max-w-lg rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 shadow-2xl">
+              <div className="mb-5 flex items-start justify-between gap-4">
+                <div className="flex items-start gap-3">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+                    <HardDrive className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <span className="font-mono text-[10px] uppercase tracking-wider text-[#0EA5E9]">
+                      Object storage
+                    </span>
+                    <h3 className="mt-1 font-display text-lg font-semibold text-[var(--text-primary)]">
+                      Create S3 Storage Bucket
+                    </h3>
+                    <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+                      Provision S3-compatible object storage for your workspace
+                    </p>
+                  </div>
                 </div>
-                <div>
-                  <h3 className="text-base font-semibold text-[var(--text-primary)]">Create S3 Storage Bucket</h3>
-                  <p className="text-xs text-[var(--text-muted)]">Provision S3-compatible object storage for your workspace</p>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowCreateModal(false)}
+                  className="cursor-pointer text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  aria-label="Close create bucket"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
 
               {errorMsg && (
@@ -299,10 +309,10 @@ export default function StorageList() {
                 </div>
               )}
 
-              <form onSubmit={handleCreateBucket} className="space-y-4 text-xs">
+              <form onSubmit={handleCreateBucket} className="space-y-5 text-xs">
                 <div>
-                  <label className="block text-[var(--text-primary)] font-semibold mb-1">
-                    Bucket Name <span className="text-red-400">*</span>
+                  <label className="mb-1.5 block font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                    Bucket name <span className="text-red-400">*</span>
                   </label>
                   <input
                     type="text"
@@ -318,7 +328,9 @@ export default function StorageList() {
                 </div>
 
                 <div>
-                  <label className="block text-[var(--text-primary)] font-semibold mb-1.5">Storage Plan Tier</label>
+                  <label className="mb-1.5 block font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                    Storage plan tier
+                  </label>
                   <div className="grid grid-cols-3 gap-2">
                     <button
                       type="button"
@@ -365,7 +377,9 @@ export default function StorageList() {
                 </div>
 
                 <div>
-                  <label className="block text-[var(--text-primary)] font-semibold mb-1.5">Access Policy</label>
+                  <label className="mb-1.5 block font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                    Access policy
+                  </label>
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
@@ -401,18 +415,18 @@ export default function StorageList() {
                   </div>
                 </div>
 
-                <div className="pt-2 flex items-center justify-end gap-3">
+                <div className="flex items-center justify-end gap-2 border-t border-[var(--border-hairline)] pt-4">
                   <button
                     type="button"
                     onClick={() => setShowCreateModal(false)}
-                    className="px-4 py-2 rounded-md bg-[var(--bg-elevated)] hover:bg-[var(--bg-elevated)] text-[var(--text-primary)] font-semibold transition"
+                    className="cursor-pointer rounded-md border border-[var(--border-hairline)] px-4 py-2 text-xs font-medium text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
                     disabled={creating || !bucketName}
-                    className="px-5 py-2 rounded-md semay-btn-primary disabled:opacity-50 text-white font-semibold transition shadow-lg shadow-blue-600/30"
+                    className="semay-btn-primary cursor-pointer rounded-md px-5 py-2 text-xs font-semibold text-white transition disabled:opacity-50"
                   >
                     {creating ? "Provisioning..." : "Provision Bucket"}
                   </button>

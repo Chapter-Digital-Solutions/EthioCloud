@@ -147,8 +147,9 @@ export class DeploymentsService implements OnModuleInit {
     }
 
     const branch = dto?.branch || project.branch || 'main';
-    const commitHash =
-      dto?.commitHash || Math.random().toString(16).substring(2, 10);
+    // Never invent a commit hash: a random value would be used to pin the
+    // checkout and the build would fail. Null means "use the branch head".
+    const commitHash = dto?.commitHash?.trim() || null;
     const commitMessage = dto?.commitMessage || 'Manual deployment triggered';
     const environment =
       dto?.environment ||
@@ -157,7 +158,7 @@ export class DeploymentsService implements OnModuleInit {
         : 'PRODUCTION');
     const prNumber = dto?.prNumber || null;
 
-    const initialLog = `[INFO] Enqueued ${environment} build job for '${project.name}' (${branch} @ ${commitHash})...\n`;
+    const initialLog = `[INFO] Enqueued ${environment} build job for '${project.name}' (${branch}${commitHash ? ` @ ${commitHash}` : ''})...\n`;
 
     const deployment = await this.prisma.deployment.create({
       data: {

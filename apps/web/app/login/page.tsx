@@ -13,6 +13,9 @@ const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001/api/v1
 
 function getErrorMessage(err: unknown, fallback: string): string {
   if (axios.isAxiosError(err)) {
+    if (!err.response) {
+      return "Cannot reach the server. Check that the API is running, then try again.";
+    }
     const msg = err.response?.data?.message;
     if (Array.isArray(msg)) return msg.join(", ");
     if (typeof msg === "string") return msg;

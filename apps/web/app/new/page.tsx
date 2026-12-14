@@ -16,6 +16,8 @@ import {
   Server,
   Layers,
   Database,
+  GitFork,
+  Link2,
 } from "lucide-react";
 import { api } from "../../lib/api";
 import { ConsoleShell } from "../../components/console/ConsoleShell";
@@ -110,7 +112,9 @@ const STARTER_TEMPLATES = [
 export default function NewProject() {
   const [repos, setRepos] = useState<Repository[]>([]);
   const [isConnected, setIsConnected] = useState(false);
+  const [needsReconnect, setNeedsReconnect] = useState(false);
   const [loadingRepos, setLoadingRepos] = useState(true);
+  const [reposError, setReposError] = useState("");
   const [repoSearch, setRepoSearch] = useState("");
   const [selectedRepo, setSelectedRepo] = useState<Repository | null>(null);
   const [useManualUrl, setUseManualUrl] = useState(false);
@@ -152,6 +156,38 @@ export default function NewProject() {
   const [deployingTemplate, setDeployingTemplate] = useState<string | null>(null);
   const [error, setError] = useState("");
 
+  const loadRepos = async () => {
+    const token = localStorage.getItem("user");
+    if (!token) {
+      window.location.href = "/login";
+      return;
+    }
+    setLoadingRepos(true);
+    setReposError("");
+    try {
+      const res = await api.get("/github/repositories");
+      if (res.data && Array.isArray(res.data.repositories)) {
+        setRepos(res.data.repositories);
+        setIsConnected(Boolean(res.data.connected));
+        setNeedsReconnect(Boolean(res.data.needsReconnect));
+      } else if (Array.isArray(res.data)) {
+        setRepos(res.data);
+        setIsConnected(true);
+      }
+    } catch (err: unknown) {
+      const status = (err as { response?: { status?: number } })?.response?.status;
+      if (status === 401) {
+        localStorage.clear();
+        window.location.href = "/login";
+        return;
+      }
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message;
+      setReposError(msg || "Could not load your GitHub repositories. Check your connection and try again.");
+    } finally {
+      setLoadingRepos(false);
+    }
+  };
+
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const tplName = params.get("name");
@@ -186,32 +222,7 @@ export default function NewProject() {
       window.history.replaceState({}, "", "/new");
     }
 
-    const fetchRepos = async () => {
-      const token =
-        localStorage.getItem("user");
-      if (!token) {
-        window.location.href = "/login";
-        return;
-      }
-      try {
-        const res = await api.get("/github/repositories");
-        if (res.data && Array.isArray(res.data.repositories)) {
-          setRepos(res.data.repositories);
-          setIsConnected(Boolean(res.data.connected));
-        } else if (Array.isArray(res.data)) {
-          setRepos(res.data);
-        }
-      } catch (err: unknown) {
-        const status = (err as { response?: { status?: number } })?.response?.status;
-        if (status === 401) {
-          localStorage.clear();
-          window.location.href = "/login";
-        }
-      } finally {
-        setLoadingRepos(false);
-      }
-    };
-    fetchRepos();
+    void loadRepos();
     api
       .get("/databases")
       .then((dbRes) => {
@@ -273,11 +284,20 @@ export default function NewProject() {
     }
   };
 
+  const cleanRepoPath = (raw: string) =>
+    raw
+      .trim()
+      .replace(/^https?:\/\//, "")
+      .replace(/^github\.com\//i, "")
+      .replace(/^\.?\/+/, "")
+      .replace(/\/+$/, "")
+      .replace(/\.git$/, "");
+
   const handleManualDetect = async () => {
     if (!manualRepoUrl.trim()) return;
     setDetecting(true);
     try {
-      const clean = manualRepoUrl.trim().replace(/^https?:\/\/github\.com\//, "").replace(/\.git$/, "");
+      const clean = cleanRepoPath(manualRepoUrl);
       const branchRes = await api.get(`/github/branches?repo=${encodeURIComponent(clean)}`);
       if (Array.isArray(branchRes.data) && branchRes.data.length > 0) {
         setBranches(branchRes.data);
@@ -333,8 +353,11 @@ export default function NewProject() {
     setSubmitting(true);
     setError("");
 
+    const manualClean = cleanRepoPath(manualRepoUrl);
     const repositoryUrl = useManualUrl
-      ? manualRepoUrl.trim() || undefined
+      ? manualClean
+        ? `https://github.com/${manualClean}`
+        : undefined
       : selectedRepo?.url;
 
     try {
@@ -473,12 +496,33 @@ export default function NewProject() {
                   </span>
                 )}
               </h2>
+            </div>
+
+            {/* Source selector: GitHub account picker or a manual URL */}
+            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
               <button
                 type="button"
-                onClick={() => setUseManualUrl(!useManualUrl)}
-                className="font-mono text-[11px] text-[#10B981] hover:underline cursor-pointer"
+                onClick={() => setUseManualUrl(false)}
+                className={`h-9 rounded font-mono text-[11px] inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                  !useManualUrl
+                    ? "bg-[#10B981]/15 text-[#10B981] border border-[#10B981]/50"
+                    : "text-[var(--text-muted)] border border-transparent hover:text-[var(--text-primary)]"
+                }`}
               >
-                {useManualUrl ? "Pick from GitHub" : "Use manual Git URL"}
+                <GitFork className="w-3.5 h-3.5" />
+                <span>My GitHub Repositories</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setUseManualUrl(true)}
+                className={`h-9 rounded font-mono text-[11px] inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                  useManualUrl
+                    ? "bg-[#10B981]/15 text-[#10B981] border border-[#10B981]/50"
+                    : "text-[var(--text-muted)] border border-transparent hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <Link2 className="w-3.5 h-3.5" />
+                <span>Manual Git URL</span>
               </button>
             </div>
 
@@ -493,7 +537,7 @@ export default function NewProject() {
                       type="url"
                       value={manualRepoUrl}
                       onChange={(e) => setManualRepoUrl(e.target.value)}
-                      placeholder="https://github.com/owner/repository"
+                      placeholder="owner/repository or https://github.com/owner/repository"
                       className="flex-1 h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)]/60 focus:outline-none focus:border-[var(--border-strong)]"
                     />
                     <button
@@ -509,18 +553,64 @@ export default function NewProject() {
                   </div>
                 </div>
               </div>
-            ) : !isConnected && repos.length === 0 ? (
+            ) : loadingRepos ? (
+              <div className="py-8 flex items-center justify-center gap-2 font-mono text-xs text-[var(--text-muted)]">
+                <span className="w-3.5 h-3.5 rounded-full border-2 border-[#10B981]/30 border-t-[#10B981] animate-spin" />
+                <span>Loading your repositories...</span>
+              </div>
+            ) : reposError ? (
+              <div className="py-6 space-y-4">
+                <p className="text-xs text-rose-400 leading-relaxed">{reposError}</p>
+                <button
+                  type="button"
+                  onClick={() => void loadRepos()}
+                  className="w-full h-10 rounded-md semay-btn-secondary inline-flex items-center justify-center gap-2 text-xs font-semibold cursor-pointer"
+                >
+                  <span>Try again</span>
+                </button>
+              </div>
+            ) : needsReconnect ? (
               <div className="py-6 space-y-4">
                 <p className="text-xs text-[var(--text-muted)] leading-relaxed">
-                  Connect your GitHub account to import repositories with automatic webhook deployments, or switch to manual Git URL above.
+                  Your GitHub link is no longer valid, so we cannot list your
+                  repositories. Reconnect GitHub to pick a repository from the
+                  list. Or use the Manual Git URL tab.
                 </p>
                 <button
                   type="button"
                   onClick={handleConnectGitHub}
-                  className="w-full h-10 rounded-md semay-btn-secondary inline-flex items-center justify-center gap-2 text-xs font-semibold cursor-pointer"
+                  className="w-full h-10 rounded-md semay-btn-primary inline-flex items-center justify-center gap-2 text-xs font-semibold cursor-pointer"
                 >
+                  <span>Reconnect GitHub</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ) : !isConnected && repos.length === 0 ? (
+              <div className="py-6 space-y-4">
+                <p className="font-mono text-[11px] uppercase tracking-wider text-amber-400">
+                  GitHub is not connected for this account
+                </p>
+                <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+                  This Semay account has no GitHub link yet, so there are no
+                  repositories to list. Connect GitHub once and your repositories
+                  appear here. You can also use the Manual Git URL tab.
+                </p>
+                <button
+                  type="button"
+                  onClick={handleConnectGitHub}
+                  className="w-full h-10 rounded-md semay-btn-primary inline-flex items-center justify-center gap-2 text-xs font-semibold cursor-pointer"
+                >
+                  <GitFork className="w-3.5 h-3.5" />
                   <span>Connect GitHub Account</span>
                   <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setUseManualUrl(true)}
+                  className="w-full h-10 rounded-md semay-btn-secondary inline-flex items-center justify-center gap-2 text-xs font-semibold cursor-pointer"
+                >
+                  <Link2 className="w-3.5 h-3.5" />
+                  <span>Use a manual Git URL instead</span>
                 </button>
               </div>
             ) : (
@@ -536,10 +626,19 @@ export default function NewProject() {
                   />
                 </div>
 
-                <div className="max-h-80 overflow-y-auto divide-y divide-[var(--border-hairline)] border border-[var(--border-hairline)] rounded-md">
+                <div className="max-h-96 overflow-y-auto divide-y divide-[var(--border-hairline)] border border-[var(--border-hairline)] rounded-md">
                   {filteredRepos.length === 0 ? (
                     <p className="p-4 text-center font-mono text-xs text-[var(--text-muted)]">
-                      No matching repositories.
+                      {repos.length === 0
+                        ? "No repositories found on your GitHub account."
+                        : "No matching repositories."}
+                      <button
+                        type="button"
+                        onClick={() => void loadRepos()}
+                        className="mt-2 block mx-auto text-[#10B981] hover:underline cursor-pointer"
+                      >
+                        Reload list
+                      </button>
                     </p>
                   ) : (
                     filteredRepos.map((repo) => {

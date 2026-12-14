@@ -124,55 +124,71 @@ export class QualityCheckService {
     const token = this.gitToken(project);
     // Never let git open a login window: a private repository without a
     // connected GitHub account must fail fast, not block the request.
-    const env: NodeJS.ProcessEnv = {
+    const baseEnv: NodeJS.ProcessEnv = {
       ...process.env,
       GIT_TERMINAL_PROMPT: '0',
       GCM_INTERACTIVE: 'Never',
       GIT_ASKPASS: 'echo',
       SSH_ASKPASS: 'echo',
     };
+
+    const attempts: { env: NodeJS.ProcessEnv; usedToken: boolean }[] = [];
     if (token) {
       const basic = Buffer.from(`x-access-token:${token}`).toString('base64');
-      env.GIT_CONFIG_COUNT = '1';
-      env.GIT_CONFIG_KEY_0 = 'http.https://github.com/.extraheader';
-      env.GIT_CONFIG_VALUE_0 = `AUTHORIZATION: basic ${basic}`;
+      attempts.push({
+        usedToken: true,
+        env: {
+          ...baseEnv,
+          GIT_CONFIG_COUNT: '1',
+          GIT_CONFIG_KEY_0: 'http.https://github.com/.extraheader',
+          GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${basic}`,
+        },
+      });
     }
+    // Always keep one try without the token: a public repository must clone
+    // even when the connected GitHub token is expired or revoked.
+    attempts.push({ usedToken: false, env: baseEnv });
 
-    const runClone = (args: string[]) =>
-      this.exec('git', args, this.rootDir, env, CLONE_TIMEOUT_MS);
+    let tokenError: string | null = null;
+    let anonymousError: string | null = null;
 
-    try {
-      await runClone([
-        'clone',
-        '--depth',
-        '1',
-        '-b',
-        branch,
-        project.repositoryUrl,
-        workDir,
-      ]);
-    } catch (err: any) {
-      fs.rmSync(workDir, { recursive: true, force: true });
-      fs.mkdirSync(workDir, { recursive: true });
-      try {
-        await runClone([
+    for (const attempt of attempts) {
+      const argSets = [
+        [
           'clone',
           '--depth',
           '1',
+          '-b',
+          branch,
           project.repositoryUrl,
           workDir,
-        ]);
-      } catch (fallbackErr: any) {
-        const detail = fallbackErr.message || err.message;
-        throw new Error(
-          /authentication|could not read|terminal prompts disabled|repository not found/i.test(
-            detail,
-          )
-            ? `git clone failed on '${project.repositoryUrl}': the repository is private or missing. Connect the GitHub account that owns it, then run the check again.`
-            : `git clone failed on branch '${branch}': ${detail}`,
-        );
+        ],
+        ['clone', '--depth', '1', project.repositoryUrl, workDir],
+      ];
+      for (const args of argSets) {
+        fs.rmSync(workDir, { recursive: true, force: true });
+        fs.mkdirSync(workDir, { recursive: true });
+        try {
+          await this.exec('git', args, this.rootDir, attempt.env, CLONE_TIMEOUT_MS);
+          return;
+        } catch (err: any) {
+          const detail = err?.message || String(err);
+          if (attempt.usedToken) tokenError = detail;
+          else anonymousError = detail;
+        }
       }
     }
+
+    const detail = anonymousError || tokenError || 'unknown error';
+    throw new Error(
+      /authentication|could not read|terminal prompts disabled|repository not found|401|403/i.test(
+        detail,
+      )
+        ? tokenError
+          ? `git clone failed on '${project.repositoryUrl}': the repository is private, missing, or the connected GitHub account token has expired. Reconnect the GitHub account that owns it, then run the check again.`
+          : `git clone failed on '${project.repositoryUrl}': the repository is private or missing. Connect the GitHub account that owns it, then run the check again.`
+        : `git clone failed on branch '${branch}': ${detail}`,
+    );
   }
 
   private buildPlan(

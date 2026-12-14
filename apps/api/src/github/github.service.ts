@@ -67,6 +67,15 @@ export class GithubService {
           this.logger.warn(
             `GitHub API returned status ${response.status} for user ${userId}`,
           );
+          if (response.status === 401 || response.status === 403) {
+            // The saved GitHub token is no longer valid (revoked or expired).
+            // The user must re-link GitHub to list repositories again.
+            return {
+              connected: false,
+              needsReconnect: true,
+              repositories: [],
+            };
+          }
         }
       } catch (error) {
         this.logger.error(
@@ -78,6 +87,7 @@ export class GithubService {
 
     return {
       connected: false,
+      needsReconnect: false,
       repositories: [],
     };
   }

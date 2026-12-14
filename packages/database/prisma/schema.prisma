@@ -597,6 +597,7 @@ model CloudPod {
   runtime        String   @default("node:20-alpine") @db.VarChar(80)
   cpuLimit       Float    @default(0.5) @map("cpu_limit")
   memoryMb       Int      @default(512) @map("memory_mb")
+  containerId    String?  @map("container_id") @db.VarChar(120)
   status         String   @default("RUNNING") @db.VarChar(30)
   expiresAt      DateTime @map("expires_at")
   createdAt      DateTime @default(now()) @map("created_at")
@@ -611,6 +612,7 @@ model PersistentVolume {
   name           String   @db.VarChar(120)
   sizeGb         Int      @default(10) @map("size_gb")
   mountPath      String   @default("/data") @map("mount_path") @db.VarChar(200)
+  hostPath       String?  @map("host_path") @db.VarChar(500)
   attachedTo     String?  @map("attached_to") @db.VarChar(120)
   createdAt      DateTime @default(now()) @map("created_at")
 
@@ -626,6 +628,7 @@ model BackgroundWorker {
   name           String   @db.VarChar(120)
   command        String   @db.VarChar(255)
   status         String   @default("RUNNING") @db.VarChar(30)
+  pid            Int?
   restarts       Int      @default(0)
   createdAt      DateTime @default(now()) @map("created_at")
 

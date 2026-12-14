@@ -45,14 +45,17 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
     } catch {}
   }, []);
 
-  const handleLogout = () => {
-    const refreshToken = localStorage.getItem("refresh_token");
-    if (refreshToken) {
-      fetch(`${API_URL}/auth/logout`, {
+  const handleLogout = async () => {
+    // Sessions live in httpOnly cookies, so always ask the API to clear them.
+    try {
+      await fetch(`${API_URL}/auth/logout`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ refreshToken }),
-      }).catch(() => {});
+        credentials: "include",
+        body: JSON.stringify({}),
+      });
+    } catch {
+      // Still clear the local session if the API is unreachable.
     }
     localStorage.clear();
     window.location.href = "/login";

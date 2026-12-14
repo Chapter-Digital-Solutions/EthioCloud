@@ -170,6 +170,9 @@ describe('ProjectsService Database Attach Ordering', () => {
       customDomain: { findMany: jest.fn().mockResolvedValue([]) },
       deployment: { findMany: jest.fn().mockResolvedValue([]) },
       containerMetric: { findMany: findMetricMock },
+      subscription: {
+        findFirst: jest.fn().mockResolvedValue(null),
+      },
     };
 
     const appRunnerMock: any = {
