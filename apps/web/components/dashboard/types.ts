@@ -14,6 +14,10 @@ export interface DashboardProject {
   framework: string;
   status: string;
   repositoryUrl?: string | null;
+  sourceType?: string | null;
+  tags?: string[];
+  archivedAt?: string | null;
+  replicas?: number;
   createdAt: string;
   deployments: DashboardDeployment[];
   branch?: string;

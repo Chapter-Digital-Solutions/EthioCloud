@@ -9,6 +9,7 @@ export interface BuildJobData {
   gitToken?: string | null;
   environment?: string;
   prNumber?: number;
+  archiveKey?: string | null;
 }
 
 const BUILD_HARD_TIMEOUT_MS = Number(

@@ -25,6 +25,11 @@ import {
   Save,
   XCircle,
   Sparkles,
+  Archive,
+  Tag,
+  Upload,
+  Scale,
+  X,
 } from "lucide-react";
 import { api } from "../../../lib/api";
 import { ConsoleShell } from "../../../components/console/ConsoleShell";
@@ -79,6 +84,13 @@ interface Project {
   restartPolicy?: string | null;
   webhookSecret?: string | null;
   containerId?: string | null;
+  containerIds?: string[];
+  sourceType?: string | null;
+  archivedAt?: string | null;
+  tags?: string[];
+  replicas?: number;
+  minReplicas?: number;
+  maxReplicas?: number;
   domains?: Array<{
     id: string;
     domain: string;
@@ -246,6 +258,21 @@ export default function ProjectDashboard({
   const [redirectStatusInput, setRedirectStatusInput] = useState<301 | 302>(301);
   const [savingRedirect, setSavingRedirect] = useState(false);
   const [actionMsg, setActionMsg] = useState("");
+  const [newTagInput, setNewTagInput] = useState("");
+  const [savingTag, setSavingTag] = useState(false);
+  const [archiving, setArchiving] = useState(false);
+  const [scalingTarget, setScalingTarget] = useState(1);
+  const [scalingMin, setScalingMin] = useState(1);
+  const [scalingMax, setScalingMax] = useState(5);
+  const [scalingBusy, setScalingBusy] = useState(false);
+  const [scalingInfo, setScalingInfo] = useState<{
+    healthyReplicas: number;
+    loadBalancer?: { provider: string; policy: string; activeHealthChecks: boolean };
+    instances?: Array<{ containerId: string; running: boolean; port: number | null }>;
+    architectureNotes?: string[];
+  } | null>(null);
+  const [uploadingZip, setUploadingZip] = useState(false);
+  const scalingInitializedRef = useRef(false);
 
   const webhookUrl = `${API_URL}/github/webhook`;
 
@@ -274,6 +301,18 @@ export default function ProjectDashboard({
       setSettingPort(proj.port || 3000);
       setSettingHealthCheckPath(proj.healthCheckPath || "/");
       setSettingRestartPolicy(proj.restartPolicy || "unless-stopped");
+      if (!scalingInitializedRef.current) {
+        scalingInitializedRef.current = true;
+        setScalingTarget(proj.replicas ?? 1);
+        setScalingMin(proj.minReplicas ?? 1);
+        setScalingMax(proj.maxReplicas ?? 5);
+      }
+      api
+        .get(`/projects/${resolvedParams.id}/scaling`)
+        .then((sRes) => {
+          if (sRes.data) setScalingInfo(sRes.data);
+        })
+        .catch(() => {});
       const targetDep = selectedDeploymentIdRef.current
         ? proj?.deployments?.find((d) => d.id === selectedDeploymentIdRef.current)
         : proj?.deployments?.[0];
@@ -669,11 +708,121 @@ export default function ProjectDashboard({
     }
   };
 
+  const handleAddTag = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!project || !newTagInput.trim() || savingTag) return;
+    setSavingTag(true);
+    setError("");
+    try {
+      await api.post(`/projects/${project.id}/tags`, { tag: newTagInput.trim() });
+      setNewTagInput("");
+      await fetchProject();
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      setError(msg || "Failed to add tag.");
+    } finally {
+      setSavingTag(false);
+    }
+  };
+
+  const handleRemoveTag = async (tag: string) => {
+    if (!project || savingTag) return;
+    setSavingTag(true);
+    setError("");
+    try {
+      await api.delete(`/projects/${project.id}/tags/${encodeURIComponent(tag)}`);
+      await fetchProject();
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      setError(msg || "Failed to remove tag.");
+    } finally {
+      setSavingTag(false);
+    }
+  };
+
+  const handleToggleArchive = async () => {
+    if (!project || archiving) return;
+    setArchiving(true);
+    setError("");
+    setActionMsg("");
+    try {
+      const isArchived = Boolean(project.archivedAt);
+      const res = await api.post(
+        `/projects/${project.id}/${isArchived ? "unarchive" : "archive"}`,
+      );
+      setActionMsg(
+        res.data?.message ||
+          (isArchived ? "Project unarchived." : "Project archived cleanly."),
+      );
+      await fetchProject();
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      setError(msg || "Failed to update archive state.");
+    } finally {
+      setArchiving(false);
+    }
+  };
+
+  const handleScaleProject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!project || scalingBusy) return;
+    setScalingBusy(true);
+    setError("");
+    setActionMsg("");
+    try {
+      const res = await api.post(`/projects/${project.id}/scale`, {
+        replicas: Number(scalingTarget),
+        minReplicas: Number(scalingMin),
+        maxReplicas: Number(scalingMax),
+      });
+      setActionMsg(
+        res.data?.scaledLive
+          ? `Scaled live containers to ${res.data.replicas} replica(s) behind Caddy round-robin.`
+          : res.data?.message || "Replica scaling settings saved.",
+      );
+      await fetchProject();
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      setError(msg || "Failed to scale replicas.");
+    } finally {
+      setScalingBusy(false);
+    }
+  };
+
+  const handleArchiveRedeploy = async (file: File | null) => {
+    if (!project || !file || uploadingZip) return;
+    setUploadingZip(true);
+    setError("");
+    setActionMsg("");
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      form.append("commitMessage", `Archive update: ${file.name}`);
+      await api.post(`/deployments/project/${project.id}/archive`, form, {
+        headers: { "Content-Type": "multipart/form-data" },
+      });
+      setActionMsg(`Uploaded '${file.name}' and queued deployment.`);
+      await fetchProject();
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      setError(msg || "Failed to deploy uploaded archive.");
+    } finally {
+      setUploadingZip(false);
+    }
+  };
+
   const latestDeploy = project?.deployments?.[0];
   const effectiveStatus =
-    (project?.status || "").toUpperCase() === "STOPPED"
-      ? "STOPPED"
-      : (latestDeploy?.status ?? project?.status);
+    project?.archivedAt || (project?.status || "").toUpperCase() === "ARCHIVED"
+      ? "ARCHIVED"
+      : (project?.status || "").toUpperCase() === "STOPPED"
+        ? "STOPPED"
+        : (latestDeploy?.status ?? project?.status);
   const st = statusMeta(effectiveStatus);
   const baseDomain = process.env.NEXT_PUBLIC_APP_BASE_DOMAIN;
   const projectSlug = project ? project.name.toLowerCase().replace(/[^a-z0-9-]/g, "-") : "";
@@ -858,6 +1007,27 @@ export default function ProjectDashboard({
             </div>
           )}
 
+          {project.archivedAt && (
+            <div className="rounded-md border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-300 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Archive className="w-4 h-4 shrink-0" />
+                <span>
+                  This project is archived. Containers are stopped while deployments, databases, domains, and customer data remain preserved.
+                </span>
+              </div>
+              {canMutate && (
+                <button
+                  type="button"
+                  disabled={archiving}
+                  onClick={handleToggleArchive}
+                  className="h-8 px-3 rounded-md border border-amber-400/50 bg-amber-500/20 text-amber-200 font-mono text-xs cursor-pointer hover:bg-amber-500/30 disabled:opacity-50"
+                >
+                  {archiving ? "Restoring..." : "Unarchive Project"}
+                </button>
+              )}
+            </div>
+          )}
+
           {actionMsg && (
             <div className="rounded-md border border-[#10B981]/35 bg-[#10B981]/10 px-4 py-3 text-xs font-mono text-[#10B981]">
               {actionMsg}
@@ -946,6 +1116,60 @@ export default function ProjectDashboard({
                     </p>
                   </div>
                 </div>
+
+                <div className="pt-3 border-t border-[var(--border-hairline)] space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-mono uppercase tracking-wider text-[var(--text-muted)] inline-flex items-center gap-1.5">
+                      <Tag className="w-3.5 h-3.5 text-[#0EA5E9]" />
+                      Project Tags
+                    </span>
+                    <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                      {project.sourceType === "ARCHIVE" ? "Source: ZIP Archive" : "Source: Git"}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(project.tags || []).length === 0 ? (
+                      <span className="text-xs text-[var(--text-muted)]">No tags yet.</span>
+                    ) : (
+                      (project.tags || []).map((t) => (
+                        <span
+                          key={t}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-[11px] text-[var(--text-primary)]"
+                        >
+                          <span>#{t}</span>
+                          {canMutate && (
+                            <button
+                              type="button"
+                              onClick={() => void handleRemoveTag(t)}
+                              className="text-[var(--text-muted)] hover:text-rose-400 cursor-pointer"
+                              aria-label={`Remove tag ${t}`}
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          )}
+                        </span>
+                      ))
+                    )}
+                  </div>
+                  {canMutate && (
+                    <form onSubmit={handleAddTag} className="flex gap-2">
+                      <input
+                        type="text"
+                        value={newTagInput}
+                        onChange={(e) => setNewTagInput(e.target.value)}
+                        placeholder="Add tag (e.g. production, api)..."
+                        className="h-8 flex-1 max-w-xs px-2.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                      />
+                      <button
+                        type="submit"
+                        disabled={savingTag || !newTagInput.trim()}
+                        className="h-8 px-3 rounded-md semay-btn-secondary text-xs font-mono cursor-pointer disabled:opacity-50"
+                      >
+                        {savingTag ? "..." : "Add Tag"}
+                      </button>
+                    </form>
+                  )}
+                </div>
               </div>
 
               <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-4">
@@ -996,12 +1220,152 @@ export default function ProjectDashboard({
                   </p>
                 )}
               </div>
+
+              {/* Horizontal Scaling & Load Balancing Card */}
+              <div className="lg:col-span-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="font-display text-base font-semibold text-[var(--text-primary)] inline-flex items-center gap-2">
+                      <Scale className="w-4 h-4 text-[#10B981]" />
+                      <span>Horizontal Scaling &amp; Load Balancing</span>
+                    </h3>
+                    <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                      Multi-replica Docker containers with Caddy {scalingInfo?.loadBalancer?.policy || "round_robin"} balancing and HTTP health probes.
+                    </p>
+                  </div>
+                  <span className="font-mono text-xs px-2.5 py-1 rounded border border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]">
+                    {scalingInfo?.healthyReplicas ?? (project.containerIds?.length || (project.containerId ? 1 : 0))} / {project.replicas ?? 1} Healthy Replicas
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
+                  <div className="rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3">
+                    <p className="text-[var(--text-muted)] font-mono text-[10px] uppercase">Per-Replica Quota</p>
+                    <p className="mt-1 font-mono text-[var(--text-primary)] font-semibold">
+                      {project.cpuLimit ?? 0.5} vCPU · {project.memoryLimitMb ?? 512} MB
+                    </p>
+                  </div>
+                  <div className="rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3">
+                    <p className="text-[var(--text-muted)] font-mono text-[10px] uppercase">Total Allocated</p>
+                    <p className="mt-1 font-mono text-[var(--text-primary)] font-semibold">
+                      {Math.round((project.cpuLimit ?? 0.5) * (project.replicas ?? 1) * 100) / 100} vCPU · {(project.memoryLimitMb ?? 512) * (project.replicas ?? 1)} MB
+                    </p>
+                  </div>
+                  <div className="rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3">
+                    <p className="text-[var(--text-muted)] font-mono text-[10px] uppercase">Load Balancer</p>
+                    <p className="mt-1 font-mono text-[var(--text-primary)] font-semibold">
+                      {scalingInfo?.loadBalancer?.provider || "Caddy"} ({scalingInfo?.loadBalancer?.policy || "single"})
+                    </p>
+                  </div>
+                  <div className="rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3">
+                    <p className="text-[var(--text-muted)] font-mono text-[10px] uppercase">Replica Bounds</p>
+                    <p className="mt-1 font-mono text-[var(--text-primary)] font-semibold">
+                      Min {project.minReplicas ?? 1} · Max {project.maxReplicas ?? 5}
+                    </p>
+                  </div>
+                </div>
+
+                {canMutate && !project.archivedAt && (
+                  <form onSubmit={handleScaleProject} className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end pt-2 border-t border-[var(--border-hairline)]">
+                    <div className="space-y-1">
+                      <label className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                        Desired Replicas
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={10}
+                        value={scalingTarget}
+                        onChange={(e) => setScalingTarget(Math.max(1, Math.min(10, parseInt(e.target.value, 10) || 1)))}
+                        className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                        Min Replicas
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={10}
+                        value={scalingMin}
+                        onChange={(e) => setScalingMin(Math.max(1, Math.min(10, parseInt(e.target.value, 10) || 1)))}
+                        className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                        Max Replicas
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={10}
+                        value={scalingMax}
+                        onChange={(e) => setScalingMax(Math.max(1, Math.min(10, parseInt(e.target.value, 10) || 5)))}
+                        className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={scalingBusy || project.appType === "CRON_JOB"}
+                      className="h-9 px-4 rounded-md semay-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      {scalingBusy ? "Scaling Replicas..." : "Apply Scaling"}
+                    </button>
+                  </form>
+                )}
+
+                {scalingInfo?.instances && scalingInfo.instances.length > 0 && (
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    {scalingInfo.instances.map((inst) => (
+                      <span
+                        key={inst.containerId}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded border font-mono text-[11px] ${
+                          inst.running
+                            ? "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]"
+                            : "border-rose-500/35 bg-rose-500/10 text-rose-400"
+                        }`}
+                      >
+                        <span>{inst.containerId.slice(0, 12)}</span>
+                        {inst.port ? <span>:{inst.port}</span> : null}
+                        <span>({inst.running ? "RUNNING" : "DOWN"})</span>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
           {/* Tab 1: Deployments & Live Logs */}
           {activeTab === "deployments" && (
             <div className="space-y-8">
+              {canMutate && !project.archivedAt && (
+                <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="font-display text-sm font-semibold text-[var(--text-primary)] inline-flex items-center gap-2">
+                      <Upload className="w-4 h-4 text-[#0EA5E9]" />
+                      <span>Deploy New ZIP Archive Bundle</span>
+                    </h3>
+                    <p className="text-xs text-[var(--text-muted)]">
+                      Upload a validated .zip build source to trigger a zero-downtime deployment through the pipeline.
+                    </p>
+                  </div>
+                  <label className="h-9 px-3.5 rounded-md semay-btn-secondary inline-flex items-center gap-2 text-xs font-mono cursor-pointer">
+                    <Upload className="w-3.5 h-3.5 text-[#10B981]" />
+                    <span>{uploadingZip ? "Uploading ZIP..." : "Upload .zip & Deploy"}</span>
+                    <input
+                      type="file"
+                      accept=".zip,application/zip"
+                      disabled={uploadingZip}
+                      className="hidden"
+                      onChange={(e) => void handleArchiveRedeploy(e.target.files?.[0] || null)}
+                    />
+                  </label>
+                </div>
+              )}
+
               {/* Live Build Console */}
               <div className="rounded-md border border-[var(--border-hairline)] bg-[#070709] text-[#FAFAF9] overflow-hidden">
                 <div className="px-4 py-2.5 border-b border-white/10 flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-[#94A3B8]">
@@ -1799,6 +2163,12 @@ export default function ProjectDashboard({
                       <option value="fastapi">FastAPI (Python)</option>
                       <option value="django">Django (Python)</option>
                       <option value="python">Python (Script)</option>
+                      <option value="laravel">Laravel (PHP)</option>
+                      <option value="php">PHP (Apache)</option>
+                      <option value="springboot">Java (Spring Boot)</option>
+                      <option value="java">Java (Maven/Gradle)</option>
+                      <option value="go">Go (Golang)</option>
+                      <option value="dotnet">.NET / ASP.NET Core</option>
                       <option value="static">Static Website (HTML/CSS)</option>
                       <option value="docker">Custom Dockerfile</option>
                     </select>
@@ -1891,6 +2261,17 @@ export default function ProjectDashboard({
                     <option value="python:3.11">Python 3.11</option>
                     <option value="python:3.12">Python 3.12</option>
                     <option value="python:3.10">Python 3.10</option>
+                    <option value="php:8.3">PHP 8.3 (Apache + Composer)</option>
+                    <option value="php:8.2">PHP 8.2 (Apache + Composer)</option>
+                    <option value="php:8.4">PHP 8.4 (Apache + Composer)</option>
+                    <option value="java:21">Java 21 LTS (Eclipse Temurin)</option>
+                    <option value="java:17">Java 17 LTS (Eclipse Temurin)</option>
+                    <option value="java:23">Java 23 (Eclipse Temurin)</option>
+                    <option value="go:1.23">Go 1.23 (Alpine)</option>
+                    <option value="go:1.22">Go 1.22 (Alpine)</option>
+                    <option value="go:1.24">Go 1.24 (Alpine)</option>
+                    <option value="dotnet:8.0">.NET 8.0 LTS (ASP.NET Core)</option>
+                    <option value="dotnet:9.0">.NET 9.0 (ASP.NET Core)</option>
                   </select>
                 </div>
 
@@ -1998,7 +2379,24 @@ export default function ProjectDashboard({
                   </div>
                 </div>
 
-                <div className="pt-2 border-t border-[var(--border-hairline)] flex justify-end">
+                <div className="pt-2 border-t border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-3">
+                  {canMutate && (
+                    <button
+                      type="button"
+                      disabled={archiving}
+                      onClick={handleToggleArchive}
+                      className="h-10 px-4 rounded-md border border-amber-500/35 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 inline-flex items-center gap-2 text-xs font-mono cursor-pointer disabled:opacity-50"
+                    >
+                      <Archive className="w-3.5 h-3.5" />
+                      <span>
+                        {archiving
+                          ? "Updating..."
+                          : project.archivedAt
+                            ? "Unarchive Project"
+                            : "Archive Project (Keep Data)"}
+                      </span>
+                    </button>
+                  )}
                   {canMutate ? (
                     <button
                       type="submit"

@@ -225,7 +225,10 @@ describe('Deployment Reliability, Auto-Detection & Rollback', () => {
     expect(rb.status).toBe('READY');
     expect(mockPrisma.project.update).toHaveBeenCalledWith({
       where: { id: 'p1' },
-      data: { containerId: 'restored-container' },
+      data: {
+        containerId: 'restored-container',
+        containerIds: ['restored-container'],
+      },
     });
   });
 
@@ -286,7 +289,10 @@ describe('Deployment Reliability, Auto-Detection & Rollback', () => {
       'DATABASE_URL=postgresql://u:p@semay-db-shop:5432/db',
     );
     expect(envFileContentDuringRun).toContain('PORT=3000');
-    expect(proxyMock.registerRoute).toHaveBeenCalledWith('shop.localhost', 4222);
+    expect(proxyMock.registerRoute).toHaveBeenCalledWith(
+      'shop.localhost',
+      4222,
+    );
     expect(proxyMock.registerRoute).toHaveBeenCalledWith('shop.et', 4222);
     expect(proxyMock.registerRedirect).toHaveBeenCalledWith(
       'www.shop.et',

@@ -94,6 +94,15 @@ test.describe('Semay Happy Path E2E', () => {
     await expect(page.getByText('Next.js Fullstack')).toBeVisible();
     await expect(page.getByText('Node.js REST API')).toBeVisible();
     await expect(page.getByText('Static Landing Site')).toBeVisible();
+    await expect(page.getByRole('button', { name: /ZIP Upload/i })).toBeVisible();
+    await expect(page.locator('option[value="laravel"]')).toBeAttached();
+    await expect(page.locator('option[value="springboot"]')).toBeAttached();
+    await expect(page.locator('option[value="go"]')).toBeAttached();
+    await expect(page.locator('option[value="dotnet"]')).toBeAttached();
+
+    await page.goto('/projects');
+    await expect(page.getByRole('button', { name: 'Active Projects' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Archived Projects' })).toBeVisible();
 
     await page.goto('/billing');
     await expect(page.getByRole('heading', { name: 'Billing' })).toBeVisible();

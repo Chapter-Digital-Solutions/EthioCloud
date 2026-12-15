@@ -18,6 +18,9 @@ import {
   Database,
   GitFork,
   Link2,
+  Upload,
+  FileArchive,
+  Tag,
 } from "lucide-react";
 import { api } from "../../lib/api";
 import { ConsoleShell } from "../../components/console/ConsoleShell";
@@ -50,18 +53,24 @@ const APP_TYPES = [
 ] as const;
 
 const FRAMEWORKS = [
-  { id: "nextjs", label: "Next.js", defaultAppType: "FULLSTACK_SSR", install: "npm install", build: "npm run build", start: "npm start", out: ".next", runtime: "node:20" },
-  { id: "react", label: "React (Vite/CRA)", defaultAppType: "FRONTEND_STATIC", install: "npm install", build: "npm run build", start: "", out: "dist", runtime: "node:20" },
-  { id: "vue", label: "Vue.js", defaultAppType: "FRONTEND_STATIC", install: "npm install", build: "npm run build", start: "", out: "dist", runtime: "node:20" },
-  { id: "angular", label: "Angular", defaultAppType: "FRONTEND_STATIC", install: "npm install", build: "npm run build", start: "", out: "dist", runtime: "node:20" },
-  { id: "nodejs", label: "Node.js (Generic)", defaultAppType: "BACKEND", install: "npm install", build: "npm run build", start: "npm start", out: "dist", runtime: "node:20" },
-  { id: "express", label: "Express.js", defaultAppType: "BACKEND", install: "npm install", build: "", start: "node index.js", out: "", runtime: "node:20" },
-  { id: "nestjs", label: "NestJS", defaultAppType: "BACKEND", install: "npm install", build: "npm run build", start: "npm run start:prod", out: "dist", runtime: "node:20" },
-  { id: "fastapi", label: "FastAPI (Python)", defaultAppType: "BACKEND", install: "pip install -r requirements.txt", build: "", start: "uvicorn main:app --host 0.0.0.0 --port 3000", out: "", runtime: "python:3.11" },
-  { id: "django", label: "Django (Python)", defaultAppType: "BACKEND", install: "pip install -r requirements.txt", build: "", start: "python manage.py runserver 0.0.0.0:3000", out: "", runtime: "python:3.11" },
-  { id: "python", label: "Python (Script)", defaultAppType: "BACKEND", install: "pip install -r requirements.txt", build: "", start: "python main.py", out: "", runtime: "python:3.11" },
-  { id: "static", label: "Static Website (HTML/CSS)", defaultAppType: "FRONTEND_STATIC", install: "", build: "", start: "", out: ".", runtime: "node:20" },
-  { id: "docker", label: "Custom Dockerfile", defaultAppType: "DOCKER", install: "", build: "", start: "", out: "", runtime: "node:20" },
+  { id: "nextjs", label: "Next.js", defaultAppType: "FULLSTACK_SSR", install: "npm install", build: "npm run build", start: "npm start", out: ".next", runtime: "node:20", port: "3000" },
+  { id: "react", label: "React (Vite/CRA)", defaultAppType: "FRONTEND_STATIC", install: "npm install", build: "npm run build", start: "", out: "dist", runtime: "node:20", port: "3000" },
+  { id: "vue", label: "Vue.js", defaultAppType: "FRONTEND_STATIC", install: "npm install", build: "npm run build", start: "", out: "dist", runtime: "node:20", port: "3000" },
+  { id: "angular", label: "Angular", defaultAppType: "FRONTEND_STATIC", install: "npm install", build: "npm run build", start: "", out: "dist", runtime: "node:20", port: "3000" },
+  { id: "nodejs", label: "Node.js (Generic)", defaultAppType: "BACKEND", install: "npm install", build: "npm run build", start: "npm start", out: "dist", runtime: "node:20", port: "3000" },
+  { id: "express", label: "Express.js", defaultAppType: "BACKEND", install: "npm install", build: "", start: "node index.js", out: "", runtime: "node:20", port: "3000" },
+  { id: "nestjs", label: "NestJS", defaultAppType: "BACKEND", install: "npm install", build: "npm run build", start: "npm run start:prod", out: "dist", runtime: "node:20", port: "3000" },
+  { id: "fastapi", label: "FastAPI (Python)", defaultAppType: "BACKEND", install: "pip install -r requirements.txt", build: "", start: "uvicorn main:app --host 0.0.0.0 --port 3000", out: "", runtime: "python:3.11", port: "3000" },
+  { id: "django", label: "Django (Python)", defaultAppType: "BACKEND", install: "pip install -r requirements.txt", build: "", start: "python manage.py runserver 0.0.0.0:3000", out: "", runtime: "python:3.11", port: "3000" },
+  { id: "python", label: "Python (Script)", defaultAppType: "BACKEND", install: "pip install -r requirements.txt", build: "", start: "python main.py", out: "", runtime: "python:3.11", port: "3000" },
+  { id: "laravel", label: "Laravel (PHP)", defaultAppType: "BACKEND", install: "composer install --no-dev --optimize-autoloader --no-interaction", build: "", start: "", out: "public", runtime: "php:8.3", port: "8080" },
+  { id: "php", label: "PHP (Apache)", defaultAppType: "BACKEND", install: "composer install --no-dev --optimize-autoloader --no-interaction", build: "", start: "", out: ".", runtime: "php:8.3", port: "8080" },
+  { id: "springboot", label: "Java (Spring Boot)", defaultAppType: "BACKEND", install: "", build: "./mvnw -B -DskipTests clean package", start: "", out: "", runtime: "java:21", port: "8080" },
+  { id: "java", label: "Java (Maven/Gradle)", defaultAppType: "BACKEND", install: "", build: "mvn -B -DskipTests clean package", start: "", out: "", runtime: "java:21", port: "8080" },
+  { id: "go", label: "Go (Golang)", defaultAppType: "BACKEND", install: "go mod download", build: "CGO_ENABLED=0 GOOS=linux go build -ldflags=\"-s -w\" -o /out/server .", start: "/app/server", out: "", runtime: "go:1.23", port: "8080" },
+  { id: "dotnet", label: ".NET / ASP.NET Core", defaultAppType: "BACKEND", install: "dotnet restore", build: "dotnet publish -c Release -o /app/publish --no-restore", start: "", out: "", runtime: "dotnet:8.0", port: "8080" },
+  { id: "static", label: "Static Website (HTML/CSS)", defaultAppType: "FRONTEND_STATIC", install: "", build: "", start: "", out: ".", runtime: "node:20", port: "80" },
+  { id: "docker", label: "Custom Dockerfile", defaultAppType: "DOCKER", install: "", build: "", start: "", out: "", runtime: "node:20", port: "3000" },
 ] as const;
 
 const STARTER_TEMPLATES = [
@@ -117,8 +126,10 @@ export default function NewProject() {
   const [reposError, setReposError] = useState("");
   const [repoSearch, setRepoSearch] = useState("");
   const [selectedRepo, setSelectedRepo] = useState<Repository | null>(null);
-  const [useManualUrl, setUseManualUrl] = useState(false);
+  const [sourceMode, setSourceMode] = useState<"github" | "manual" | "archive">("github");
   const [manualRepoUrl, setManualRepoUrl] = useState("");
+  const [archiveFile, setArchiveFile] = useState<File | null>(null);
+  const [archiveDetectNote, setArchiveDetectNote] = useState("");
 
   const [projectName, setProjectName] = useState("");
   const [framework, setFramework] = useState("nextjs");
@@ -139,6 +150,8 @@ export default function NewProject() {
 
   const [cpuLimit, setCpuLimit] = useState(0.5);
   const [memoryLimitMb, setMemoryLimitMb] = useState(512);
+  const [replicas, setReplicas] = useState(1);
+  const [tagsInput, setTagsInput] = useState("");
 
   const [envVars, setEnvVars] = useState<EnvVar[]>([]);
   const [newKey, setNewKey] = useState("");
@@ -244,7 +257,7 @@ export default function NewProject() {
   };
 
   const handleSelectRepo = async (repo: Repository) => {
-    setUseManualUrl(false);
+    setSourceMode("github");
     setSelectedRepo(repo);
     setProjectName(repo.name);
     setBranch(repo.defaultBranch || "main");
@@ -330,6 +343,50 @@ export default function NewProject() {
       setStartCommand(preset.start);
       setOutputDir(preset.out);
       setRuntimeVersion(preset.runtime);
+      if (preset.port) setPort(preset.port);
+    }
+  };
+
+  const handleArchiveSelected = async (file: File | null) => {
+    setArchiveFile(file);
+    setArchiveDetectNote("");
+    if (!file) return;
+    if (!projectName.trim()) {
+      const stem = file.name
+        .replace(/\.zip$/i, "")
+        .toLowerCase()
+        .replace(/[^a-z0-9-]+/g, "-")
+        .replace(/^-+|-+$/g, "");
+      if (stem) setProjectName(stem);
+    }
+    setDetecting(true);
+    setError("");
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const res = await api.post("/projects/detect-archive", form, {
+        headers: { "Content-Type": "multipart/form-data" },
+      });
+      const d = res.data;
+      if (d?.framework) {
+        setFramework(d.framework);
+        if (d.appType) setAppType(d.appType);
+        if (d.runtimeVersion) setRuntimeVersion(d.runtimeVersion);
+        if (d.installCommand !== undefined) setInstallCommand(d.installCommand);
+        if (d.buildCommand !== undefined) setBuildCommand(d.buildCommand);
+        if (d.startCommand !== undefined) setStartCommand(d.startCommand);
+        if (d.outputDirectory !== undefined) setOutputDir(d.outputDirectory);
+        if (d.port) setPort(String(d.port));
+        setArchiveDetectNote(
+          `Detected ${d.framework} (${d.runtimeVersion}) across ${d.fileCount || 0} files.`,
+        );
+      }
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      setError(msg || "ZIP archive validation failed.");
+    } finally {
+      setDetecting(false);
     }
   };
 
@@ -350,15 +407,27 @@ export default function NewProject() {
       setError("Project name is required.");
       return;
     }
+    if (sourceMode === "archive" && !archiveFile) {
+      setError("Please select a .zip archive file to deploy.");
+      return;
+    }
     setSubmitting(true);
     setError("");
 
     const manualClean = cleanRepoPath(manualRepoUrl);
-    const repositoryUrl = useManualUrl
-      ? manualClean
-        ? `https://github.com/${manualClean}`
-        : undefined
-      : selectedRepo?.url;
+    const repositoryUrl =
+      sourceMode === "manual"
+        ? manualClean
+          ? `https://github.com/${manualClean}`
+          : undefined
+        : sourceMode === "github"
+          ? selectedRepo?.url
+          : undefined;
+
+    const parsedTags = tagsInput
+      .split(",")
+      .map((t) => t.trim().toLowerCase())
+      .filter(Boolean);
 
     try {
       let attachDbId = dbMode === "existing" ? selectedDbId : "";
@@ -373,25 +442,53 @@ export default function NewProject() {
         attachDbId = dbRes.data?.id ?? dbRes.data?.data?.id ?? "";
       }
 
-      const res = await api.post("/projects", {
-        name: projectName.trim(),
-        framework,
-        appType,
-        branch: branch.trim() || "main",
-        repositoryUrl,
-        repositoryId: useManualUrl ? undefined : selectedRepo?.id,
-        buildCommand,
-        installCommand,
-        startCommand,
-        outputDirectory: outputDir,
-        rootDirectory: rootDir,
-        runtimeVersion,
-        port: Number(port) || 3000,
-        cpuLimit: Number(cpuLimit),
-        memoryLimitMb: Number(memoryLimitMb),
-        databaseId: attachDbId || undefined,
-        envVars,
-      });
+      let res;
+      if (sourceMode === "archive" && archiveFile) {
+        const form = new FormData();
+        form.append("file", archiveFile);
+        form.append("name", projectName.trim());
+        form.append("framework", framework);
+        form.append("appType", appType);
+        form.append("runtimeVersion", runtimeVersion);
+        form.append("buildCommand", buildCommand);
+        form.append("installCommand", installCommand);
+        form.append("startCommand", startCommand);
+        form.append("outputDirectory", outputDir);
+        form.append("rootDirectory", rootDir);
+        form.append("port", String(Number(port) || 3000));
+        form.append("cpuLimit", String(Number(cpuLimit)));
+        form.append("memoryLimitMb", String(Number(memoryLimitMb)));
+        form.append("replicas", String(Number(replicas) || 1));
+        if (parsedTags.length > 0) form.append("tags", JSON.stringify(parsedTags));
+        if (attachDbId) form.append("databaseId", attachDbId);
+        if (envVars.length > 0) form.append("envVars", JSON.stringify(envVars));
+
+        res = await api.post("/projects/deploy-archive", form, {
+          headers: { "Content-Type": "multipart/form-data" },
+        });
+      } else {
+        res = await api.post("/projects", {
+          name: projectName.trim(),
+          framework,
+          appType,
+          branch: branch.trim() || "main",
+          repositoryUrl,
+          repositoryId: sourceMode === "github" ? selectedRepo?.id : undefined,
+          buildCommand,
+          installCommand,
+          startCommand,
+          outputDirectory: outputDir,
+          rootDirectory: rootDir,
+          runtimeVersion,
+          port: Number(port) || 3000,
+          cpuLimit: Number(cpuLimit),
+          memoryLimitMb: Number(memoryLimitMb),
+          replicas: Number(replicas) || 1,
+          tags: parsedTags,
+          databaseId: attachDbId || undefined,
+          envVars,
+        });
+      }
       const projectId = res.data?.id ?? res.data?.data?.id;
       window.location.href = `/projects/${projectId}`;
     } catch (err: unknown) {
@@ -498,35 +595,72 @@ export default function NewProject() {
               </h2>
             </div>
 
-            {/* Source selector: GitHub account picker or a manual URL */}
-            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
+            {/* Source selector: GitHub account picker, manual URL, or ZIP upload */}
+            <div className="grid grid-cols-3 gap-1.5 p-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
               <button
                 type="button"
-                onClick={() => setUseManualUrl(false)}
+                onClick={() => setSourceMode("github")}
                 className={`h-9 rounded font-mono text-[11px] inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
-                  !useManualUrl
+                  sourceMode === "github"
                     ? "bg-[#10B981]/15 text-[#10B981] border border-[#10B981]/50"
                     : "text-[var(--text-muted)] border border-transparent hover:text-[var(--text-primary)]"
                 }`}
               >
                 <GitFork className="w-3.5 h-3.5" />
-                <span>My GitHub Repositories</span>
+                <span>GitHub</span>
               </button>
               <button
                 type="button"
-                onClick={() => setUseManualUrl(true)}
+                onClick={() => setSourceMode("manual")}
                 className={`h-9 rounded font-mono text-[11px] inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
-                  useManualUrl
+                  sourceMode === "manual"
                     ? "bg-[#10B981]/15 text-[#10B981] border border-[#10B981]/50"
                     : "text-[var(--text-muted)] border border-transparent hover:text-[var(--text-primary)]"
                 }`}
               >
                 <Link2 className="w-3.5 h-3.5" />
-                <span>Manual Git URL</span>
+                <span>Git URL</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSourceMode("archive")}
+                className={`h-9 rounded font-mono text-[11px] inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                  sourceMode === "archive"
+                    ? "bg-[#10B981]/15 text-[#10B981] border border-[#10B981]/50"
+                    : "text-[var(--text-muted)] border border-transparent hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>ZIP Upload</span>
               </button>
             </div>
 
-            {useManualUrl ? (
+            {sourceMode === "archive" ? (
+              <div className="space-y-3">
+                <label className="block rounded-md border border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)] p-6 text-center cursor-pointer hover:border-[#10B981] transition-colors">
+                  <input
+                    type="file"
+                    accept=".zip,application/zip"
+                    className="hidden"
+                    onChange={(e) => void handleArchiveSelected(e.target.files?.[0] || null)}
+                  />
+                  <FileArchive className="w-7 h-7 text-[#10B981] mx-auto mb-2" />
+                  <p className="font-mono text-xs font-semibold text-[var(--text-primary)]">
+                    {archiveFile ? archiveFile.name : "Choose a .zip project archive"}
+                  </p>
+                  <p className="text-[11px] text-[var(--text-muted)] mt-1">
+                    {archiveFile
+                      ? `${(archiveFile.size / (1024 * 1024)).toFixed(2)} MB selected`
+                      : "Max 100 MB · Validates entries, blocks path traversal & symlinks"}
+                  </p>
+                </label>
+                {archiveDetectNote && (
+                  <p className="font-mono text-[11px] text-[#10B981]">
+                    {archiveDetectNote}
+                  </p>
+                )}
+              </div>
+            ) : sourceMode === "manual" ? (
               <div className="space-y-3">
                 <div className="space-y-1.5">
                   <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
@@ -606,7 +740,7 @@ export default function NewProject() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setUseManualUrl(true)}
+                  onClick={() => setSourceMode("manual")}
                   className="w-full h-10 rounded-md semay-btn-secondary inline-flex items-center justify-center gap-2 text-xs font-semibold cursor-pointer"
                 >
                   <Link2 className="w-3.5 h-3.5" />
@@ -765,6 +899,17 @@ export default function NewProject() {
                   <option value="python:3.11">Python 3.11</option>
                   <option value="python:3.12">Python 3.12</option>
                   <option value="python:3.10">Python 3.10</option>
+                  <option value="php:8.3">PHP 8.3 (Apache + Composer)</option>
+                  <option value="php:8.2">PHP 8.2 (Apache + Composer)</option>
+                  <option value="php:8.4">PHP 8.4 (Apache + Composer)</option>
+                  <option value="java:21">Java 21 LTS (Eclipse Temurin)</option>
+                  <option value="java:17">Java 17 LTS (Eclipse Temurin)</option>
+                  <option value="java:23">Java 23 (Eclipse Temurin)</option>
+                  <option value="go:1.23">Go 1.23 (Alpine)</option>
+                  <option value="go:1.22">Go 1.22 (Alpine)</option>
+                  <option value="go:1.24">Go 1.24 (Alpine)</option>
+                  <option value="dotnet:8.0">.NET 8.0 LTS (ASP.NET Core)</option>
+                  <option value="dotnet:9.0">.NET 9.0 (ASP.NET Core)</option>
                 </select>
               </div>
             </div>
@@ -833,6 +978,31 @@ export default function NewProject() {
                     <option value={2048}>2048 MB (2 GB) RAM</option>
                     <option value={4096}>4096 MB (4 GB) RAM</option>
                   </select>
+                </div>
+                <div className="space-y-1">
+                  <span className="text-[11px] font-mono text-[var(--text-muted)]">Replicas (Horizontal Scaling):</span>
+                  <select
+                    value={replicas}
+                    onChange={(e) => setReplicas(parseInt(e.target.value, 10))}
+                    className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                  >
+                    <option value={1}>1 Replica (Single Container)</option>
+                    <option value={2}>2 Replicas (Caddy Round-Robin)</option>
+                    <option value={3}>3 Replicas (Caddy Round-Robin)</option>
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <span className="text-[11px] font-mono text-[var(--text-muted)] inline-flex items-center gap-1">
+                    <Tag className="w-3 h-3" />
+                    Project Tags (comma-separated):
+                  </span>
+                  <input
+                    type="text"
+                    value={tagsInput}
+                    onChange={(e) => setTagsInput(e.target.value)}
+                    placeholder="production, payments, api"
+                    className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                  />
                 </div>
               </div>
             </div>

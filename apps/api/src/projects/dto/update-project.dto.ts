@@ -1,4 +1,13 @@
-import { IsString, IsOptional, IsIn, IsNumber } from 'class-validator';
+import {
+  IsString,
+  IsOptional,
+  IsIn,
+  IsNumber,
+  IsArray,
+  IsInt,
+  Min,
+  Max,
+} from 'class-validator';
 
 export class UpdateProjectDto {
   @IsString()
@@ -68,4 +77,27 @@ export class UpdateProjectDto {
   @IsString()
   @IsOptional()
   restartPolicy?: string;
+
+  @IsArray()
+  @IsOptional()
+  @IsString({ each: true })
+  tags?: string[];
+
+  @IsInt()
+  @Min(1)
+  @Max(10)
+  @IsOptional()
+  replicas?: number;
+
+  @IsInt()
+  @Min(1)
+  @Max(10)
+  @IsOptional()
+  minReplicas?: number;
+
+  @IsInt()
+  @Min(1)
+  @Max(10)
+  @IsOptional()
+  maxReplicas?: number;
 }
