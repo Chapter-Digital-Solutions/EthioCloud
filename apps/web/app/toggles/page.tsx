@@ -5,7 +5,7 @@ import { Sliders, Plus, Trash2 } from "lucide-react";
 import { ConsoleShell } from "../../components/console/ConsoleShell";
 import { PageContainer } from "../../components/console/PageContainer";
 import { PageHeader } from "../../components/console/PageHeader";
-import { api } from "../../lib/api";
+import { api, getApiErrorMessage } from "../../lib/api";
 
 interface ToggleItem {
   id: string;
@@ -22,40 +22,61 @@ export default function FeatureTogglesPage() {
   const [projectId, setProjectId] = useState("");
   const [key, setKey] = useState("");
   const [rolloutPercent, setRolloutPercent] = useState(100);
+  const [error, setError] = useState("");
 
   const load = useCallback(async () => {
-    const res = await api.get("/platform/toggles");
-    const list = res.data?.projects || [];
-    setProjects(list);
-    setToggles(res.data?.toggles || []);
-    if (list.length > 0) setProjectId((p) => p || list[0].id);
+    try {
+      setError("");
+      const res = await api.get("/platform/toggles");
+      const list = res.data?.projects || [];
+      setProjects(list);
+      setToggles(res.data?.toggles || []);
+      if (list.length > 0) setProjectId((p) => p || list[0].id);
+    } catch (err: unknown) {
+      setError(getApiErrorMessage(err, "Failed to load feature toggles."));
+    }
   }, []);
 
   useEffect(() => {
-    load();
+    void load();
   }, [load]);
 
   const handleCreate = async (e: FormEvent) => {
     e.preventDefault();
     if (!projectId || !key.trim()) return;
-    await api.post("/platform/toggles", {
-      projectId,
-      key: key.trim(),
-      enabled: true,
-      rolloutPercent,
-    });
-    setKey("");
-    await load();
+    setError("");
+    try {
+      await api.post("/platform/toggles", {
+        projectId,
+        key: key.trim(),
+        enabled: true,
+        rolloutPercent,
+      });
+      setKey("");
+      await load();
+    } catch (err: unknown) {
+      setError(getApiErrorMessage(err, "Failed to create feature toggle."));
+    }
   };
 
   const handleToggle = async (t: ToggleItem) => {
-    await api.patch(`/platform/toggles/${t.id}`, { enabled: !t.enabled });
-    await load();
+    setError("");
+    try {
+      await api.patch(`/platform/toggles/${t.id}`, { enabled: !t.enabled });
+      await load();
+    } catch (err: unknown) {
+      setError(getApiErrorMessage(err, "Failed to update feature toggle."));
+    }
   };
 
   const handleDelete = async (id: string) => {
-    await api.delete(`/platform/toggles/${id}`);
-    setToggles((prev) => prev.filter((t) => t.id !== id));
+    setError("");
+    try {
+      await api.delete(`/platform/toggles/${id}`);
+      setToggles((prev) => prev.filter((t) => t.id !== id));
+    } catch (err: unknown) {
+      setError(getApiErrorMessage(err, "Failed to delete feature toggle."));
+    }
   };
 
   return (
@@ -65,6 +86,12 @@ export default function FeatureTogglesPage() {
           title="Feature Toggles"
           description="Instant runtime feature flags and percentage rollouts without redeploying code."
         />
+
+        {error && (
+          <div className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-400">
+            {error}
+          </div>
+        )}
 
         <form
           onSubmit={handleCreate}

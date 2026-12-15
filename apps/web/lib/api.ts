@@ -11,6 +11,27 @@ export const api = axios.create({
   },
 });
 
+export function getApiErrorMessage(
+  err: unknown,
+  fallback = 'Request failed. Please try again.',
+): string {
+  const axiosErr = err as {
+    code?: string;
+    message?: string;
+    response?: { data?: { message?: string | string[] } };
+  };
+  const apiMsg = axiosErr?.response?.data?.message;
+  if (Array.isArray(apiMsg) && apiMsg.length > 0) return apiMsg.join(', ');
+  if (typeof apiMsg === 'string' && apiMsg.trim()) return apiMsg;
+  if (
+    axiosErr?.code === 'ERR_NETWORK' ||
+    axiosErr?.message === 'Network Error'
+  ) {
+    return `Unable to reach Semay API (${API_BASE_URL}). Please ensure the backend server is running.`;
+  }
+  return axiosErr?.message || fallback;
+}
+
 export function clearClientSessionStorage() {
   if (typeof window === 'undefined') return;
   localStorage.removeItem('user');

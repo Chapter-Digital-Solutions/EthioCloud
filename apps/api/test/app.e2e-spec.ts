@@ -55,6 +55,15 @@ describe('Semay API (e2e)', () => {
 
   it('GET /api/v1/projects rejects unauthenticated requests with 401', async () => {
     await request(app.getHttpServer()).get('/api/v1/projects').expect(401);
+    await request(app.getHttpServer())
+      .get('/api/v1/projects/00000000-0000-0000-0000-000000000000/analytics')
+      .expect(401);
+    await request(app.getHttpServer())
+      .get('/api/v1/projects/00000000-0000-0000-0000-000000000000/firewall')
+      .expect(401);
+    await request(app.getHttpServer())
+      .get('/api/v1/platform/security')
+      .expect(401);
   });
 
   it('POST /api/v1/contact validates DTO and delivers contact inquiry', async () => {

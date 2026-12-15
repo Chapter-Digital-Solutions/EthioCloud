@@ -13,7 +13,7 @@ export interface QualityCheckResult {
   summary: string;
 }
 
-const CHECK_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
+const CHECK_TIMEOUT_MS = 8 * 60 * 1000; // 8 minutes
 const CLONE_TIMEOUT_MS = 2 * 60 * 1000; // 2 minutes
 const LOG_TAIL_LINES = 8;
 const MAX_SUMMARY_CHARS = 900;
@@ -64,6 +64,9 @@ export class QualityCheckService {
 
     try {
       await this.clone(project, branch, workDir);
+      // Remove .git immediately after checkout so containers don't copy packfiles
+      // and Windows cleanup never hits read-only .git object locks.
+      this.safeRemoveDir(path.join(workDir, '.git'));
 
       const scanDir = project.rootDirectory
         ? path.resolve(workDir, project.rootDirectory)
@@ -104,7 +107,44 @@ export class QualityCheckService {
         ).slice(0, MAX_SUMMARY_CHARS),
       };
     } finally {
-      fs.rmSync(workDir, { recursive: true, force: true });
+      this.safeRemoveDir(workDir);
+    }
+  }
+
+  private makeWritableRecursive(targetPath: string) {
+    try {
+      const stat = fs.lstatSync(targetPath);
+      if (stat.isSymbolicLink()) return;
+      if (stat.isDirectory()) {
+        fs.chmodSync(targetPath, 0o777);
+        for (const entry of fs.readdirSync(targetPath)) {
+          this.makeWritableRecursive(path.join(targetPath, entry));
+        }
+      } else {
+        fs.chmodSync(targetPath, 0o666);
+      }
+    } catch {}
+  }
+
+  private safeRemoveDir(dir: string) {
+    if (!dir || !fs.existsSync(dir)) return;
+    try {
+      fs.rmSync(dir, {
+        recursive: true,
+        force: true,
+        maxRetries: 3,
+        retryDelay: 150,
+      });
+    } catch {
+      this.makeWritableRecursive(dir);
+      try {
+        fs.rmSync(dir, {
+          recursive: true,
+          force: true,
+          maxRetries: 5,
+          retryDelay: 200,
+        });
+      } catch {}
     }
   }
 
@@ -166,7 +206,7 @@ export class QualityCheckService {
         ['clone', '--depth', '1', project.repositoryUrl, workDir],
       ];
       for (const args of argSets) {
-        fs.rmSync(workDir, { recursive: true, force: true });
+        this.safeRemoveDir(workDir);
         fs.mkdirSync(workDir, { recursive: true });
         try {
           await this.exec('git', args, this.rootDir, attempt.env, CLONE_TIMEOUT_MS);
@@ -212,6 +252,9 @@ export class QualityCheckService {
       const hasLock = fs.existsSync(path.join(dir, 'package-lock.json'));
       let install = project.installCommand || (hasLock ? 'npm ci' : 'npm install');
       if (install.trim() === 'npm ci' && !hasLock) install = 'npm install';
+      if (install.trim() === 'npm ci' || install.trim() === 'npm install') {
+        install = `${install.trim()} --no-audit --no-fund`;
+      }
 
       const image = project.runtimeVersion?.includes('node')
         ? project.runtimeVersion.includes('alpine')
@@ -304,8 +347,28 @@ export class QualityCheckService {
   ): Promise<{ code: number; output: string }> {
     const name = `semay-check-${Date.now()}`;
     const hostDir = workDir.replace(/\\/g, '/');
-    const workPath = rootDirectory ? `/app/${rootDirectory}` : '/app';
-    const script = `set -e\n${plan.install}\n${plan.command}`;
+    const cleanRoot = (rootDirectory || '')
+      .replace(/\\/g, '/')
+      .replace(/^\/+|\/+$/g, '');
+    const workPath =
+      cleanRoot && cleanRoot !== '.'
+        ? `/tmp/work/${cleanRoot}`
+        : '/tmp/work';
+    const isPython = plan.image.startsWith('python:');
+    const cacheMount = isPython
+      ? 'semay_pip_cache:/root/.cache/pip'
+      : 'semay_npm_cache:/root/.npm';
+
+    // Copy source into container-native Linux filesystem (/tmp/work) so npm/pip
+    // never unpacks tens of thousands of files across a Windows bind mount.
+    const script = [
+      'set -e',
+      'mkdir -p /tmp/work',
+      'cp -a /src/. /tmp/work/',
+      `cd "${workPath}"`,
+      plan.install,
+      plan.command,
+    ].join('\n');
 
     const args = [
       'run',
@@ -315,13 +378,25 @@ export class QualityCheckService {
       '--cap-drop=ALL',
       '--security-opt=no-new-privileges:true',
       '--pids-limit=512',
-      '--memory=1024m',
-      '--memory-swap=1024m',
-      '--cpus=1',
+      '--memory=2048m',
+      '--memory-swap=2048m',
+      '--cpus=2',
+      '-e',
+      'CI=true',
+      '-e',
+      'NEXT_TELEMETRY_DISABLED=1',
+      '-e',
+      'NPM_CONFIG_PREFER_OFFLINE=true',
+      '-e',
+      'NPM_CONFIG_AUDIT=false',
+      '-e',
+      'NPM_CONFIG_FUND=false',
       '-v',
-      `${hostDir}:/app`,
+      `${hostDir}:/src:ro`,
+      '-v',
+      cacheMount,
       '-w',
-      workPath,
+      '/tmp/work',
       plan.image,
       'sh',
       '-c',
@@ -343,7 +418,19 @@ export class QualityCheckService {
           spawn('docker', ['rm', '-f', name], { stdio: 'ignore' });
         } catch {}
         child.kill();
-        reject(new Error('Check exceeded the 5-minute limit and was stopped.'));
+        const tail = redactSecrets(output)
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean)
+          .slice(-4)
+          .join(' | ');
+        reject(
+          new Error(
+            tail
+              ? `Check exceeded the ${Math.round(CHECK_TIMEOUT_MS / 60000)}-minute limit (${tail}).`
+              : `Check exceeded the ${Math.round(CHECK_TIMEOUT_MS / 60000)}-minute limit and was stopped.`,
+          ),
+        );
       }, CHECK_TIMEOUT_MS);
 
       child.on('error', (err) => {

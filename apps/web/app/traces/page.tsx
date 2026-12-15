@@ -5,7 +5,7 @@ import { Activity, Plus } from "lucide-react";
 import { ConsoleShell } from "../../components/console/ConsoleShell";
 import { PageContainer } from "../../components/console/PageContainer";
 import { PageHeader } from "../../components/console/PageHeader";
-import { api } from "../../lib/api";
+import { api, getApiErrorMessage } from "../../lib/api";
 import { formatRelativeTime } from "../../lib/format";
 
 interface TraceSpan {
@@ -31,25 +31,34 @@ export default function RequestTracesPage() {
   const [traces, setTraces] = useState<TraceItem[]>([]);
   const [projectId, setProjectId] = useState("");
   const [sampling, setSampling] = useState(false);
+  const [error, setError] = useState("");
 
   const load = useCallback(async () => {
-    const res = await api.get("/platform/traces");
-    const list = res.data?.projects || [];
-    setProjects(list);
-    setTraces(res.data?.traces || []);
-    if (list.length > 0) setProjectId((p) => p || list[0].id);
+    try {
+      setError("");
+      const res = await api.get("/platform/traces");
+      const list = res.data?.projects || [];
+      setProjects(list);
+      setTraces(res.data?.traces || []);
+      if (list.length > 0) setProjectId((p) => p || list[0].id);
+    } catch (err: unknown) {
+      setError(getApiErrorMessage(err, "Failed to load request traces."));
+    }
   }, []);
 
   useEffect(() => {
-    load();
+    void load();
   }, [load]);
 
   const handleSample = async () => {
     if (!projectId) return;
     setSampling(true);
+    setError("");
     try {
       await api.post("/platform/traces/sample", { projectId });
       await load();
+    } catch (err: unknown) {
+      setError(getApiErrorMessage(err, "Failed to capture trace."));
     } finally {
       setSampling(false);
     }
@@ -86,6 +95,12 @@ export default function RequestTracesPage() {
             </div>
           }
         />
+
+        {error && (
+          <div className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-400">
+            {error}
+          </div>
+        )}
 
         <div className="space-y-4">
           {traces.length === 0 ? (

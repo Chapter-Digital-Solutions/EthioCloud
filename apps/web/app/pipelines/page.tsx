@@ -5,7 +5,7 @@ import { CheckCircle2, GitMerge, RotateCw, XCircle } from "lucide-react";
 import { ConsoleShell } from "../../components/console/ConsoleShell";
 import { PageContainer } from "../../components/console/PageContainer";
 import { PageHeader } from "../../components/console/PageHeader";
-import { api } from "../../lib/api";
+import { api, getApiErrorMessage } from "../../lib/api";
 
 interface PipelineStep {
   name: string;
@@ -25,30 +25,46 @@ export default function DurablePipelinesPage() {
   const [runs, setRuns] = useState<PipelineRun[]>([]);
   const [name, setName] = useState("");
   const [simulateFail, setSimulateFail] = useState(false);
+  const [error, setError] = useState("");
 
   const load = useCallback(async () => {
-    const res = await api.get<PipelineRun[]>("/platform/pipelines");
-    setRuns(Array.isArray(res.data) ? res.data : []);
+    try {
+      setError("");
+      const res = await api.get<PipelineRun[]>("/platform/pipelines");
+      setRuns(Array.isArray(res.data) ? res.data : []);
+    } catch (err: unknown) {
+      setError(getApiErrorMessage(err, "Failed to load durable pipelines."));
+    }
   }, []);
 
   useEffect(() => {
-    load();
+    void load();
   }, [load]);
 
   const handleCreate = async (e: FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
-    await api.post("/platform/pipelines", {
-      name: name.trim(),
-      simulateFailStep3: simulateFail,
-    });
-    setName("");
-    await load();
+    setError("");
+    try {
+      await api.post("/platform/pipelines", {
+        name: name.trim(),
+        simulateFailStep3: simulateFail,
+      });
+      setName("");
+      await load();
+    } catch (err: unknown) {
+      setError(getApiErrorMessage(err, "Failed to run pipeline."));
+    }
   };
 
   const handleRetry = async (id: string) => {
-    await api.post(`/platform/pipelines/${id}/retry`);
-    await load();
+    setError("");
+    try {
+      await api.post(`/platform/pipelines/${id}/retry`);
+      await load();
+    } catch (err: unknown) {
+      setError(getApiErrorMessage(err, "Failed to retry pipeline."));
+    }
   };
 
   return (
@@ -58,6 +74,12 @@ export default function DurablePipelinesPage() {
           title="Durable Pipelines"
           description="Multi-step durable background jobs with automatic step checkpointing and selective retry."
         />
+
+        {error && (
+          <div className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-400">
+            {error}
+          </div>
+        )}
 
         <form
           onSubmit={handleCreate}

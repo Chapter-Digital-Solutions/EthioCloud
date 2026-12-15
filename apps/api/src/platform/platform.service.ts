@@ -33,12 +33,30 @@ export class PlatformService {
     });
   }
 
+  private orgWhere(organizationId?: string) {
+    return { organizationId: organizationId ?? null };
+  }
+
+  private assertWorkspaceRecord<T extends { organizationId?: string | null }>(
+    record: T | null,
+    organizationId: string | undefined,
+    label: string,
+  ): T {
+    if (
+      !record ||
+      (record.organizationId ?? null) !== (organizationId ?? null)
+    ) {
+      throw new NotFoundException(`${label} not found`);
+    }
+    return record;
+  }
+
   // 1. Quality Checks (CI)
   async listChecks(userId: string, organizationId?: string) {
     const [projects, runs] = await Promise.all([
       this.getWorkspaceProjects(userId, organizationId),
       this.prisma.qualityCheckRun.findMany({
-        where: organizationId ? { organizationId } : {},
+        where: this.orgWhere(organizationId),
         orderBy: { createdAt: 'desc' },
         take: 40,
       }),
@@ -91,7 +109,7 @@ export class PlatformService {
     const [projects, traces] = await Promise.all([
       this.getWorkspaceProjects(userId, organizationId),
       this.prisma.requestTrace.findMany({
-        where: organizationId ? { organizationId } : {},
+        where: this.orgWhere(organizationId),
         orderBy: { createdAt: 'desc' },
         take: 30,
       }),
@@ -177,7 +195,7 @@ export class PlatformService {
     const [projects, toggles] = await Promise.all([
       this.getWorkspaceProjects(userId, organizationId),
       this.prisma.featureToggle.findMany({
-        where: organizationId ? { organizationId } : {},
+        where: this.orgWhere(organizationId),
         orderBy: { createdAt: 'desc' },
       }),
     ]);
@@ -232,7 +250,13 @@ export class PlatformService {
   async updateToggle(
     id: string,
     dto: { enabled?: boolean; rolloutPercent?: number },
+    organizationId?: string,
   ) {
+    const existing = await this.prisma.featureToggle.findUnique({
+      where: { id },
+    });
+    this.assertWorkspaceRecord(existing, organizationId, 'Feature toggle');
+
     return this.prisma.featureToggle.update({
       where: { id },
       data: {
@@ -244,7 +268,12 @@ export class PlatformService {
     });
   }
 
-  async deleteToggle(id: string) {
+  async deleteToggle(id: string, organizationId?: string) {
+    const existing = await this.prisma.featureToggle.findUnique({
+      where: { id },
+    });
+    this.assertWorkspaceRecord(existing, organizationId, 'Feature toggle');
+
     await this.prisma.featureToggle.delete({ where: { id } });
     return { deleted: true };
   }
@@ -323,7 +352,7 @@ export class PlatformService {
     const [projects, reports] = await Promise.all([
       this.getWorkspaceProjects(userId, organizationId),
       this.prisma.securityAuditReport.findMany({
-        where: organizationId ? { organizationId } : {},
+        where: this.orgWhere(organizationId),
         orderBy: { createdAt: 'desc' },
         take: 40,
       }),
@@ -406,7 +435,7 @@ export class PlatformService {
   // 7. Model Router (AI Gateway)
   async listModelRouter(organizationId?: string) {
     const logs = await this.prisma.modelRouterLog.findMany({
-      where: organizationId ? { organizationId } : {},
+      where: this.orgWhere(organizationId),
       orderBy: { createdAt: 'desc' },
       take: 40,
     });
@@ -502,18 +531,19 @@ export class PlatformService {
   }
 
   async listCompute(userId: string, organizationId?: string) {
+    const scope = this.orgWhere(organizationId);
     const [projects, rawPods, volumes, rawWorkers] = await Promise.all([
       this.getWorkspaceProjects(userId, organizationId),
       this.prisma.cloudPod.findMany({
-        where: organizationId ? { organizationId } : {},
+        where: scope,
         orderBy: { createdAt: 'desc' },
       }),
       this.prisma.persistentVolume.findMany({
-        where: organizationId ? { organizationId } : {},
+        where: scope,
         orderBy: { createdAt: 'desc' },
       }),
       this.prisma.backgroundWorker.findMany({
-        where: organizationId ? { organizationId } : {},
+        where: scope,
         orderBy: { createdAt: 'desc' },
       }),
     ]);
@@ -549,7 +579,17 @@ export class PlatformService {
     const workers = [];
     for (const worker of rawWorkers) {
       if (worker.status === 'RUNNING') {
-        if (!this.isProcessAlive(worker.pid)) {
+        let alive = false;
+        const containerInspect = await this.docker(
+          ['inspect', '-f', '{{.State.Running}}', `semay-worker-${worker.id}`],
+          5000,
+        );
+        if (containerInspect.code === 0) {
+          alive = containerInspect.stdout.trim() === 'true';
+        } else if (worker.pid) {
+          alive = this.isProcessAlive(worker.pid);
+        }
+        if (!alive) {
           const updated = await this.prisma.backgroundWorker
             .update({ where: { id: worker.id }, data: { status: 'STOPPED' } })
             .catch(() => worker);
@@ -683,67 +723,88 @@ export class PlatformService {
       },
     });
 
-    const workDir = path.resolve(this.computeRoot, 'workers', worker.id);
+    const containerName = `semay-worker-${worker.id}`;
+    const runtimeImage =
+      project.runtimeVersion && /^[a-z0-9][a-z0-9._:/-]{0,100}$/i.test(project.runtimeVersion)
+        ? project.runtimeVersion.includes('alpine')
+          ? project.runtimeVersion
+          : `${project.runtimeVersion}-alpine`
+        : 'node:20-alpine';
+
     try {
-      fs.mkdirSync(workDir, { recursive: true });
-      const outFd = fs.openSync(path.join(workDir, 'stdout.log'), 'a');
-      const errFd = fs.openSync(path.join(workDir, 'stderr.log'), 'a');
-      const child = spawn(command, {
-        cwd: workDir,
-        shell: true,
-        detached: true,
-        stdio: ['ignore', outFd, errFd],
-      });
-      try {
-        fs.closeSync(outFd);
-        fs.closeSync(errFd);
-      } catch {}
-      if (!child.pid) throw new Error('process did not start');
-      child.unref();
-      child.on('exit', (code) => {
-        void this.prisma.backgroundWorker
-          .update({
-            where: { id: worker.id },
-            data: { status: code === 0 ? 'STOPPED' : 'FAILED' },
-          })
-          .catch(() => {});
-      });
-      child.on('error', () => {
-        void this.prisma.backgroundWorker
-          .update({ where: { id: worker.id }, data: { status: 'FAILED' } })
-          .catch(() => {});
-      });
+      const run = await this.docker(
+        [
+          'run',
+          '-d',
+          '--name',
+          containerName,
+          '--cpus',
+          '0.5',
+          '--memory',
+          '512m',
+          '--memory-swap',
+          '512m',
+          '--pids-limit',
+          '128',
+          '--cap-drop=ALL',
+          '--security-opt=no-new-privileges:true',
+          '--restart',
+          'unless-stopped',
+          runtimeImage,
+          'sh',
+          '-c',
+          command,
+        ],
+        120000,
+      );
+      if (run.code !== 0) {
+        throw new Error((run.stderr || run.stdout || `docker exited ${run.code}`).trim());
+      }
       return await this.prisma.backgroundWorker.update({
         where: { id: worker.id },
-        data: { pid: child.pid, status: 'RUNNING' },
+        data: { pid: null, status: 'RUNNING' },
       });
     } catch (err: any) {
+      await this.removeContainer(containerName);
       await this.prisma.backgroundWorker
         .update({ where: { id: worker.id }, data: { status: 'FAILED' } })
         .catch(() => {});
       throw new BadRequestException(
-        `Could not start the worker process: ${err?.message || err}`,
+        `Could not start the worker container: ${err?.message || err}`,
       );
     }
   }
 
-  async deleteCompute(kind: string, id: string) {
+  async deleteCompute(kind: string, id: string, organizationId?: string) {
     if (kind === 'pod') {
-      const pod = await this.prisma.cloudPod.findUnique({ where: { id } }).catch(() => null);
-      if (pod?.containerId) await this.removeContainer(pod.containerId);
+      const pod = this.assertWorkspaceRecord(
+        await this.prisma.cloudPod.findUnique({ where: { id } }),
+        organizationId,
+        'Cloud pod',
+      );
+      if (pod.containerId) await this.removeContainer(pod.containerId);
       else await this.removeContainer(`semay-pod-${id}`);
       await this.prisma.cloudPod.delete({ where: { id } }).catch(() => {});
     } else if (kind === 'volume') {
-      const volume = await this.prisma.persistentVolume.findUnique({ where: { id } }).catch(() => null);
+      const volume = this.assertWorkspaceRecord(
+        await this.prisma.persistentVolume.findUnique({ where: { id } }),
+        organizationId,
+        'Persistent volume',
+      );
       const hostPath =
-        volume?.hostPath || path.resolve(this.computeRoot, 'volumes', id);
+        volume.hostPath || path.resolve(this.computeRoot, 'volumes', id);
       try {
         fs.rmSync(hostPath, { recursive: true, force: true });
       } catch {}
       await this.prisma.persistentVolume.delete({ where: { id } }).catch(() => {});
     } else if (kind === 'worker') {
-      const worker = await this.prisma.backgroundWorker.findUnique({ where: { id } }).catch(() => null);
-      if (worker?.pid) {
+      const worker = this.assertWorkspaceRecord(
+        await this.prisma.backgroundWorker.findUnique({ where: { id } }),
+        organizationId,
+        'Background worker',
+      );
+      await this.removeContainer(`semay-worker-${id}`);
+      if (worker.pid) {
         try {
           if (process.platform === 'win32') {
             spawn('taskkill', ['/PID', String(worker.pid), '/T', '/F'], { stdio: 'ignore' });
@@ -761,6 +822,10 @@ export class PlatformService {
         fs.rmSync(workDir, { recursive: true, force: true });
       } catch {}
       await this.prisma.backgroundWorker.delete({ where: { id } }).catch(() => {});
+    } else {
+      throw new BadRequestException(
+        'Invalid compute resource kind. Expected pod, volume, or worker.',
+      );
     }
     return { deleted: true };
   }
@@ -768,7 +833,7 @@ export class PlatformService {
   // 9. Durable Pipelines (Workflows)
   async listPipelines(organizationId?: string) {
     return this.prisma.durablePipeline.findMany({
-      where: organizationId ? { organizationId } : {},
+      where: this.orgWhere(organizationId),
       orderBy: { createdAt: 'desc' },
       take: 30,
     });
@@ -797,9 +862,12 @@ export class PlatformService {
     });
   }
 
-  async retryPipeline(id: string) {
-    const pipe = await this.prisma.durablePipeline.findUnique({ where: { id } });
-    if (!pipe) throw new NotFoundException('Pipeline not found');
+  async retryPipeline(id: string, organizationId?: string) {
+    const pipe = this.assertWorkspaceRecord(
+      await this.prisma.durablePipeline.findUnique({ where: { id } }),
+      organizationId,
+      'Pipeline',
+    );
     const steps = Array.isArray(pipe.steps)
       ? (pipe.steps as Array<Record<string, any>>).map((s) => ({
           ...s,
@@ -814,13 +882,14 @@ export class PlatformService {
 
   // 10. Private Link & Media Optimizer
   async listNetworkAndMedia(userId: string, organizationId?: string) {
+    const scope = this.orgWhere(organizationId);
     const [projects, links, mediaDomains] = await Promise.all([
       this.getWorkspaceProjects(userId, organizationId),
       this.prisma.privateLinkConfig.findMany({
-        where: organizationId ? { organizationId } : {},
+        where: scope,
       }),
       this.prisma.mediaDomainRule.findMany({
-        where: organizationId ? { organizationId } : {},
+        where: scope,
         orderBy: { createdAt: 'desc' },
       }),
     ]);
@@ -866,7 +935,11 @@ export class PlatformService {
     });
   }
 
-  async deleteMediaDomain(id: string) {
+  async deleteMediaDomain(id: string, organizationId?: string) {
+    const existing = await this.prisma.mediaDomainRule.findUnique({
+      where: { id },
+    });
+    this.assertWorkspaceRecord(existing, organizationId, 'Media domain rule');
     await this.prisma.mediaDomainRule.delete({ where: { id } });
     return { deleted: true };
   }

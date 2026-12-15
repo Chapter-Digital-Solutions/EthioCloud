@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -12,6 +13,22 @@ import {
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { OrgRoleGuard, RequireRole } from '../auth/guards/org-role.guard';
 import { PlatformService } from './platform.service';
+import {
+  AddMediaDomainDto,
+  CreatePipelineDto,
+  CreatePodDto,
+  CreateSupportTicketDto,
+  CreateToggleDto,
+  CreateVolumeDto,
+  CreateWorkerDto,
+  DiagnoseDeploymentDto,
+  RunQualityCheckDto,
+  RunSecurityScanDto,
+  SampleTraceDto,
+  TestModelRouterDto,
+  UpdateToggleDto,
+  UpsertPrivateLinkDto,
+} from './dto/platform.dto';
 
 @UseGuards(JwtAuthGuard, OrgRoleGuard)
 @Controller('platform')
@@ -26,10 +43,7 @@ export class PlatformController {
 
   @Post('checks/run')
   @RequireRole('OWNER', 'DEVELOPER')
-  runCheck(
-    @Request() req: any,
-    @Body() dto: { projectId: string; checkType: string; branch?: string },
-  ) {
+  runCheck(@Request() req: any, @Body() dto: RunQualityCheckDto) {
     return this.platform.runCheck(req.user.id, req.organizationId, dto);
   }
 
@@ -41,10 +55,7 @@ export class PlatformController {
 
   @Post('traces/sample')
   @RequireRole('OWNER', 'DEVELOPER')
-  sampleTrace(
-    @Request() req: any,
-    @Body() dto: { projectId: string; path?: string; method?: string },
-  ) {
+  sampleTrace(@Request() req: any, @Body() dto: SampleTraceDto) {
     return this.platform.recordSampleTrace(req.user.id, req.organizationId, dto);
   }
 
@@ -68,20 +79,24 @@ export class PlatformController {
 
   @Post('toggles')
   @RequireRole('OWNER', 'DEVELOPER')
-  createToggle(@Request() req: any, @Body() dto: any) {
+  createToggle(@Request() req: any, @Body() dto: CreateToggleDto) {
     return this.platform.createToggle(req.user.id, req.organizationId, dto);
   }
 
   @Patch('toggles/:id')
   @RequireRole('OWNER', 'DEVELOPER')
-  updateToggle(@Param('id') id: string, @Body() dto: any) {
-    return this.platform.updateToggle(id, dto);
+  updateToggle(
+    @Request() req: any,
+    @Param('id') id: string,
+    @Body() dto: UpdateToggleDto,
+  ) {
+    return this.platform.updateToggle(id, dto, req.organizationId);
   }
 
   @Delete('toggles/:id')
   @RequireRole('OWNER', 'DEVELOPER')
-  deleteToggle(@Param('id') id: string) {
-    return this.platform.deleteToggle(id);
+  deleteToggle(@Request() req: any, @Param('id') id: string) {
+    return this.platform.deleteToggle(id, req.organizationId);
   }
 
   @Get('copilot')
@@ -92,7 +107,7 @@ export class PlatformController {
 
   @Post('copilot/diagnose')
   @RequireRole('OWNER', 'DEVELOPER')
-  diagnose(@Request() req: any, @Body() dto: { deploymentId: string }) {
+  diagnose(@Request() req: any, @Body() dto: DiagnoseDeploymentDto) {
     return this.platform.diagnoseFailure(
       req.user.id,
       req.organizationId,
@@ -108,7 +123,7 @@ export class PlatformController {
 
   @Post('security/scan')
   @RequireRole('OWNER', 'DEVELOPER')
-  runScan(@Request() req: any, @Body() dto: { projectId: string }) {
+  runScan(@Request() req: any, @Body() dto: RunSecurityScanDto) {
     return this.platform.runSecurityScan(
       req.user.id,
       req.organizationId,
@@ -124,7 +139,7 @@ export class PlatformController {
 
   @Post('model-router/test')
   @RequireRole('OWNER', 'DEVELOPER')
-  testModelRouter(@Request() req: any, @Body() dto: any) {
+  testModelRouter(@Request() req: any, @Body() dto: TestModelRouterDto) {
     return this.platform.testModelRouter(req.organizationId, dto);
   }
 
@@ -136,26 +151,35 @@ export class PlatformController {
 
   @Post('compute/pods')
   @RequireRole('OWNER', 'DEVELOPER')
-  createPod(@Request() req: any, @Body() dto: any) {
+  createPod(@Request() req: any, @Body() dto: CreatePodDto) {
     return this.platform.createPod(req.organizationId, dto);
   }
 
   @Post('compute/volumes')
   @RequireRole('OWNER', 'DEVELOPER')
-  createVolume(@Request() req: any, @Body() dto: any) {
+  createVolume(@Request() req: any, @Body() dto: CreateVolumeDto) {
     return this.platform.createVolume(req.organizationId, dto);
   }
 
   @Post('compute/workers')
   @RequireRole('OWNER', 'DEVELOPER')
-  createWorker(@Request() req: any, @Body() dto: any) {
+  createWorker(@Request() req: any, @Body() dto: CreateWorkerDto) {
     return this.platform.createWorker(req.user.id, req.organizationId, dto);
   }
 
   @Delete('compute/:kind/:id')
   @RequireRole('OWNER', 'DEVELOPER')
-  deleteCompute(@Param('kind') kind: string, @Param('id') id: string) {
-    return this.platform.deleteCompute(kind, id);
+  deleteCompute(
+    @Request() req: any,
+    @Param('kind') kind: string,
+    @Param('id') id: string,
+  ) {
+    if (!['pod', 'volume', 'worker'].includes(kind)) {
+      throw new BadRequestException(
+        'Invalid compute resource kind. Expected pod, volume, or worker.',
+      );
+    }
+    return this.platform.deleteCompute(kind, id, req.organizationId);
   }
 
   @Get('pipelines')
@@ -166,14 +190,14 @@ export class PlatformController {
 
   @Post('pipelines')
   @RequireRole('OWNER', 'DEVELOPER')
-  createPipeline(@Request() req: any, @Body() dto: any) {
+  createPipeline(@Request() req: any, @Body() dto: CreatePipelineDto) {
     return this.platform.createPipeline(req.organizationId, dto);
   }
 
   @Post('pipelines/:id/retry')
   @RequireRole('OWNER', 'DEVELOPER')
-  retryPipeline(@Param('id') id: string) {
-    return this.platform.retryPipeline(id);
+  retryPipeline(@Request() req: any, @Param('id') id: string) {
+    return this.platform.retryPipeline(id, req.organizationId);
   }
 
   @Get('network-media')
@@ -184,20 +208,20 @@ export class PlatformController {
 
   @Post('network-media/private-link')
   @RequireRole('OWNER', 'DEVELOPER')
-  upsertPrivateLink(@Request() req: any, @Body() dto: any) {
+  upsertPrivateLink(@Request() req: any, @Body() dto: UpsertPrivateLinkDto) {
     return this.platform.upsertPrivateLink(req.user.id, req.organizationId, dto);
   }
 
   @Post('network-media/media-domain')
   @RequireRole('OWNER', 'DEVELOPER')
-  addMediaDomain(@Request() req: any, @Body() dto: any) {
+  addMediaDomain(@Request() req: any, @Body() dto: AddMediaDomainDto) {
     return this.platform.addMediaDomain(req.organizationId, dto);
   }
 
   @Delete('network-media/media-domain/:id')
   @RequireRole('OWNER', 'DEVELOPER')
-  deleteMediaDomain(@Param('id') id: string) {
-    return this.platform.deleteMediaDomain(id);
+  deleteMediaDomain(@Request() req: any, @Param('id') id: string) {
+    return this.platform.deleteMediaDomain(id, req.organizationId);
   }
 
   @Get('support')
@@ -208,7 +232,7 @@ export class PlatformController {
 
   @Post('support')
   @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
-  createSupport(@Request() req: any, @Body() dto: any) {
+  createSupport(@Request() req: any, @Body() dto: CreateSupportTicketDto) {
     return this.platform.createSupportTicket(
       req.user.id,
       req.organizationId,

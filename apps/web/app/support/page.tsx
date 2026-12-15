@@ -5,7 +5,7 @@ import { LifeBuoy } from "lucide-react";
 import { ConsoleShell } from "../../components/console/ConsoleShell";
 import { PageContainer } from "../../components/console/PageContainer";
 import { PageHeader } from "../../components/console/PageHeader";
-import { api } from "../../lib/api";
+import { api, getApiErrorMessage } from "../../lib/api";
 import { formatRelativeTime } from "../../lib/format";
 
 interface Ticket {
@@ -25,20 +25,27 @@ export default function HelpDeskPage() {
   const [deploymentId, setDeploymentId] = useState("");
   const [priority, setPriority] = useState("NORMAL");
   const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
 
   const load = useCallback(async () => {
-    const res = await api.get<Ticket[]>("/platform/support");
-    setTickets(Array.isArray(res.data) ? res.data : []);
+    try {
+      setError("");
+      const res = await api.get<Ticket[]>("/platform/support");
+      setTickets(Array.isArray(res.data) ? res.data : []);
+    } catch (err: unknown) {
+      setError(getApiErrorMessage(err, "Failed to load support tickets."));
+    }
   }, []);
 
   useEffect(() => {
-    load();
+    void load();
   }, [load]);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!subject.trim() || !description.trim()) return;
     setSubmitting(true);
+    setError("");
     try {
       await api.post("/platform/support", {
         subject: subject.trim(),
@@ -50,6 +57,8 @@ export default function HelpDeskPage() {
       setDescription("");
       setDeploymentId("");
       await load();
+    } catch (err: unknown) {
+      setError(getApiErrorMessage(err, "Failed to submit support ticket."));
     } finally {
       setSubmitting(false);
     }
@@ -62,6 +71,12 @@ export default function HelpDeskPage() {
           title="Help Desk"
           description="Submit support tickets with optional deployment diagnostics and track responses."
         />
+
+        {error && (
+          <div className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-400">
+            {error}
+          </div>
+        )}
 
         <form
           onSubmit={handleSubmit}

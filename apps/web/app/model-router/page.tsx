@@ -5,7 +5,7 @@ import { Cpu, Zap } from "lucide-react";
 import { ConsoleShell } from "../../components/console/ConsoleShell";
 import { PageContainer } from "../../components/console/PageContainer";
 import { PageHeader } from "../../components/console/PageHeader";
-import { api } from "../../lib/api";
+import { api, getApiErrorMessage } from "../../lib/api";
 import { formatRelativeTime } from "../../lib/format";
 
 interface RouterLog {
@@ -23,21 +23,30 @@ interface RouterLog {
 export default function ModelRouterPage() {
   const [logs, setLogs] = useState<RouterLog[]>([]);
   const [testing, setTesting] = useState(false);
+  const [error, setError] = useState("");
 
   const load = useCallback(async () => {
-    const res = await api.get("/platform/model-router");
-    setLogs(res.data?.logs || []);
+    try {
+      setError("");
+      const res = await api.get("/platform/model-router");
+      setLogs(res.data?.logs || []);
+    } catch (err: unknown) {
+      setError(getApiErrorMessage(err, "Failed to load model router logs."));
+    }
   }, []);
 
   useEffect(() => {
-    load();
+    void load();
   }, [load]);
 
   const runTest = async (simulateFallback: boolean) => {
     setTesting(true);
+    setError("");
     try {
       await api.post("/platform/model-router/test", { simulateFallback });
       await load();
+    } catch (err: unknown) {
+      setError(getApiErrorMessage(err, "Model router request failed."));
     } finally {
       setTesting(false);
     }
@@ -71,6 +80,12 @@ export default function ModelRouterPage() {
             </div>
           }
         />
+
+        {error && (
+          <div className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-400">
+            {error}
+          </div>
+        )}
 
         <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] divide-y divide-[var(--border-hairline)]">
           {logs.length === 0 ? (

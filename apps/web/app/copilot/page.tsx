@@ -5,7 +5,7 @@ import { Bot, Wrench } from "lucide-react";
 import { ConsoleShell } from "../../components/console/ConsoleShell";
 import { PageContainer } from "../../components/console/PageContainer";
 import { PageHeader } from "../../components/console/PageHeader";
-import { api } from "../../lib/api";
+import { api, getApiErrorMessage } from "../../lib/api";
 import { formatRelativeTime } from "../../lib/format";
 
 interface FailedDeploy {
@@ -24,18 +24,25 @@ export default function SemayCopilotPage() {
     suggestedFix: string;
   } | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [error, setError] = useState("");
 
   useEffect(() => {
     api
       .get("/platform/copilot")
-      .then((res) => setFailed(res.data?.failedDeployments || []));
+      .then((res) => setFailed(res.data?.failedDeployments || []))
+      .catch((err: unknown) => {
+        setError(getApiErrorMessage(err, "Failed to load failed deployments."));
+      });
   }, []);
 
   const handleInvestigate = async (deploymentId: string) => {
     setBusyId(deploymentId);
+    setError("");
     try {
       const res = await api.post("/platform/copilot/diagnose", { deploymentId });
       setDiagnosis(res.data);
+    } catch (err: unknown) {
+      setError(getApiErrorMessage(err, "Failed to diagnose deployment."));
     } finally {
       setBusyId(null);
     }
@@ -48,6 +55,12 @@ export default function SemayCopilotPage() {
           title="Semay Copilot"
           description="Automated build-failure investigator that diagnoses root causes and proposes fixes from deployment logs."
         />
+
+        {error && (
+          <div className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-400">
+            {error}
+          </div>
+        )}
 
         {diagnosis && (
           <div className="rounded-md border border-[#0EA5E9]/40 bg-[#0EA5E9]/10 p-5 space-y-2 text-xs">

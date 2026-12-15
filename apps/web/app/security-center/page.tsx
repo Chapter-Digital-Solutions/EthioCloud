@@ -5,7 +5,7 @@ import { ShieldAlert, ShieldCheck, ScanLine } from "lucide-react";
 import { ConsoleShell } from "../../components/console/ConsoleShell";
 import { PageContainer } from "../../components/console/PageContainer";
 import { PageHeader } from "../../components/console/PageHeader";
-import { api } from "../../lib/api";
+import { api, getApiErrorMessage } from "../../lib/api";
 import { formatRelativeTime } from "../../lib/format";
 
 interface AuditFinding {
@@ -23,25 +23,34 @@ export default function SecurityCenterPage() {
   const [reports, setReports] = useState<AuditFinding[]>([]);
   const [projectId, setProjectId] = useState("");
   const [scanning, setScanning] = useState(false);
+  const [error, setError] = useState("");
 
   const load = useCallback(async () => {
-    const res = await api.get("/platform/security");
-    const list = res.data?.projects || [];
-    setProjects(list);
-    setReports(res.data?.reports || []);
-    if (list.length > 0) setProjectId((p) => p || list[0].id);
+    try {
+      setError("");
+      const res = await api.get("/platform/security");
+      const list = res.data?.projects || [];
+      setProjects(list);
+      setReports(res.data?.reports || []);
+      if (list.length > 0) setProjectId((p) => p || list[0].id);
+    } catch (err: unknown) {
+      setError(getApiErrorMessage(err, "Failed to load security audit reports."));
+    }
   }, []);
 
   useEffect(() => {
-    load();
+    void load();
   }, [load]);
 
   const handleScan = async () => {
     if (!projectId) return;
     setScanning(true);
+    setError("");
     try {
       await api.post("/platform/security/scan", { projectId });
       await load();
+    } catch (err: unknown) {
+      setError(getApiErrorMessage(err, "Failed to run security scan."));
     } finally {
       setScanning(false);
     }
@@ -78,6 +87,12 @@ export default function SecurityCenterPage() {
             </div>
           }
         />
+
+        {error && (
+          <div className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-400">
+            {error}
+          </div>
+        )}
 
         <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] divide-y divide-[var(--border-hairline)]">
           {reports.length === 0 ? (

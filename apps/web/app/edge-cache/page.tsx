@@ -5,7 +5,7 @@ import { Globe, RefreshCw } from "lucide-react";
 import { ConsoleShell } from "../../components/console/ConsoleShell";
 import { PageContainer } from "../../components/console/PageContainer";
 import { PageHeader } from "../../components/console/PageHeader";
-import { api } from "../../lib/api";
+import { api, getApiErrorMessage } from "../../lib/api";
 
 interface EdgeCacheStats {
   hitRatioPercent: number;
@@ -23,17 +23,26 @@ export default function EdgeCachePage() {
   const [stats, setStats] = useState<EdgeCacheStats | null>(null);
   const [purging, setPurging] = useState(false);
   const [msg, setMsg] = useState("");
+  const [error, setError] = useState("");
 
   useEffect(() => {
-    api.get<EdgeCacheStats>("/platform/edge-cache").then((res) => setStats(res.data));
+    api
+      .get<EdgeCacheStats>("/platform/edge-cache")
+      .then((res) => setStats(res.data))
+      .catch((err: unknown) => {
+        setError(getApiErrorMessage(err, "Failed to load edge cache metrics."));
+      });
   }, []);
 
   const handlePurge = async () => {
     setPurging(true);
     setMsg("");
+    setError("");
     try {
       const res = await api.post("/platform/edge-cache/purge");
       setMsg(`Global edge cache purged at ${new Date(res.data.purgedAt).toLocaleTimeString()}.`);
+    } catch (err: unknown) {
+      setError(getApiErrorMessage(err, "Failed to purge edge cache."));
     } finally {
       setPurging(false);
     }
@@ -57,6 +66,12 @@ export default function EdgeCachePage() {
             </button>
           }
         />
+
+        {error && (
+          <div className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-400">
+            {error}
+          </div>
+        )}
 
         {msg && (
           <div className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-400">
