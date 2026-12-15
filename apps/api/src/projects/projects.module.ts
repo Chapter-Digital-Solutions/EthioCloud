@@ -11,7 +11,11 @@ import { DatabasesModule } from '../databases/databases.module';
 
 @Module({
   imports: [PrismaModule, DeploymentsModule, BillingModule, DatabasesModule],
-  controllers: [ProjectsController, ProjectInsightsController, TelemetryController],
+  controllers: [
+    ProjectsController,
+    ProjectInsightsController,
+    TelemetryController,
+  ],
   providers: [ProjectsService, ProjectInsightsService],
   exports: [ProjectsService, ProjectInsightsService],
 })

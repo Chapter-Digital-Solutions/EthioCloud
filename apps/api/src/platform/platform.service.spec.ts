@@ -56,9 +56,9 @@ describe('PlatformService (Workspace Isolation & Hardened Compute)', () => {
     await expect(
       svc.updateToggle('tog-1', { enabled: false }, 'org-attacker-b'),
     ).rejects.toThrow(NotFoundException);
-    await expect(
-      svc.deleteToggle('tog-1', 'org-attacker-b'),
-    ).rejects.toThrow(NotFoundException);
+    await expect(svc.deleteToggle('tog-1', 'org-attacker-b')).rejects.toThrow(
+      NotFoundException,
+    );
     await expect(
       svc.deleteCompute('pod', 'pod-1', 'org-attacker-b'),
     ).rejects.toThrow(NotFoundException);
@@ -68,9 +68,9 @@ describe('PlatformService (Workspace Isolation & Hardened Compute)', () => {
     await expect(
       svc.deleteCompute('worker', 'wrk-1', 'org-attacker-b'),
     ).rejects.toThrow(NotFoundException);
-    await expect(
-      svc.retryPipeline('pipe-1', 'org-attacker-b'),
-    ).rejects.toThrow(NotFoundException);
+    await expect(svc.retryPipeline('pipe-1', 'org-attacker-b')).rejects.toThrow(
+      NotFoundException,
+    );
     await expect(
       svc.deleteMediaDomain('med-1', 'org-attacker-b'),
     ).rejects.toThrow(NotFoundException);

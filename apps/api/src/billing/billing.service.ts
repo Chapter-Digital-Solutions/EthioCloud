@@ -257,12 +257,12 @@ export class BillingService implements OnModuleInit {
     const cfg = this.getTelebirrConfig();
     return Boolean(
       cfg.fabricAppId &&
-        cfg.fabricAppId !== 'sandbox-mock' &&
-        cfg.appSecret &&
-        cfg.appSecret !== 'sandbox-mock' &&
-        cfg.merchantAppId &&
-        cfg.merchantCode &&
-        cfg.privateKey,
+      cfg.fabricAppId !== 'sandbox-mock' &&
+      cfg.appSecret &&
+      cfg.appSecret !== 'sandbox-mock' &&
+      cfg.merchantAppId &&
+      cfg.merchantCode &&
+      cfg.privateKey,
     );
   }
 
@@ -483,7 +483,9 @@ export class BillingService implements OnModuleInit {
     const data: any = await res.json().catch(() => ({}));
     if (!res.ok || !data?.token) {
       throw new BadRequestException(
-        data?.errorMsg || data?.message || 'Failed to obtain Telebirr Fabric token.',
+        data?.errorMsg ||
+          data?.message ||
+          'Failed to obtain Telebirr Fabric token.',
       );
     }
     return data.token;
@@ -551,7 +553,9 @@ export class BillingService implements OnModuleInit {
     const prepayId: string | undefined = data?.biz_content?.prepay_id;
     if (!res.ok || data?.result !== 'SUCCESS' || !prepayId) {
       throw new BadRequestException(
-        data?.msg || data?.errorMsg || 'Failed to initialize Telebirr checkout session.',
+        data?.msg ||
+          data?.errorMsg ||
+          'Failed to initialize Telebirr checkout session.',
       );
     }
 
@@ -562,7 +566,10 @@ export class BillingService implements OnModuleInit {
       prepay_id: prepayId,
       timestamp,
     };
-    const checkoutSign = this.signTelebirrPayload(rawRequestParams, cfg.privateKey);
+    const checkoutSign = this.signTelebirrPayload(
+      rawRequestParams,
+      cfg.privateKey,
+    );
     const query = new URLSearchParams({
       ...rawRequestParams,
       sign: checkoutSign,
@@ -795,11 +802,10 @@ export class BillingService implements OnModuleInit {
     const data: any = await response.json().catch(() => ({}));
 
     if (isV2) {
-      const st = String(
-        data?.status || data?.data?.status || '',
-      ).toLowerCase();
+      const st = String(data?.status || data?.data?.status || '').toLowerCase();
       const ok =
-        response.ok && (st === 'success' || st === 'succeeded' || st === 'paid');
+        response.ok &&
+        (st === 'success' || st === 'succeeded' || st === 'paid');
       return {
         ok,
         reference: data?.data?.reference || data?.reference || null,
@@ -1104,7 +1110,8 @@ export class BillingService implements OnModuleInit {
     return (
       res.ok &&
       data?.result === 'SUCCESS' &&
-      String(data?.biz_content?.order_status || '').toUpperCase() === 'PAY_SUCCESS'
+      String(data?.biz_content?.order_status || '').toUpperCase() ===
+        'PAY_SUCCESS'
     );
   }
 

@@ -65,7 +65,8 @@ export class AppController {
     }
     return {
       sent: true,
-      message: 'Your inquiry has been received. We will respond within one business day.',
+      message:
+        'Your inquiry has been received. We will respond within one business day.',
     };
   }
 }

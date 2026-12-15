@@ -144,7 +144,9 @@ describe('ProjectsService Database Attach Ordering', () => {
     ]);
 
     const prismaMock: any = {
-      user: { findUnique: jest.fn().mockResolvedValue({ id: 'user-1', role: 'USER' }) },
+      user: {
+        findUnique: jest.fn().mockResolvedValue({ id: 'user-1', role: 'USER' }),
+      },
       project: {
         findMany: jest.fn().mockResolvedValue([
           {
@@ -176,7 +178,9 @@ describe('ProjectsService Database Attach Ordering', () => {
     };
 
     const appRunnerMock: any = {
-      getContainerLogs: jest.fn().mockResolvedValue(['2026-12-06T12:00:00Z server listening']),
+      getContainerLogs: jest
+        .fn()
+        .mockResolvedValue(['2026-12-06T12:00:00Z server listening']),
     };
 
     const svc = new ProjectsService(
@@ -192,7 +196,12 @@ describe('ProjectsService Database Attach Ordering', () => {
     expect(overview.monitoring.activeContainers).toBe(1);
     expect(overview.resources.cpuPercent).toBe(10);
 
-    const summary = await svc.getMetricsSummary('user-1', '24h', 'all', 'org-1');
+    const summary = await svc.getMetricsSummary(
+      'user-1',
+      '24h',
+      'all',
+      'org-1',
+    );
     expect(findMetricMock).toHaveBeenCalledWith(
       expect.objectContaining({
         orderBy: { createdAt: 'desc' },

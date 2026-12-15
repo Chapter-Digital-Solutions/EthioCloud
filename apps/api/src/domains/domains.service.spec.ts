@@ -262,7 +262,11 @@ describe('DomainsService & ProxyService (Domains, SSL Modes, Redirects)', () => 
           },
         }),
         update: jest.fn(({ data }) =>
-          Promise.resolve({ id: 'dom-pub-1', domain: 'www.myshop.com', ...data }),
+          Promise.resolve({
+            id: 'dom-pub-1',
+            domain: 'www.myshop.com',
+            ...data,
+          }),
         ),
       },
     } as any;
@@ -328,7 +332,12 @@ describe('DomainsService & ProxyService (Domains, SSL Modes, Redirects)', () => 
 
     // Self-redirect with explicit port must be rejected
     await expect(
-      svc.setRedirect('u1', 'dom-sec-1', 'https://app.myshop.com:8443/home', 301),
+      svc.setRedirect(
+        'u1',
+        'dom-sec-1',
+        'https://app.myshop.com:8443/home',
+        301,
+      ),
     ).rejects.toThrow(BadRequestException);
     expect(proxy.registerRedirect).not.toHaveBeenCalled();
   });

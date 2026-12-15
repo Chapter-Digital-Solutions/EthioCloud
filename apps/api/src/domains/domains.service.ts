@@ -437,7 +437,11 @@ export class DomainsService implements OnModuleInit {
           .toLowerCase();
       }
     }
-    if (!cleanTarget || !normalizedHost || normalizedHost === record.domain.toLowerCase()) {
+    if (
+      !cleanTarget ||
+      !normalizedHost ||
+      normalizedHost === record.domain.toLowerCase()
+    ) {
       throw new BadRequestException(
         'Please provide a valid target domain different from the source domain.',
       );

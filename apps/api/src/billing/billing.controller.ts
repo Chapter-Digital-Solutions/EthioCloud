@@ -100,7 +100,11 @@ export class BillingController {
     @Body() body: any,
     @Headers() headers: Record<string, string | string[] | undefined>,
   ) {
-    return this.billingService.handleTelebirrWebhook(req.rawBody, body, headers);
+    return this.billingService.handleTelebirrWebhook(
+      req.rawBody,
+      body,
+      headers,
+    );
   }
 
   @Post('webhooks/telebirr')
@@ -110,6 +114,10 @@ export class BillingController {
     @Body() body: any,
     @Headers() headers: Record<string, string | string[] | undefined>,
   ) {
-    return this.billingService.handleTelebirrWebhook(req.rawBody, body, headers);
+    return this.billingService.handleTelebirrWebhook(
+      req.rawBody,
+      body,
+      headers,
+    );
   }
 }

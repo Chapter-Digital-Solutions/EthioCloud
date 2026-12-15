@@ -56,7 +56,11 @@ export class PlatformController {
   @Post('traces/sample')
   @RequireRole('OWNER', 'DEVELOPER')
   sampleTrace(@Request() req: any, @Body() dto: SampleTraceDto) {
-    return this.platform.recordSampleTrace(req.user.id, req.organizationId, dto);
+    return this.platform.recordSampleTrace(
+      req.user.id,
+      req.organizationId,
+      dto,
+    );
   }
 
   @Get('edge-cache')
@@ -209,7 +213,11 @@ export class PlatformController {
   @Post('network-media/private-link')
   @RequireRole('OWNER', 'DEVELOPER')
   upsertPrivateLink(@Request() req: any, @Body() dto: UpsertPrivateLinkDto) {
-    return this.platform.upsertPrivateLink(req.user.id, req.organizationId, dto);
+    return this.platform.upsertPrivateLink(
+      req.user.id,
+      req.organizationId,
+      dto,
+    );
   }
 
   @Post('network-media/media-domain')

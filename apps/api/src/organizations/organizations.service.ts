@@ -442,7 +442,8 @@ export class OrganizationsService {
     const data: Record<string, any> = {};
     if (dto.name !== undefined) {
       const clean = dto.name.trim();
-      if (!clean) throw new BadRequestException('Workspace name cannot be empty.');
+      if (!clean)
+        throw new BadRequestException('Workspace name cannot be empty.');
       data.name = clean;
     }
     if (dto.slug !== undefined) {
@@ -451,7 +452,8 @@ export class OrganizationsService {
         .toLowerCase()
         .replace(/[^a-z0-9-]+/g, '-')
         .replace(/^-|-$/g, '');
-      if (!cleanSlug) throw new BadRequestException('Valid workspace slug is required.');
+      if (!cleanSlug)
+        throw new BadRequestException('Valid workspace slug is required.');
       const existing = await this.prisma.organization.findFirst({
         where: { slug: cleanSlug, NOT: { id: orgId } },
       });

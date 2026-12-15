@@ -121,7 +121,10 @@ export class AdminService {
       actorUserId: adminId,
       category: 'admin',
       action: status === 'SUSPENDED' ? 'USER_SUSPENDED' : 'USER_ACTIVATED',
-      title: status === 'SUSPENDED' ? 'User suspended by admin' : 'User activated by admin',
+      title:
+        status === 'SUSPENDED'
+          ? 'User suspended by admin'
+          : 'User activated by admin',
       subtitle: `${updated.email} -> ${status}`,
     });
     return updated;

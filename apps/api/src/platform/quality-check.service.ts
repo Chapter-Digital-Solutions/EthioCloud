@@ -149,7 +149,7 @@ export class QualityCheckService {
   }
 
   private gitToken(project: any): string | null {
-    const account = (project.owner as any)?.accounts?.find(
+    const account = project.owner?.accounts?.find(
       (a: any) => a.provider?.toUpperCase() === 'GITHUB',
     );
     if (!account?.accessToken) return null;
@@ -194,22 +194,20 @@ export class QualityCheckService {
 
     for (const attempt of attempts) {
       const argSets = [
-        [
-          'clone',
-          '--depth',
-          '1',
-          '-b',
-          branch,
-          project.repositoryUrl,
-          workDir,
-        ],
+        ['clone', '--depth', '1', '-b', branch, project.repositoryUrl, workDir],
         ['clone', '--depth', '1', project.repositoryUrl, workDir],
       ];
       for (const args of argSets) {
         this.safeRemoveDir(workDir);
         fs.mkdirSync(workDir, { recursive: true });
         try {
-          await this.exec('git', args, this.rootDir, attempt.env, CLONE_TIMEOUT_MS);
+          await this.exec(
+            'git',
+            args,
+            this.rootDir,
+            attempt.env,
+            CLONE_TIMEOUT_MS,
+          );
           return;
         } catch (err: any) {
           const detail = err?.message || String(err);
@@ -244,13 +242,16 @@ export class QualityCheckService {
     if (hasPackageJson) {
       let pkg: any = {};
       try {
-        pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+        pkg = JSON.parse(
+          fs.readFileSync(path.join(dir, 'package.json'), 'utf8'),
+        );
       } catch {
         return { skipped: 'Not run: package.json is not valid JSON.' };
       }
       const scripts = pkg.scripts || {};
       const hasLock = fs.existsSync(path.join(dir, 'package-lock.json'));
-      let install = project.installCommand || (hasLock ? 'npm ci' : 'npm install');
+      let install =
+        project.installCommand || (hasLock ? 'npm ci' : 'npm install');
       if (install.trim() === 'npm ci' && !hasLock) install = 'npm install';
       if (install.trim() === 'npm ci' || install.trim() === 'npm install') {
         install = `${install.trim()} --no-audit --no-fund`;
@@ -277,13 +278,12 @@ export class QualityCheckService {
         const hasEslintConfig = fs
           .readdirSync(dir)
           .some(
-            (f) =>
-              f.startsWith('.eslintrc') ||
-              f.startsWith('eslint.config.'),
+            (f) => f.startsWith('.eslintrc') || f.startsWith('eslint.config.'),
           );
         if (!hasLintScript && !hasEslintConfig) {
           return {
-            skipped: 'Not run: this project has no lint script and no ESLint config.',
+            skipped:
+              'Not run: this project has no lint script and no ESLint config.',
           };
         }
         return {
@@ -351,9 +351,7 @@ export class QualityCheckService {
       .replace(/\\/g, '/')
       .replace(/^\/+|\/+$/g, '');
     const workPath =
-      cleanRoot && cleanRoot !== '.'
-        ? `/tmp/work/${cleanRoot}`
-        : '/tmp/work';
+      cleanRoot && cleanRoot !== '.' ? `/tmp/work/${cleanRoot}` : '/tmp/work';
     const isPython = plan.image.startsWith('python:');
     const cacheMount = isPython
       ? 'semay_pip_cache:/root/.cache/pip'
@@ -404,7 +402,9 @@ export class QualityCheckService {
     ];
 
     return new Promise((resolve, reject) => {
-      const child = spawn('docker', args, { stdio: ['ignore', 'pipe', 'pipe'] });
+      const child = spawn('docker', args, {
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
       let output = '';
       const append = (chunk: Buffer) => {
         output += chunk.toString();
@@ -477,7 +477,12 @@ export class QualityCheckService {
     timeoutMs = CLONE_TIMEOUT_MS,
   ): Promise<void> {
     return new Promise((resolve, reject) => {
-      const child = spawn(command, args, { cwd, shell: false, stdio: 'pipe', env });
+      const child = spawn(command, args, {
+        cwd,
+        shell: false,
+        stdio: 'pipe',
+        env,
+      });
       let stderr = '';
       child.stderr?.on('data', (d) => {
         stderr += d.toString();
