@@ -18,12 +18,12 @@
 - **FR-C-04**: Users can permanently delete their own account (`DELETE /api/v1/auth/account`), revoking active refresh tokens and cascading owned data.
 
 ### 2.2 Application & Service Deployments
-- **FR-C-05**: Users can create projects from Git repositories, local uploads, or starter templates (`/templates`), and configure encrypted environment variables.
-- **FR-C-06**: Builds execute asynchronously via BullMQ workers with a hard 10-minute timeout, live log streaming, and plain-English failure diagnostics (`failureReason`).
-- **FR-C-07**: Users can trigger redeploys, roll back to previous builds, inspect runtime/build logs, and view container CPU/Memory metrics (`/monitoring`).
+- **FR-C-05**: Users can create projects from Git repositories, validated ZIP archive uploads (`POST /api/v1/projects/:id/deploy-zip` / upload flow with Zip Slip and file-type/size checks), or starter templates (`/templates`), and configure encrypted environment variables, project tags (filter/add/edit/remove), and non-destructive project archiving/unarchiving.
+- **FR-C-06**: Builds execute asynchronously via BullMQ workers with a hard 10-minute timeout, live log streaming, automatic production Dockerfile generation for Node.js, Python (FastAPI/Django/Flask), PHP (Laravel/PHP), Java (Spring Boot), Go, and .NET/ASP.NET Core (with custom build/start command overrides and custom Dockerfile support), and plain-English failure diagnostics (`failureReason`).
+- **FR-C-07**: Users can trigger redeploys, roll back to previous builds, scale service replica counts manually with per-replica CPU/RAM limits, health checks, and Caddy round-robin load balancing, inspect runtime/build logs, and view container CPU/Memory metrics (`/monitoring`).
 
 ### 2.3 Managed Databases & Backups
-- **FR-C-08**: Users can provision isolated Dockerized database instances (`POSTGRES`, `MYSQL`, `MONGODB`, `REDIS`) with encrypted credentials and `DATABASE_URL` / `REDIS_URL` injection into projects.
+- **FR-C-08**: Database instances (`DatabaseInstance` supporting `POSTGRES`, `MYSQL`, `MONGODB`, `REDIS`) belong to a workspace (`Organization`) rather than a single project, feature encrypted credentials, and can be attached to multiple projects within the same workspace (`POST /api/v1/databases/:id/attach`) for `DATABASE_URL` / `REDIS_URL` injection.
 - **FR-C-09**: Users can start, stop, restart, and resize database CPU/memory limits, and configure IP whitelists.
 - **FR-C-10**: Users can create on-demand database backups stored in MinIO (`semay-db-backups`) and restore a live database from any saved backup (`POST /api/v1/databases/:id/backups/:backupId/restore`).
 
@@ -34,7 +34,7 @@
 
 ### 2.5 Teams, Billing & Notifications
 - **FR-C-14**: Organization owners can invite members (`DEVELOPER`, `VIEWER`), update member roles, and revoke invitations (`/teams`).
-- **FR-C-15**: Organizations have usage tracking, plan limits, and Chapa ETB checkout integration (`/billing`).
+- **FR-C-15**: Organizations have workspace-scoped usage tracking, plan limits, Chapa and Telebirr Direct ETB checkout integrations, subscription cancellation (`POST /api/v1/billing/cancel`), downloadable PDF/HTML invoices (`GET /api/v1/billing/invoices` and `GET /api/v1/billing/invoices/:id/download`), and automated `PAST_DUE` 3-day grace-period reconciliation before downgrading to Free (`/billing`).
 - **FR-C-16**: Users receive deployment and platform alerts in `/notifications` and can inspect organization activity in `/audit-logs`.
 
 ---

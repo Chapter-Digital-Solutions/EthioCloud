@@ -4,6 +4,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  OnModuleDestroy,
   OnModuleInit,
   Optional,
   UnauthorizedException,
@@ -13,6 +14,11 @@ import { PrismaService } from '../common/prisma/prisma.service';
 import { CreateCheckoutDto } from './dto/create-checkout.dto';
 import { workspaceWhere } from '../common/workspace/workspace-scope';
 import { ActivityService } from '../activity/activity.service';
+import {
+  buildInvoiceHtml,
+  buildInvoicePdfBuffer,
+  InvoiceDocumentData,
+} from './invoice-pdf.util';
 
 export interface PlanDefinition {
   id: string;
@@ -63,13 +69,19 @@ export const DEFAULT_PLANS: PlanDefinition[] = [
 ];
 
 @Injectable()
-export class BillingService implements OnModuleInit {
+export class BillingService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(BillingService.name);
+  private reconcileTimer: NodeJS.Timeout | null = null;
 
   constructor(
     private readonly prisma: PrismaService,
     @Optional() private readonly activity?: ActivityService,
   ) {}
+
+  private getGracePeriodDays(): number {
+    const raw = Number(process.env.BILLING_GRACE_DAYS || 3);
+    return Number.isFinite(raw) && raw >= 0 ? raw : 3;
+  }
 
   async onModuleInit() {
     try {
@@ -77,6 +89,148 @@ export class BillingService implements OnModuleInit {
     } catch (err: any) {
       this.logger.warn(`Failed to seed default plans: ${err.message}`);
     }
+
+    if (
+      process.env.NODE_ENV !== 'test' &&
+      process.env.JEST_WORKER_ID === undefined &&
+      process.env.BILLING_RECONCILE_ENABLED !== 'false'
+    ) {
+      const intervalMs = Number(
+        process.env.BILLING_RECONCILE_INTERVAL_MS || 60 * 60 * 1000,
+      );
+      this.reconcileTimer = setInterval(() => {
+        this.reconcileExpiredSubscriptions().catch((err) =>
+          this.logger.warn(
+            `Subscription grace-period sweep failed: ${err?.message || err}`,
+          ),
+        );
+      }, intervalMs);
+      // Initial non-blocking reconciliation pass shortly after boot
+      void this.reconcileExpiredSubscriptions().catch(() => {});
+    }
+  }
+
+  onModuleDestroy() {
+    if (this.reconcileTimer) {
+      clearInterval(this.reconcileTimer);
+      this.reconcileTimer = null;
+    }
+  }
+
+  async reconcileExpiredSubscriptions(now = new Date()): Promise<{
+    movedToPastDue: number;
+    downgradedAfterGrace: number;
+  }> {
+    if (
+      typeof this.prisma.subscription?.findMany !== 'function' ||
+      typeof this.prisma.subscription?.update !== 'function'
+    ) {
+      return { movedToPastDue: 0, downgradedAfterGrace: 0 };
+    }
+
+    const graceMs = this.getGracePeriodDays() * 24 * 60 * 60 * 1000;
+    let movedToPastDue = 0;
+    let downgradedAfterGrace = 0;
+
+    // 1. Move expired ACTIVE paid subscriptions into PAST_DUE grace period
+    const expiredActive = await this.prisma.subscription.findMany({
+      where: {
+        planId: { not: 'free' },
+        status: 'ACTIVE',
+        currentPeriodEnd: { lt: now },
+      },
+    });
+
+    for (const sub of expiredActive) {
+      const baseEnd = sub.currentPeriodEnd
+        ? new Date(sub.currentPeriodEnd)
+        : now;
+      const graceEnds = new Date(baseEnd.getTime() + graceMs);
+
+      await this.prisma.subscription.update({
+        where: { id: sub.id },
+        data: {
+          status: 'PAST_DUE',
+          gracePeriodEndsAt: graceEnds,
+        },
+      });
+      movedToPastDue++;
+
+      void this.activity?.recordAudit({
+        organizationId: sub.organizationId ?? null,
+        actorUserId: sub.userId,
+        category: 'billing',
+        action: 'SUBSCRIPTION_PAST_DUE',
+        title: `Subscription entered PAST_DUE grace period (${sub.planId})`,
+        subtitle: `Renew before ${graceEnds.toISOString().slice(0, 10)} to retain plan quotas.`,
+      });
+      if (sub.organizationId) {
+        void this.activity?.notifyWorkspace({
+          organizationId: sub.organizationId,
+          category: 'billing',
+          title: `Billing renewal overdue (${sub.planId})`,
+          subtitle: `Your workspace is in a ${this.getGracePeriodDays()}-day grace period ending ${graceEnds.toLocaleDateString()}.`,
+        });
+      } else {
+        void this.activity?.notifyUser({
+          userId: sub.userId,
+          category: 'billing',
+          title: `Billing renewal overdue (${sub.planId})`,
+          subtitle: `Renew before ${graceEnds.toLocaleDateString()} to avoid downgrade to Free tier.`,
+        });
+      }
+    }
+
+    // 2. Downgrade PAST_DUE subscriptions whose grace period has expired
+    const pastDueSubs = await this.prisma.subscription.findMany({
+      where: {
+        planId: { not: 'free' },
+        status: 'PAST_DUE',
+      },
+    });
+
+    for (const sub of pastDueSubs) {
+      const graceEnds = sub.gracePeriodEndsAt
+        ? new Date(sub.gracePeriodEndsAt)
+        : sub.currentPeriodEnd
+          ? new Date(new Date(sub.currentPeriodEnd).getTime() + graceMs)
+          : now;
+      if (graceEnds.getTime() >= now.getTime()) {
+        continue;
+      }
+
+      const previousPlan = sub.planId;
+      await this.prisma.subscription.update({
+        where: { id: sub.id },
+        data: {
+          planId: 'free',
+          status: 'CANCELLED',
+          provider: 'FREE',
+          gracePeriodEndsAt: null,
+          cancelledAt: now,
+        },
+      });
+      downgradedAfterGrace++;
+
+      void this.activity?.recordAudit({
+        organizationId: sub.organizationId ?? null,
+        actorUserId: sub.userId,
+        category: 'billing',
+        action: 'SUBSCRIPTION_DOWNGRADED_AFTER_GRACE',
+        title: `Downgraded ${previousPlan} subscription after grace period`,
+        subtitle: 'Moved to Free tier after unpaid grace window elapsed.',
+      });
+      if (sub.organizationId) {
+        void this.activity?.notifyWorkspace({
+          organizationId: sub.organizationId,
+          category: 'billing',
+          title: 'Workspace downgraded to Free plan',
+          subtitle: `Your ${previousPlan} grace period elapsed. Upgrade anytime in Billing.`,
+        });
+      }
+    }
+
+    return { movedToPastDue, downgradedAfterGrace };
   }
 
   async seedDefaultPlans() {
@@ -118,6 +272,8 @@ export class BillingService implements OnModuleInit {
       provider: string;
       currentPeriodStart?: Date;
       currentPeriodEnd: Date | null;
+      gracePeriodEndsAt?: Date | null;
+      cancelledAt?: Date | null;
     },
     includePlan = false,
   ) {
@@ -204,11 +360,23 @@ export class BillingService implements OnModuleInit {
       });
     }
 
-    // If a paid subscription has expired, fall back to free plan limits
+    // If a paid subscription has expired outside any active PAST_DUE grace period, fall back to free plan limits
+    const graceMs = this.getGracePeriodDays() * 24 * 60 * 60 * 1000;
+    const inActiveGrace =
+      sub.status === 'PAST_DUE' &&
+      (sub.gracePeriodEndsAt
+        ? new Date(sub.gracePeriodEndsAt).getTime() >= Date.now()
+        : Boolean(
+            sub.currentPeriodEnd &&
+            new Date(sub.currentPeriodEnd).getTime() + graceMs >= Date.now(),
+          ));
+
     if (
       sub.planId !== 'free' &&
+      !inActiveGrace &&
       (sub.status !== 'ACTIVE' ||
-        (sub.currentPeriodEnd && sub.currentPeriodEnd.getTime() < Date.now()))
+        (sub.currentPeriodEnd &&
+          new Date(sub.currentPeriodEnd).getTime() < Date.now()))
     ) {
       const freePlan = await this.prisma.plan.findUnique({
         where: { id: 'free' },
@@ -298,6 +466,8 @@ export class BillingService implements OnModuleInit {
         provider: sub.provider,
         currentPeriodStart: sub.currentPeriodStart,
         currentPeriodEnd: sub.currentPeriodEnd,
+        gracePeriodEndsAt: sub.gracePeriodEndsAt ?? null,
+        cancelledAt: sub.cancelledAt ?? null,
       },
       plan: sub.plan,
       usage: {
@@ -612,6 +782,8 @@ export class BillingService implements OnModuleInit {
           provider: 'FREE',
           currentPeriodStart: new Date(),
           currentPeriodEnd: null,
+          gracePeriodEndsAt: null,
+          cancelledAt: null,
         },
         true,
       );
@@ -931,6 +1103,8 @@ export class BillingService implements OnModuleInit {
         provider: tx.provider,
         currentPeriodStart: periodStart,
         currentPeriodEnd: periodEnd,
+        gracePeriodEndsAt: null,
+        cancelledAt: null,
       },
     );
 
@@ -1261,6 +1435,175 @@ export class BillingService implements OnModuleInit {
       status: tx.status,
       planId: tx.planId,
       provider: tx.provider,
+    };
+  }
+
+  async cancelSubscription(userId: string, organizationId?: string) {
+    const sub = await this.getOrCreateSubscription(userId, organizationId);
+    if (sub.planId === 'free' || sub.effectivePlanId === 'free') {
+      throw new BadRequestException(
+        'Workspace is already on the Free plan and has no active paid subscription to cancel.',
+      );
+    }
+
+    const cancelledAt = new Date();
+    const updated = await this.prisma.subscription.update({
+      where: { id: sub.id },
+      data: {
+        status: 'CANCELLED',
+        gracePeriodEndsAt: null,
+        cancelledAt,
+      },
+      include: { plan: true },
+    });
+
+    void this.activity?.recordAudit({
+      organizationId: sub.organizationId ?? organizationId ?? null,
+      actorUserId: userId,
+      category: 'billing',
+      action: 'SUBSCRIPTION_CANCELLED',
+      title: `Cancelled ${sub.planId} subscription`,
+      subtitle: 'Workspace reverted to Free plan limits.',
+    });
+
+    if (organizationId) {
+      void this.activity?.notifyWorkspace({
+        organizationId,
+        category: 'billing',
+        title: `Subscription cancelled (${sub.planId})`,
+        subtitle: 'Workspace quotas have been reverted to the Free plan.',
+      });
+    } else {
+      void this.activity?.notifyUser({
+        userId,
+        category: 'billing',
+        title: `Subscription cancelled (${sub.planId})`,
+        subtitle: 'Your quotas have been reverted to the Free plan.',
+      });
+    }
+
+    return {
+      cancelled: true,
+      cancelledAt: cancelledAt.toISOString(),
+      previousPlanId: sub.planId,
+      effectivePlanId: 'free',
+      subscription: updated,
+    };
+  }
+
+  private formatInvoiceNumber(tx: {
+    id: string;
+    txRef: string;
+    createdAt: Date;
+  }): string {
+    const d = new Date(tx.createdAt || Date.now());
+    const ym = `${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+    const short = tx.txRef
+      .replace(/^semay-/i, '')
+      .slice(0, 8)
+      .toUpperCase();
+    return `INV-${ym}-${short || tx.id.slice(0, 8).toUpperCase()}`;
+  }
+
+  async listInvoices(userId: string, organizationId?: string) {
+    const rows = await this.prisma.paymentTransaction.findMany({
+      where: organizationId
+        ? { organizationId, status: 'SUCCESS' }
+        : { userId, status: 'SUCCESS' },
+      include: { plan: { select: { name: true } } },
+      orderBy: { createdAt: 'desc' },
+      take: 50,
+    });
+
+    return rows.map((tx: any) => ({
+      id: tx.id,
+      invoiceNumber: this.formatInvoiceNumber(tx),
+      txRef: tx.txRef,
+      planId: tx.planId,
+      planName: tx.plan?.name || tx.planId,
+      amountEtb: tx.amountEtb,
+      currency: tx.currency,
+      provider: tx.provider,
+      providerReference: tx.chapaReference || null,
+      issuedAt: tx.verifiedAt || tx.createdAt,
+      downloadUrl: `/api/v1/billing/invoices/${tx.id}/download`,
+    }));
+  }
+
+  async getInvoiceDownload(
+    userId: string,
+    invoiceOrTxId: string,
+    organizationId?: string,
+    format: 'pdf' | 'html' = 'pdf',
+  ): Promise<{
+    buffer: Buffer;
+    contentType: string;
+    filename: string;
+    invoiceNumber: string;
+  }> {
+    const scopeWhere = organizationId
+      ? {
+          OR: [{ organizationId }, { userId, organizationId: null }],
+        }
+      : { userId };
+
+    const tx: any = await this.prisma.paymentTransaction.findFirst({
+      where: {
+        AND: [
+          scopeWhere,
+          { OR: [{ id: invoiceOrTxId }, { txRef: invoiceOrTxId }] },
+        ],
+      },
+      include: {
+        plan: true,
+        user: { select: { firstName: true, lastName: true, email: true } },
+        organization: { select: { name: true } },
+      },
+    });
+
+    if (!tx) {
+      throw new NotFoundException(`Invoice '${invoiceOrTxId}' not found.`);
+    }
+    if (tx.status !== 'SUCCESS') {
+      throw new BadRequestException(
+        `Invoice download is only available for settled transactions (current status: ${tx.status}).`,
+      );
+    }
+
+    const invoiceNumber = this.formatInvoiceNumber(tx);
+    const data: InvoiceDocumentData = {
+      invoiceNumber,
+      txRef: tx.txRef,
+      provider: tx.provider,
+      providerReference: tx.chapaReference || 'Verified',
+      planName: tx.plan?.name || tx.planId,
+      planId: tx.planId,
+      amountEtb: tx.amountEtb,
+      currency: tx.currency || 'ETB',
+      status: tx.status,
+      issuedAt: new Date(tx.verifiedAt || tx.createdAt || Date.now()),
+      workspaceName: tx.organization?.name || 'Personal Workspace',
+      customerName:
+        `${tx.user?.firstName || ''} ${tx.user?.lastName || ''}`.trim() ||
+        'Semay Customer',
+      customerEmail: tx.user?.email || '',
+    };
+
+    if (format === 'html') {
+      const html = buildInvoiceHtml(data);
+      return {
+        buffer: Buffer.from(html, 'utf8'),
+        contentType: 'text/html; charset=utf-8',
+        filename: `semay-invoice-${tx.txRef}.html`,
+        invoiceNumber,
+      };
+    }
+
+    return {
+      buffer: buildInvoicePdfBuffer(data),
+      contentType: 'application/pdf',
+      filename: `semay-invoice-${tx.txRef}.pdf`,
+      invoiceNumber,
     };
   }
 }

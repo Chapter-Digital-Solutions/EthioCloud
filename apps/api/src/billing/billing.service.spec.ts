@@ -351,4 +351,198 @@ describe('BillingService (Plan Limits & Chapa Sandbox Webhook)', () => {
       service.assertCanCreateProject('user-1', 1024, 0.5, 'org-2'),
     ).rejects.toThrow(ForbiddenException);
   });
+
+  it('cancels an active paid subscription and reverts effective workspace limits to Free', async () => {
+    await expect(
+      service.cancelSubscription('user-1', 'org-1'),
+    ).rejects.toThrow();
+
+    const checkout = await service.initiateCheckout(
+      'user-1',
+      { planId: 'pro', provider: 'TELEBIRR' },
+      'org-1',
+    );
+    await service.simulateSandboxPayment('user-1', checkout.txRef!, 'org-1');
+
+    const cancelled = await service.cancelSubscription('user-1', 'org-1');
+    expect(cancelled).toMatchObject({
+      cancelled: true,
+      previousPlanId: 'pro',
+      effectivePlanId: 'free',
+    });
+
+    const summary = await service.getSubscriptionSummary('user-1', 'org-1');
+    expect(summary.subscription.status).toBe('CANCELLED');
+    expect(summary.plan.id).toBe('free');
+    await expect(
+      service.assertCanCreateProject('user-1', 1024, 0.5, 'org-1'),
+    ).rejects.toThrow(ForbiddenException);
+  });
+
+  it('transitions expired ACTIVE subscriptions to PAST_DUE with 3-day grace, then downgrades after expiry', async () => {
+    const now = new Date('2026-12-15T12:00:00.000Z');
+    const expiredPeriodEnd = new Date('2026-12-14T12:00:00.000Z');
+    const expiredGraceEnd = new Date('2026-12-15T11:00:00.000Z');
+    const prismaAny = (service as any).prisma;
+
+    const origSubFindMany = prismaAny.subscription.findMany;
+    const origSubUpdate = prismaAny.subscription.update;
+    const origSubFindFirst = prismaAny.subscription.findFirst;
+
+    const activeExpiredRow = {
+      id: 'sub-past-due-1',
+      userId: 'user-grace',
+      organizationId: 'org-grace',
+      planId: 'starter',
+      status: 'ACTIVE',
+      provider: 'CHAPA',
+      currentPeriodEnd: expiredPeriodEnd,
+      gracePeriodEndsAt: null,
+      cancelledAt: null,
+      plan: {
+        id: 'starter',
+        name: 'Starter',
+        priceEtb: 450,
+        maxProjects: 10,
+        maxMemoryMb: 2048,
+        maxCpuCores: 1.0,
+        maxDatabases: 5,
+        maxStorageMb: 20480,
+      },
+    };
+    const pastDueExpiredRow = {
+      id: 'sub-past-due-2',
+      userId: 'user-expired',
+      organizationId: 'org-expired',
+      planId: 'pro',
+      status: 'PAST_DUE',
+      provider: 'TELEBIRR',
+      currentPeriodEnd: new Date('2026-12-11T00:00:00.000Z'),
+      gracePeriodEndsAt: expiredGraceEnd,
+      cancelledAt: null,
+    };
+
+    const updates: Array<{ id: string; data: any }> = [];
+    prismaAny.subscription.findMany = jest
+      .fn()
+      .mockResolvedValueOnce([activeExpiredRow])
+      .mockResolvedValueOnce([pastDueExpiredRow]);
+    prismaAny.subscription.update = jest.fn(async ({ where, data }: any) => {
+      updates.push({ id: where.id, data });
+      if (where.id === 'sub-past-due-1') {
+        Object.assign(activeExpiredRow, data);
+        return activeExpiredRow;
+      }
+      return { ...pastDueExpiredRow, ...data };
+    });
+
+    try {
+      const result = await service.reconcileExpiredSubscriptions(now);
+      expect(result).toEqual({ movedToPastDue: 1, downgradedAfterGrace: 1 });
+      expect(updates[0]).toMatchObject({
+        id: 'sub-past-due-1',
+        data: { status: 'PAST_DUE' },
+      });
+      expect(updates[0].data.gracePeriodEndsAt).toBeInstanceOf(Date);
+      expect(updates[1]).toMatchObject({
+        id: 'sub-past-due-2',
+        data: {
+          planId: 'free',
+          status: 'CANCELLED',
+          provider: 'FREE',
+          gracePeriodEndsAt: null,
+        },
+      });
+
+      // During active grace period (before Dec 17), Starter quotas remain active
+      prismaAny.subscription.findFirst = jest.fn(async () => ({
+        ...activeExpiredRow,
+        gracePeriodEndsAt: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000),
+      }));
+      await expect(
+        service.assertCanCreateProject('user-grace', 2048, 1.0, 'org-grace'),
+      ).resolves.toBeUndefined();
+    } finally {
+      prismaAny.subscription.findMany = origSubFindMany;
+      prismaAny.subscription.update = origSubUpdate;
+      prismaAny.subscription.findFirst = origSubFindFirst;
+    }
+  });
+
+  it('lists settled invoices and generates downloadable PDF and HTML receipts', async () => {
+    const prismaAny = (service as any).prisma;
+    const origTxFindMany = prismaAny.paymentTransaction.findMany;
+    const origTxFindFirst = prismaAny.paymentTransaction.findFirst;
+
+    const settledTx = {
+      id: 'tx-uuid-100',
+      userId: 'user-1',
+      organizationId: 'org-1',
+      planId: 'pro',
+      txRef: 'semay-pro-abc12345',
+      amountEtb: 1800,
+      currency: 'ETB',
+      provider: 'TELEBIRR',
+      chapaReference: 'TB-SANDBOX-9999',
+      status: 'SUCCESS',
+      verifiedAt: new Date('2026-12-15T10:00:00.000Z'),
+      createdAt: new Date('2026-12-15T09:59:00.000Z'),
+      plan: { id: 'pro', name: 'Pro' },
+      user: {
+        firstName: 'Abebe',
+        lastName: 'Bikila',
+        email: 'abebe@semay.test',
+      },
+      organization: { name: 'Addis Cloud Ops' },
+    };
+
+    prismaAny.paymentTransaction.findMany = jest.fn(async () => [settledTx]);
+    prismaAny.paymentTransaction.findFirst = jest
+      .fn()
+      .mockResolvedValueOnce(settledTx)
+      .mockResolvedValueOnce(settledTx)
+      .mockResolvedValueOnce({ ...settledTx, status: 'PENDING' });
+
+    try {
+      const invoices = await service.listInvoices('user-1', 'org-1');
+      expect(invoices).toHaveLength(1);
+      expect(invoices[0]).toMatchObject({
+        id: 'tx-uuid-100',
+        txRef: 'semay-pro-abc12345',
+        planName: 'Pro',
+        amountEtb: 1800,
+        currency: 'ETB',
+      });
+      expect(invoices[0].invoiceNumber).toMatch(/^INV-202612-/);
+
+      const pdfResult = await service.getInvoiceDownload(
+        'user-1',
+        'tx-uuid-100',
+        'org-1',
+        'pdf',
+      );
+      expect(pdfResult.contentType).toBe('application/pdf');
+      expect(pdfResult.filename).toBe('semay-invoice-semay-pro-abc12345.pdf');
+      const pdfText = pdfResult.buffer.toString('latin1');
+      expect(pdfText.startsWith('%PDF-1.4')).toBe(true);
+      expect(pdfText).toContain('semay-pro-abc12345');
+      expect(pdfText).toContain('1,800 ETB');
+
+      const htmlResult = await service.getInvoiceDownload(
+        'user-1',
+        'tx-uuid-100',
+        'org-1',
+        'html',
+      );
+      expect(htmlResult.contentType).toBe('text/html; charset=utf-8');
+      expect(htmlResult.buffer.toString('utf8')).toContain('Addis Cloud Ops');
+
+      await expect(
+        service.getInvoiceDownload('user-1', 'tx-pending', 'org-1', 'pdf'),
+      ).rejects.toThrow(/settled transactions/i);
+    } finally {
+      prismaAny.paymentTransaction.findMany = origTxFindMany;
+      prismaAny.paymentTransaction.findFirst = origTxFindFirst;
+    }
+  });
 });

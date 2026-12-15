@@ -134,6 +134,8 @@ describe('Semay API (e2e)', () => {
 
   afterAll(async () => {
     if (prisma && testUserId) {
+      await prisma.paymentTransaction.deleteMany({ where: { organizationId: testOrgId } }).catch(() => {});
+      await prisma.subscription.deleteMany({ where: { organizationId: testOrgId } }).catch(() => {});
       await prisma.project.deleteMany({ where: { ownerId: testUserId } }).catch(() => {});
       await prisma.organization.deleteMany({ where: { id: testOrgId } }).catch(() => {});
       await prisma.user.deleteMany({ where: { id: testUserId } }).catch(() => {});
@@ -175,6 +177,12 @@ describe('Semay API (e2e)', () => {
       .expect(401);
     await request(app.getHttpServer())
       .post('/api/v1/projects/deploy-archive')
+      .expect(401);
+    await request(app.getHttpServer())
+      .get('/api/v1/billing/invoices')
+      .expect(401);
+    await request(app.getHttpServer())
+      .post('/api/v1/billing/cancel')
       .expect(401);
     await request(app.getHttpServer())
       .post('/api/v1/projects/00000000-0000-0000-0000-000000000000/scale')
@@ -305,5 +313,58 @@ describe('Semay API (e2e)', () => {
       .set(authHeaders)
       .expect(200);
     expect(activeRestored.body.some((p: any) => p.id === projectId)).toBe(true);
+  });
+
+  it('supports checkout, PDF invoice download, and subscription cancellation lifecycle', async () => {
+    const authHeaders = {
+      Authorization: `Bearer ${testToken}`,
+      'x-organization-id': testOrgId,
+    };
+
+    // Free plan cannot be cancelled
+    await request(app.getHttpServer())
+      .post('/api/v1/billing/cancel')
+      .set(authHeaders)
+      .expect(400);
+
+    // Checkout Starter via Telebirr sandbox & complete
+    const checkoutRes = await request(app.getHttpServer())
+      .post('/api/v1/billing/checkout')
+      .set(authHeaders)
+      .send({ planId: 'starter', provider: 'TELEBIRR' })
+      .expect(201);
+    expect(checkoutRes.body.txRef).toBeTruthy();
+
+    await request(app.getHttpServer())
+      .post(`/api/v1/billing/sandbox/complete/${checkoutRes.body.txRef}`)
+      .set(authHeaders)
+      .send({})
+      .expect(201);
+
+    // Settled invoice appears and downloads as valid PDF
+    const invoicesRes = await request(app.getHttpServer())
+      .get('/api/v1/billing/invoices')
+      .set(authHeaders)
+      .expect(200);
+    expect(Array.isArray(invoicesRes.body)).toBe(true);
+    const match = invoicesRes.body.find(
+      (inv: any) => inv.txRef === checkoutRes.body.txRef,
+    );
+    expect(match).toBeDefined();
+
+    const pdfRes = await request(app.getHttpServer())
+      .get(`/api/v1/billing/invoices/${match.id}/download?format=pdf`)
+      .set(authHeaders)
+      .expect(200);
+    expect(pdfRes.headers['content-type']).toContain('application/pdf');
+    expect(Buffer.from(pdfRes.body).toString('latin1').startsWith('%PDF-1.4')).toBe(true);
+
+    // Cancel reverts effective plan back to Free
+    const cancelRes = await request(app.getHttpServer())
+      .post('/api/v1/billing/cancel')
+      .set(authHeaders)
+      .expect(201);
+    expect(cancelRes.body.cancelled).toBe(true);
+    expect(cancelRes.body.effectivePlanId).toBe('free');
   });
 });

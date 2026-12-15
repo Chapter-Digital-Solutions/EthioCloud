@@ -381,6 +381,8 @@ model Subscription {
   provider           String        @default("FREE") @db.VarChar(50) // FREE, CHAPA, TELEBIRR
   currentPeriodStart DateTime      @default(now()) @map("current_period_start")
   currentPeriodEnd   DateTime?     @map("current_period_end")
+  gracePeriodEndsAt  DateTime?     @map("grace_period_ends_at")
+  cancelledAt        DateTime?     @map("cancelled_at")
   createdAt          DateTime      @default(now()) @map("created_at")
   updatedAt          DateTime      @updatedAt @map("updated_at")
 

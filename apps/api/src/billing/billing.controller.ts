@@ -6,11 +6,13 @@ import {
   HttpCode,
   Param,
   Post,
+  Query,
   Req,
+  Res,
   UseGuards,
 } from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { OrgRoleGuard, RequireRole } from '../auth/guards/org-role.guard';
 import { BillingService } from './billing.service';
@@ -44,6 +46,46 @@ export class BillingController {
       dto,
       req.organizationId,
     );
+  }
+
+  @UseGuards(JwtAuthGuard, OrgRoleGuard)
+  @RequireRole('OWNER')
+  @Post('cancel')
+  cancel(@Req() req: any) {
+    return this.billingService.cancelSubscription(
+      req.user.id,
+      req.organizationId,
+    );
+  }
+
+  @UseGuards(JwtAuthGuard, OrgRoleGuard)
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  @Get('invoices')
+  listInvoices(@Req() req: any) {
+    return this.billingService.listInvoices(req.user.id, req.organizationId);
+  }
+
+  @UseGuards(JwtAuthGuard, OrgRoleGuard)
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  @Get('invoices/:id/download')
+  async downloadInvoice(
+    @Req() req: any,
+    @Res() res: Response,
+    @Param('id') id: string,
+    @Query('format') format?: string,
+  ) {
+    const out = await this.billingService.getInvoiceDownload(
+      req.user.id,
+      id,
+      req.organizationId,
+      format === 'html' ? 'html' : 'pdf',
+    );
+    res.setHeader('Content-Type', out.contentType);
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${out.filename}"`,
+    );
+    res.send(out.buffer);
   }
 
   @UseGuards(JwtAuthGuard, OrgRoleGuard)
