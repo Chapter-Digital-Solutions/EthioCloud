@@ -1,4 +1,9 @@
-import { Injectable, NotFoundException, BadRequestException, Optional } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  BadRequestException,
+  Optional,
+} from '@nestjs/common';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -153,7 +158,11 @@ export class PlatformService {
         totalMs,
         spans: [
           { name: 'Edge Auth & Rate Check', durationMs: authMs, offsetMs: 0 },
-          { name: 'Postgres Query (Prisma)', durationMs: dbMs, offsetMs: authMs },
+          {
+            name: 'Postgres Query (Prisma)',
+            durationMs: dbMs,
+            offsetMs: authMs,
+          },
           {
             name: 'JSON Serialization',
             durationMs: formatMs,
@@ -298,7 +307,9 @@ export class PlatformService {
               projectId: { in: projectIds },
               status: { in: ['ERROR', 'FAILED'] },
             },
-            include: { project: { select: { id: true, name: true, framework: true } } },
+            include: {
+              project: { select: { id: true, name: true, framework: true } },
+            },
             orderBy: { createdAt: 'desc' },
             take: 15,
           })
@@ -338,7 +349,9 @@ export class PlatformService {
       rootCause = 'Node/build process exceeded the container memory limit.';
       suggestedFix =
         'Increase memoryLimitMb in Project Settings or set NODE_OPTIONS="--max-old-space-size=1024".';
-    } else if (/DATABASE_URL|ECONNREFUSED|password authentication/i.test(logs)) {
+    } else if (
+      /DATABASE_URL|ECONNREFUSED|password authentication/i.test(logs)
+    ) {
       rootCause = 'Database connection failure during build or startup.';
       suggestedFix =
         'Attach your managed database on the Project Storage tab so DATABASE_URL is injected over the private Docker network.';
@@ -560,7 +573,10 @@ export class PlatformService {
     const now = Date.now();
     const pods = [];
     for (const pod of rawPods) {
-      if (pod.status === 'RUNNING' && new Date(pod.expiresAt).getTime() <= now) {
+      if (
+        pod.status === 'RUNNING' &&
+        new Date(pod.expiresAt).getTime() <= now
+      ) {
         if (pod.containerId) await this.removeContainer(pod.containerId);
         else await this.removeContainer(`semay-pod-${pod.id}`);
         const updated = await this.prisma.cloudPod
@@ -656,7 +672,9 @@ export class PlatformService {
         120000,
       );
       if (run.code !== 0) {
-        throw new Error((run.stderr || run.stdout || `docker exited ${run.code}`).trim());
+        throw new Error(
+          (run.stderr || run.stdout || `docker exited ${run.code}`).trim(),
+        );
       }
       const containerId = run.stdout.trim();
       return await this.prisma.cloudPod.update({
@@ -697,8 +715,12 @@ export class PlatformService {
         `Semay persistent volume\nName: ${volume.name}\nSize: ${sizeGb} GB\nMount path: ${volume.mountPath}\nCreated: ${new Date().toISOString()}\n`,
       );
     } catch (err: any) {
-      await this.prisma.persistentVolume.delete({ where: { id: volume.id } }).catch(() => {});
-      throw new BadRequestException(`Could not create volume storage: ${err?.message || err}`);
+      await this.prisma.persistentVolume
+        .delete({ where: { id: volume.id } })
+        .catch(() => {});
+      throw new BadRequestException(
+        `Could not create volume storage: ${err?.message || err}`,
+      );
     }
     return this.prisma.persistentVolume.update({
       where: { id: volume.id },
@@ -750,7 +772,8 @@ export class PlatformService {
 
     const containerName = `semay-worker-${worker.id}`;
     const runtimeImage =
-      project.runtimeVersion && /^[a-z0-9][a-z0-9._:/-]{0,100}$/i.test(project.runtimeVersion)
+      project.runtimeVersion &&
+      /^[a-z0-9][a-z0-9._:/-]{0,100}$/i.test(project.runtimeVersion)
         ? project.runtimeVersion.includes('alpine')
           ? project.runtimeVersion
           : `${project.runtimeVersion}-alpine`
@@ -786,7 +809,9 @@ export class PlatformService {
         120000,
       );
       if (run.code !== 0) {
-        throw new Error((run.stderr || run.stdout || `docker exited ${run.code}`).trim());
+        throw new Error(
+          (run.stderr || run.stdout || `docker exited ${run.code}`).trim(),
+        );
       }
       return await this.prisma.backgroundWorker.update({
         where: { id: worker.id },
@@ -824,7 +849,9 @@ export class PlatformService {
       try {
         fs.rmSync(hostPath, { recursive: true, force: true });
       } catch {}
-      await this.prisma.persistentVolume.delete({ where: { id } }).catch(() => {});
+      await this.prisma.persistentVolume
+        .delete({ where: { id } })
+        .catch(() => {});
     } else if (kind === 'worker') {
       const worker = this.assertWorkspaceRecord(
         await this.prisma.backgroundWorker.findUnique({ where: { id } }),
@@ -835,7 +862,9 @@ export class PlatformService {
       if (worker.pid) {
         try {
           if (process.platform === 'win32') {
-            spawn('taskkill', ['/PID', String(worker.pid), '/T', '/F'], { stdio: 'ignore' });
+            spawn('taskkill', ['/PID', String(worker.pid), '/T', '/F'], {
+              stdio: 'ignore',
+            });
           } else {
             try {
               process.kill(-worker.pid, 'SIGKILL');
@@ -849,7 +878,9 @@ export class PlatformService {
       try {
         fs.rmSync(workDir, { recursive: true, force: true });
       } catch {}
-      await this.prisma.backgroundWorker.delete({ where: { id } }).catch(() => {});
+      await this.prisma.backgroundWorker
+        .delete({ where: { id } })
+        .catch(() => {});
     } else {
       throw new BadRequestException(
         'Invalid compute resource kind. Expected pod, volume, or worker.',

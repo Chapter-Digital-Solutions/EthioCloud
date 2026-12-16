@@ -32,9 +32,7 @@ describe('StorageService Credentials & Endpoint Hardening', () => {
           }
           return Promise.resolve(bucketRow);
         }),
-        findMany: jest.fn(() =>
-          Promise.resolve(bucketRow ? [bucketRow] : []),
-        ),
+        findMany: jest.fn(() => Promise.resolve(bucketRow ? [bucketRow] : [])),
         create: jest.fn(({ data }) => {
           bucketRow = { id: 'bkt-1', createdAt: new Date(), ...data };
           return Promise.resolve(bucketRow);
@@ -79,10 +77,20 @@ describe('StorageService Credentials & Endpoint Hardening', () => {
     expect(list[0]).not.toHaveProperty('secretKey');
     expect(list[0].endpointUrl).toBe('http://localhost:9000');
 
-    const devView = await service.findOne('user-1', 'bkt-1', 'org-1', 'DEVELOPER');
+    const devView = await service.findOne(
+      'user-1',
+      'bkt-1',
+      'org-1',
+      'DEVELOPER',
+    );
     expect(devView.secretKey).toBe(created.secretKey);
 
-    const viewerView = await service.findOne('user-1', 'bkt-1', 'org-1', 'VIEWER');
+    const viewerView = await service.findOne(
+      'user-1',
+      'bkt-1',
+      'org-1',
+      'VIEWER',
+    );
     expect(viewerView).not.toHaveProperty('secretKey');
   });
 });

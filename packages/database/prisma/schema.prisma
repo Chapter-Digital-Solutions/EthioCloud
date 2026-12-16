@@ -173,6 +173,14 @@ model Project {
   outputDirectory  String?      @map("output_directory") @db.VarChar(255)
   rootDirectory    String?      @map("root_directory") @db.VarChar(255)
   runtimeVersion   String?      @default("node:20") @map("runtime_version") @db.VarChar(50)
+  sourceType       String       @default("GIT") @map("source_type") @db.VarChar(30) // 'GIT', 'ARCHIVE', 'TEMPLATE'
+  archiveKey       String?      @map("archive_key") @db.VarChar(255)
+  archivedAt       DateTime?    @map("archived_at")
+  tags             String[]     @default([])
+  replicas         Int          @default(1)
+  minReplicas      Int          @default(1) @map("min_replicas")
+  maxReplicas      Int          @default(5) @map("max_replicas")
+  containerIds     String[]     @default([]) @map("container_ids")
 
   status           String       @db.VarChar(50)
   createdAt        DateTime     @default(now()) @map("created_at")
@@ -223,7 +231,11 @@ model Deployment {
   duration       Int?      // in seconds
   url            String?   @db.VarChar(255)
   containerId    String?   @map("container_id") @db.VarChar(128)
+  containerIds   String[]  @default([]) @map("container_ids")
   imageName      String?   @map("image_name") @db.VarChar(255)
+  sourceType     String    @default("GIT") @map("source_type") @db.VarChar(30)
+  archiveKey     String?   @map("archive_key") @db.VarChar(255)
+  replicas       Int       @default(1)
   
   createdAt      DateTime  @default(now()) @map("created_at")
   updatedAt      DateTime  @updatedAt @map("updated_at")

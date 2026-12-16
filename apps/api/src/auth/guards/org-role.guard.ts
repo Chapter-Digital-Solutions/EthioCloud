@@ -60,7 +60,9 @@ export class OrgRoleGuard implements CanActivate {
       context.getClass()?.name === 'OrganizationsController';
 
     const paramKey = orgParamName || 'id';
-    const paramOrgId = isOrganizationsRoute ? req.params?.[paramKey] : undefined;
+    const paramOrgId = isOrganizationsRoute
+      ? req.params?.[paramKey]
+      : undefined;
 
     const headerOrgId = req.headers?.['x-organization-id'];
     const normalizedHeaderOrgId = Array.isArray(headerOrgId)

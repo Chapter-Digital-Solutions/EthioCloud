@@ -306,10 +306,7 @@ export class AuthController {
 
   @UseGuards(JwtAuthGuard)
   @Post('2fa/enable')
-  async enableTwoFactor(
-    @Request() req: any,
-    @Body() dto: EnableTwoFactorDto,
-  ) {
+  async enableTwoFactor(@Request() req: any, @Body() dto: EnableTwoFactorDto) {
     return this.authService.enableTwoFactor(req.user.id, dto.secret, dto.code);
   }
 
@@ -449,7 +446,9 @@ export class AuthController {
     try {
       const data = await this.authService.validateOAuthUser(req.user, provider);
       const code = this.createOAuthCode(data);
-      return res.redirect(`${frontendUrl}/verify-email?code=${code}&oauth=true`);
+      return res.redirect(
+        `${frontendUrl}/verify-email?code=${code}&oauth=true`,
+      );
     } catch (err: any) {
       const msg = err?.message || `${provider} sign-in failed.`;
       return res.redirect(

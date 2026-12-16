@@ -18,6 +18,9 @@ interface Props {
   loading: boolean;
   canMutate: boolean;
   showLiveUrl?: boolean;
+  onToggleArchive?: (project: DashboardProject) => void;
+  archivingId?: string | null;
+  onTagClick?: (tag: string) => void;
 }
 
 export function ProjectsLedger({
@@ -27,6 +30,9 @@ export function ProjectsLedger({
   loading,
   canMutate,
   showLiveUrl = false,
+  onToggleArchive,
+  archivingId,
+  onTagClick,
 }: Props) {
   const baseDomain = process.env.NEXT_PUBLIC_APP_BASE_DOMAIN;
   const filtered = projects.filter((p) =>
@@ -95,11 +101,12 @@ export function ProjectsLedger({
             <tbody className="divide-y divide-[var(--border-hairline)]">
               {filtered.map((proj) => {
                 const latest = proj.deployments?.[0];
-                const rawStatus =
-                  (proj.status || "").toUpperCase() === "STOPPED"
+                const rawStatus = proj.archivedAt || (proj.status || "").toUpperCase() === "ARCHIVED"
+                  ? "ARCHIVED"
+                  : (proj.status || "").toUpperCase() === "STOPPED"
                     ? "STOPPED"
                     : latest?.status || proj.status || "ACTIVE";
-                const statusLabel = formatStatusLabel(rawStatus);
+                const statusLabel = rawStatus === "ARCHIVED" ? "Archived" : formatStatusLabel(rawStatus);
                 const isHealthy = statusLabel === "Live";
                 const isErr = statusLabel === "Error";
                 const deployedAt = latest?.createdAt || proj.createdAt;
@@ -110,12 +117,40 @@ export function ProjectsLedger({
                 return (
                   <tr key={proj.id} className="hover:bg-[var(--bg-elevated)]/40">
                     <td className="px-5 py-3.5">
-                      <Link
-                        href={`/projects/${proj.id}`}
-                        className="font-display font-semibold text-[var(--text-primary)] hover:text-[#0EA5E9]"
-                      >
-                        {proj.name}
-                      </Link>
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <Link
+                            href={`/projects/${proj.id}`}
+                            className="font-display font-semibold text-[var(--text-primary)] hover:text-[#0EA5E9]"
+                          >
+                            {proj.name}
+                          </Link>
+                          {proj.sourceType === "ARCHIVE" && (
+                            <span className="font-mono text-[9px] px-1.5 py-0.5 rounded border border-[#0EA5E9]/30 bg-[#0EA5E9]/10 text-[#0EA5E9]">
+                              ZIP
+                            </span>
+                          )}
+                          {(proj.replicas ?? 1) > 1 && (
+                            <span className="font-mono text-[9px] px-1.5 py-0.5 rounded border border-[#10B981]/30 bg-[#10B981]/10 text-[#10B981]">
+                              {proj.replicas}x
+                            </span>
+                          )}
+                        </div>
+                        {Array.isArray(proj.tags) && proj.tags.length > 0 && (
+                          <div className="flex flex-wrap gap-1">
+                            {proj.tags.map((t) => (
+                              <button
+                                key={t}
+                                type="button"
+                                onClick={() => onTagClick?.(t)}
+                                className="font-mono text-[10px] px-1.5 py-0.5 rounded border border-[var(--border-hairline)] text-[var(--text-muted)] hover:border-[#0EA5E9] hover:text-[#0EA5E9] cursor-pointer"
+                              >
+                                #{t}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
                     </td>
                     {showLiveUrl && (
                       <td className="px-5 py-3.5 font-mono text-[11px]">
@@ -178,6 +213,20 @@ export function ProjectsLedger({
                           <span>Visit</span>
                           <ExternalLink className="w-3 h-3" />
                         </a>
+                      )}
+                      {onToggleArchive && (
+                        <button
+                          type="button"
+                          disabled={archivingId === proj.id}
+                          onClick={() => onToggleArchive(proj)}
+                          className="inline-flex items-center px-2.5 py-1 rounded border border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-amber-500/50 cursor-pointer disabled:opacity-50"
+                        >
+                          {archivingId === proj.id
+                            ? "..."
+                            : proj.archivedAt
+                              ? "Unarchive"
+                              : "Archive"}
+                        </button>
                       )}
                       <Link
                         href={`/projects/${proj.id}`}

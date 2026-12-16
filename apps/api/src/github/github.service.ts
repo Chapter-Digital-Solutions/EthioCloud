@@ -206,7 +206,124 @@ export class GithubService {
           };
         }
 
-        // 5. Django
+        // 5. PHP / Laravel
+        if (
+          names.includes('artisan') ||
+          names.includes('composer.json') ||
+          names.includes('index.php')
+        ) {
+          let isLaravel = names.includes('artisan');
+          let phpVer = 'php:8.3';
+          if (names.includes('composer.json')) {
+            try {
+              const compRes = await fetch(
+                `https://api.github.com/repos/${cleanRepo}/contents/composer.json`,
+                { headers },
+              );
+              if (compRes.ok) {
+                const compObj = await compRes.json();
+                const comp = JSON.parse(
+                  Buffer.from(compObj.content, 'base64').toString('utf8'),
+                );
+                if (comp?.require?.['laravel/framework']) isLaravel = true;
+                const reqPhp = String(comp?.require?.php || '');
+                if (reqPhp.includes('8.4')) phpVer = 'php:8.4';
+                else if (reqPhp.includes('8.2')) phpVer = 'php:8.2';
+              }
+            } catch {}
+          }
+          return {
+            framework: isLaravel ? 'laravel' : 'php',
+            appType: 'BACKEND',
+            buildCommand: '',
+            installCommand: names.includes('composer.json')
+              ? 'composer install --no-dev --optimize-autoloader --no-interaction'
+              : '',
+            startCommand: '',
+            outputDirectory: names.includes('public') ? 'public' : '.',
+            runtimeVersion: phpVer,
+          };
+        }
+
+        // 6. Java (Spring Boot / Maven / Gradle)
+        if (
+          names.includes('pom.xml') ||
+          names.includes('build.gradle') ||
+          names.includes('build.gradle.kts')
+        ) {
+          let isSpring = false;
+          let javaVer = 'java:21';
+          const buildFile = names.includes('pom.xml')
+            ? 'pom.xml'
+            : names.includes('build.gradle')
+              ? 'build.gradle'
+              : 'build.gradle.kts';
+          try {
+            const bRes = await fetch(
+              `https://api.github.com/repos/${cleanRepo}/contents/${buildFile}`,
+              { headers },
+            );
+            if (bRes.ok) {
+              const bObj = await bRes.json();
+              const text = Buffer.from(bObj.content, 'base64').toString('utf8');
+              if (/spring-boot/i.test(text)) isSpring = true;
+              if (/17/.test(text) && !/21/.test(text)) javaVer = 'java:17';
+            }
+          } catch {}
+          return {
+            framework: isSpring ? 'springboot' : 'java',
+            appType: 'BACKEND',
+            buildCommand:
+              buildFile === 'pom.xml'
+                ? names.includes('mvnw')
+                  ? './mvnw -B -DskipTests clean package'
+                  : 'mvn -B -DskipTests clean package'
+                : names.includes('gradlew')
+                  ? './gradlew --no-daemon bootJar'
+                  : 'gradle --no-daemon build -x test',
+            installCommand: '',
+            startCommand: '',
+            outputDirectory: '',
+            runtimeVersion: javaVer,
+          };
+        }
+
+        // 7. Go
+        if (names.includes('go.mod') || names.includes('main.go')) {
+          return {
+            framework: 'go',
+            appType: 'BACKEND',
+            buildCommand:
+              'CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /out/server .',
+            installCommand: names.includes('go.mod') ? 'go mod download' : '',
+            startCommand: '/app/server',
+            outputDirectory: '',
+            runtimeVersion: 'go:1.23',
+          };
+        }
+
+        // 8. .NET / ASP.NET Core
+        if (
+          names.some(
+            (n) =>
+              n.endsWith('.csproj') ||
+              n.endsWith('.fsproj') ||
+              n.endsWith('.sln'),
+          )
+        ) {
+          return {
+            framework: 'dotnet',
+            appType: 'BACKEND',
+            buildCommand:
+              'dotnet publish -c Release -o /app/publish --no-restore',
+            installCommand: 'dotnet restore',
+            startCommand: '',
+            outputDirectory: '',
+            runtimeVersion: 'dotnet:8.0',
+          };
+        }
+
+        // 9. Django
         if (names.includes('manage.py')) {
           return {
             framework: 'django',
@@ -461,10 +578,13 @@ export class GithubService {
       );
     };
 
-    const anySecretConfigured = projects.some(
-      (p) => Boolean(p.webhookSecret || process.env.GITHUB_WEBHOOK_SECRET),
+    const anySecretConfigured = projects.some((p) =>
+      Boolean(p.webhookSecret || process.env.GITHUB_WEBHOOK_SECRET),
     );
-    if (anySecretConfigured && (!signature || !signature.startsWith('sha256='))) {
+    if (
+      anySecretConfigured &&
+      (!signature || !signature.startsWith('sha256='))
+    ) {
       throw new ForbiddenException(
         'Missing GitHub webhook signature (X-Hub-Signature-256).',
       );
@@ -491,7 +611,12 @@ export class GithubService {
       const author =
         headCommit?.author?.name || payload?.pusher?.name || 'GitHub';
 
-      const triggered: Array<{ projectId: string; projectName: string; deploymentId: string; environment: string }> = [];
+      const triggered: Array<{
+        projectId: string;
+        projectName: string;
+        deploymentId: string;
+        environment: string;
+      }> = [];
       for (const project of verifiedProjects) {
         const isProduction = branch === (project.branch || 'main');
         const environment = isProduction ? 'PRODUCTION' : 'PREVIEW';
@@ -578,7 +703,11 @@ export class GithubService {
         };
       }
 
-      const triggered: Array<{ projectId: string; projectName: string; deploymentId: string }> = [];
+      const triggered: Array<{
+        projectId: string;
+        projectName: string;
+        deploymentId: string;
+      }> = [];
       for (const project of verifiedProjects) {
         this.logger.log(
           `Received GitHub PR #${prNumber} (${action}) for repo ${repoFullName} -> project '${project.name}' branch ${branch} (${headSha.substring(0, 8)})`,

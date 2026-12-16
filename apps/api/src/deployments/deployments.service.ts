@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Injectable,
   NotFoundException,
   ForbiddenException,
@@ -12,6 +13,7 @@ import { Queue } from 'bullmq';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { EncryptionService } from '../common/crypto/encryption.service';
 import { AppRunnerService } from './app-runner.service';
+import { ArchiveService } from './archive.service';
 import { DeploymentsGateway } from './deployments.gateway';
 import { BuildJobData } from './deployments.processor';
 import { DatabasesService } from '../databases/databases.service';
@@ -39,11 +41,16 @@ export class TriggerDeployDto {
   @IsOptional()
   @IsInt()
   prNumber?: number;
+
+  @IsOptional()
+  @IsString()
+  archiveKey?: string;
 }
 
 @Injectable()
 export class DeploymentsService implements OnModuleInit {
   private readonly logger = new Logger(DeploymentsService.name);
+  private readonly archive: ArchiveService;
 
   constructor(
     private prisma: PrismaService,
@@ -53,7 +60,10 @@ export class DeploymentsService implements OnModuleInit {
     @InjectQueue('builds') private readonly buildsQueue: Queue<BuildJobData>,
     @Optional() private readonly databasesService?: DatabasesService,
     @Optional() private readonly activity?: ActivityService,
-  ) {}
+    @Optional() archiveService?: ArchiveService,
+  ) {
+    this.archive = archiveService || new ArchiveService();
+  }
 
   async onModuleInit() {
     try {
@@ -145,12 +155,20 @@ export class DeploymentsService implements OnModuleInit {
     if (organizationId && project.organizationId !== organizationId) {
       throw new ForbiddenException('Project does not belong to this workspace');
     }
+    if (project.archivedAt || project.status === 'ARCHIVED') {
+      throw new BadRequestException(
+        'Project is archived. Unarchive it before triggering a deployment.',
+      );
+    }
 
     const branch = dto?.branch || project.branch || 'main';
     // Never invent a commit hash: a random value would be used to pin the
     // checkout and the build would fail. Null means "use the branch head".
     const commitHash = dto?.commitHash?.trim() || null;
     const commitMessage = dto?.commitMessage || 'Manual deployment triggered';
+    const archiveKey = dto?.archiveKey?.trim() || project.archiveKey || null;
+    const sourceType = archiveKey ? 'ARCHIVE' : project.sourceType || 'GIT';
+    const replicas = Math.max(1, Math.min(10, Number(project.replicas || 1)));
     const environment =
       dto?.environment ||
       (dto?.branch && project.branch && dto.branch !== project.branch
@@ -158,7 +176,7 @@ export class DeploymentsService implements OnModuleInit {
         : 'PRODUCTION');
     const prNumber = dto?.prNumber || null;
 
-    const initialLog = `[INFO] Enqueued ${environment} build job for '${project.name}' (${branch}${commitHash ? ` @ ${commitHash}` : ''})...\n`;
+    const initialLog = `[INFO] Enqueued ${environment} build job for '${project.name}' (source: ${sourceType}${archiveKey ? '' : `, branch: ${branch}`}${commitHash ? ` @ ${commitHash}` : ''})...\n`;
 
     const deployment = await this.prisma.deployment.create({
       data: {
@@ -169,6 +187,9 @@ export class DeploymentsService implements OnModuleInit {
         commitMessage,
         environment,
         prNumber,
+        sourceType,
+        archiveKey,
+        replicas: environment === 'PREVIEW' ? 1 : replicas,
         buildLogs: initialLog,
       },
     });
@@ -189,6 +210,7 @@ export class DeploymentsService implements OnModuleInit {
         gitToken,
         environment,
         prNumber: prNumber || undefined,
+        archiveKey,
       },
       {
         jobId: deployment.id,
@@ -443,6 +465,59 @@ export class DeploymentsService implements OnModuleInit {
     }
   }
 
+  async deployFromArchive(
+    userId: string,
+    projectId: string,
+    file: {
+      originalname?: string;
+      mimetype?: string;
+      size?: number;
+      buffer?: Buffer;
+    },
+    commitMessage?: string,
+    organizationId?: string,
+  ) {
+    const project = await this.prisma.project.findUnique({
+      where: { id: projectId },
+    });
+    if (!project) {
+      throw new NotFoundException('Project not found');
+    }
+    if (!this.hasProjectAccess(project, userId, organizationId)) {
+      throw new ForbiddenException(
+        'Not authorized to deploy an archive to this project',
+      );
+    }
+    if (project.archivedAt || project.status === 'ARCHIVED') {
+      throw new BadRequestException(
+        'Project is archived. Unarchive it before deploying an archive.',
+      );
+    }
+
+    const { archiveKey } = this.archive.saveValidatedArchive(projectId, file);
+    await this.prisma.project.update({
+      where: { id: projectId },
+      data: {
+        sourceType: 'ARCHIVE',
+        archiveKey,
+        status: 'ACTIVE',
+      },
+    });
+
+    return this.triggerDeployment(
+      projectId,
+      {
+        branch: project.branch || 'archive',
+        archiveKey,
+        commitMessage:
+          commitMessage?.trim() ||
+          `Archive deploy: ${file?.originalname || 'bundle.zip'}`,
+        environment: 'PRODUCTION',
+      },
+      organizationId,
+    );
+  }
+
   async redeploy(
     userId: string,
     deploymentId: string,
@@ -463,13 +538,18 @@ export class DeploymentsService implements OnModuleInit {
       );
     }
 
-    return this.triggerDeployment(deployment.projectId, {
-      branch: deployment.branch || 'main',
-      commitHash: deployment.commitHash || undefined,
-      commitMessage: `Redeploy: ${deployment.commitMessage || deployment.commitHash || deployment.id.substring(0, 8)}`,
-      environment: (deployment.environment as any) || 'PRODUCTION',
-      prNumber: deployment.prNumber || undefined,
-    });
+    return this.triggerDeployment(
+      deployment.projectId,
+      {
+        branch: deployment.branch || 'main',
+        commitHash: deployment.commitHash || undefined,
+        archiveKey: deployment.archiveKey || undefined,
+        commitMessage: `Redeploy: ${deployment.commitMessage || deployment.commitHash || deployment.id.substring(0, 8)}`,
+        environment: (deployment.environment as any) || 'PRODUCTION',
+        prNumber: deployment.prNumber || undefined,
+      },
+      organizationId,
+    );
   }
 
   private resolveProjectWithDecryptedEnv(project: any, targetEnv: string) {
@@ -555,19 +635,31 @@ export class DeploymentsService implements OnModuleInit {
           },
         );
 
+        const finalContainerIds =
+          Array.isArray(result.containerIds) && result.containerIds.length > 0
+            ? result.containerIds
+            : result.containerId
+              ? [result.containerId]
+              : [];
+
         const updated = await this.prisma.deployment.update({
           where: { id: rbDeployment.id },
           data: {
             status: 'READY',
             url: result.url,
             containerId: result.containerId,
+            containerIds: finalContainerIds,
+            replicas: Math.max(1, finalContainerIds.length),
             buildLogs: logs,
           },
         });
 
         await this.prisma.project.update({
           where: { id: targetDeployment.projectId },
-          data: { containerId: result.containerId },
+          data: {
+            containerId: result.containerId,
+            containerIds: finalContainerIds,
+          },
         });
 
         this.gateway.emitStatus(rbDeployment.id, 'READY', result.url);
@@ -600,11 +692,7 @@ export class DeploymentsService implements OnModuleInit {
     });
   }
 
-  async restart(
-    userId: string,
-    deploymentId: string,
-    organizationId?: string,
-  ) {
+  async restart(userId: string, deploymentId: string, organizationId?: string) {
     const deployment = await this.prisma.deployment.findUnique({
       where: { id: deploymentId },
       include: { project: true },
@@ -754,11 +842,7 @@ export class DeploymentsService implements OnModuleInit {
     return deployment;
   }
 
-  async getLogs(
-    userId: string,
-    deploymentId: string,
-    organizationId?: string,
-  ) {
+  async getLogs(userId: string, deploymentId: string, organizationId?: string) {
     const deployment = await this.prisma.deployment.findUnique({
       where: { id: deploymentId },
       include: { project: true },
@@ -908,6 +992,8 @@ export class DeploymentsService implements OnModuleInit {
             environment: targetEnv,
             prNumber: initialCheck.prNumber || undefined,
             commitHash: initialCheck.commitHash || undefined,
+            archiveKey:
+              initialCheck.archiveKey || project.archiveKey || undefined,
             deploymentId,
             signal: buildAbortController.signal,
           },
@@ -931,6 +1017,13 @@ export class DeploymentsService implements OnModuleInit {
         `[SUCCESS] ${targetEnv} container running and healthy at: ${result.url}`,
       );
 
+      const finalContainerIds =
+        Array.isArray(result.containerIds) && result.containerIds.length > 0
+          ? result.containerIds
+          : result.containerId
+            ? [result.containerId]
+            : [];
+
       await this.prisma.deployment.update({
         where: { id: deploymentId },
         data: {
@@ -938,6 +1031,8 @@ export class DeploymentsService implements OnModuleInit {
           duration,
           url: result.url,
           containerId: result.containerId,
+          containerIds: finalContainerIds,
+          replicas: Math.max(1, finalContainerIds.length),
           imageName: result.imageName,
           buildLogs: accumulatedLogs,
         },
@@ -946,7 +1041,10 @@ export class DeploymentsService implements OnModuleInit {
       if (targetEnv !== 'PREVIEW') {
         await this.prisma.project.update({
           where: { id: project.id },
-          data: { containerId: result.containerId },
+          data: {
+            containerId: result.containerId,
+            containerIds: finalContainerIds,
+          },
         });
       } else if (typeof this.prisma.deployment.findMany === 'function') {
         // Retire previous live preview containers for the same PR or preview branch
@@ -1050,6 +1148,12 @@ export class DeploymentsService implements OnModuleInit {
       .slice(-15);
     const joined = `${tailLines.join('\n')}\n${errMessage || ''}`;
 
+    if (/validation failed:|Unsupported runtimeVersion/i.test(joined)) {
+      const match = joined.match(
+        /((?:PHP\/Laravel|Java\/Spring Boot|Go|\.NET \/ ASP\.NET Core|Python|Node\.js) project validation failed:[^\n]+|Unsupported runtimeVersion[^\n]+)/i,
+      );
+      if (match) return match[1].trim().slice(0, 180);
+    }
     if (
       /open '\/app\/package\.json'|Could not read package\.json/i.test(joined)
     ) {

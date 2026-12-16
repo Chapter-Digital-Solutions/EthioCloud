@@ -8,14 +8,62 @@ import {
   Delete,
   Query,
   UseGuards,
+  UseInterceptors,
+  UploadedFile,
   Request,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import {
+  IsArray,
+  IsInt,
+  IsOptional,
+  IsString,
+  Max,
+  Min,
+} from 'class-validator';
 import { ProjectsService } from './projects.service';
 import { CreateProjectDto } from './dto/create-project.dto';
 import { UpdateProjectDto } from './dto/update-project.dto';
+import { MAX_ARCHIVE_UPLOAD_BYTES } from '../deployments/archive.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { OrgRoleGuard, RequireRole } from '../auth/guards/org-role.guard';
 import { DeployRateLimitGuard } from '../common/guards/deploy-rate-limit.guard';
+
+class ScaleProjectDto {
+  @IsInt()
+  @Min(1)
+  @Max(10)
+  replicas: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(10)
+  minReplicas?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(10)
+  maxReplicas?: number;
+}
+
+class UpdateTagsDto {
+  @IsArray()
+  @IsString({ each: true })
+  tags: string[];
+}
+
+class AddTagsDto {
+  @IsOptional()
+  @IsString()
+  tag?: string;
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  tags?: string[];
+}
 
 @UseGuards(JwtAuthGuard, OrgRoleGuard)
 @Controller('projects')
@@ -33,18 +81,71 @@ export class ProjectsController {
     );
   }
 
+  @Post('detect-archive')
+  @RequireRole('OWNER', 'DEVELOPER')
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: { fileSize: MAX_ARCHIVE_UPLOAD_BYTES },
+    }),
+  )
+  detectArchive(@UploadedFile() file: any) {
+    return this.projectsService.inspectArchiveUpload(file);
+  }
+
+  @UseGuards(DeployRateLimitGuard)
+  @Post('deploy-archive')
+  @RequireRole('OWNER', 'DEVELOPER')
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: { fileSize: MAX_ARCHIVE_UPLOAD_BYTES },
+    }),
+  )
+  createFromArchive(
+    @Request() req: any,
+    @UploadedFile() file: any,
+    @Body() body: Record<string, any>,
+  ) {
+    return this.projectsService.createFromArchive(
+      req.user.id,
+      file,
+      body,
+      req.organizationId,
+    );
+  }
+
   @Get()
   @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
-  findAll(@Request() req: any) {
-    return this.projectsService.findAll(req.user.id, req.organizationId);
+  findAll(
+    @Request() req: any,
+    @Query('archived') archived?: string,
+    @Query('tag') tag?: string,
+    @Query('tags') tags?: string,
+  ) {
+    return this.projectsService.findAll(req.user.id, req.organizationId, {
+      archived,
+      tag,
+      tags,
+    });
+  }
+
+  @Get('archived')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  findArchived(@Request() req: any) {
+    return this.projectsService.findArchived(req.user.id, req.organizationId);
+  }
+
+  @Get('tags')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  listTags(@Request() req: any) {
+    return this.projectsService.getWorkspaceTags(
+      req.user.id,
+      req.organizationId,
+    );
   }
 
   @Get('metrics/overview')
   @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
-  getOverviewMetrics(
-    @Request() req: any,
-    @Query('range') range?: string,
-  ) {
+  getOverviewMetrics(@Request() req: any, @Query('range') range?: string) {
     return this.projectsService.getOverviewMetrics(
       req.user.id,
       range,
@@ -121,6 +222,93 @@ export class ProjectsController {
   @RequireRole('OWNER', 'DEVELOPER')
   restart(@Request() req: any, @Param('id') id: string) {
     return this.projectsService.restart(req.user.id, id, req.organizationId);
+  }
+
+  @Post(':id/archive')
+  @RequireRole('OWNER', 'DEVELOPER')
+  archive(@Request() req: any, @Param('id') id: string) {
+    return this.projectsService.archive(req.user.id, id, req.organizationId);
+  }
+
+  @Post(':id/unarchive')
+  @RequireRole('OWNER', 'DEVELOPER')
+  unarchive(@Request() req: any, @Param('id') id: string) {
+    return this.projectsService.unarchive(req.user.id, id, req.organizationId);
+  }
+
+  @Patch(':id/tags')
+  @RequireRole('OWNER', 'DEVELOPER')
+  setTags(
+    @Request() req: any,
+    @Param('id') id: string,
+    @Body() body: UpdateTagsDto,
+  ) {
+    return this.projectsService.setTags(
+      req.user.id,
+      id,
+      body.tags,
+      req.organizationId,
+    );
+  }
+
+  @Post(':id/tags')
+  @RequireRole('OWNER', 'DEVELOPER')
+  addTags(
+    @Request() req: any,
+    @Param('id') id: string,
+    @Body() body: AddTagsDto,
+  ) {
+    const incoming = [
+      ...(body.tag ? [body.tag] : []),
+      ...(Array.isArray(body.tags) ? body.tags : []),
+    ];
+    return this.projectsService.addTags(
+      req.user.id,
+      id,
+      incoming,
+      req.organizationId,
+    );
+  }
+
+  @Delete(':id/tags/:tag')
+  @RequireRole('OWNER', 'DEVELOPER')
+  removeTag(
+    @Request() req: any,
+    @Param('id') id: string,
+    @Param('tag') tag: string,
+  ) {
+    return this.projectsService.removeTag(
+      req.user.id,
+      id,
+      tag,
+      req.organizationId,
+    );
+  }
+
+  @Get(':id/scaling')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  getScalingStatus(@Request() req: any, @Param('id') id: string) {
+    return this.projectsService.getScalingStatus(
+      req.user.id,
+      id,
+      req.organizationId,
+    );
+  }
+
+  @UseGuards(DeployRateLimitGuard)
+  @Post(':id/scale')
+  @RequireRole('OWNER', 'DEVELOPER')
+  scale(
+    @Request() req: any,
+    @Param('id') id: string,
+    @Body() body: ScaleProjectDto,
+  ) {
+    return this.projectsService.scale(
+      req.user.id,
+      id,
+      body,
+      req.organizationId,
+    );
   }
 
   @Delete(':id')

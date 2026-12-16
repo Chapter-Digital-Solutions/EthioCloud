@@ -1,4 +1,3 @@
-
 import {
   Injectable,
   NotFoundException,
@@ -147,7 +146,10 @@ export class DatabasesService {
     });
   }
 
-  private execDockerArgsWithInput(args: string[], input: Buffer): Promise<string> {
+  private execDockerArgsWithInput(
+    args: string[],
+    input: Buffer,
+  ): Promise<string> {
     return new Promise((resolve, reject) => {
       const child = spawn('docker', args, {
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -693,8 +695,7 @@ export class DatabasesService {
     if (isLoopbackOnly) {
       return { bindHost: '127.0.0.1' };
     }
-    const allowsAll =
-      entries.includes('0.0.0.0/0') || entries.includes('::/0');
+    const allowsAll = entries.includes('0.0.0.0/0') || entries.includes('::/0');
     if (allowsAll) {
       return { bindHost: '0.0.0.0' };
     }
@@ -945,18 +946,14 @@ export class DatabasesService {
 
       if (db?.containerId && db.status === 'ACTIVE') {
         const password = this.encryption.decrypt(db.password);
-        await this.connectContainerToProjectNetwork(
-          db.containerId,
-          projectId,
-          {
-            type: db.type,
-            dbName: db.dbName,
-            username: db.username,
-            password,
-            publicAccess: Boolean(db.publicAccess),
-            ipWhitelist: db.ipWhitelist,
-          },
-        );
+        await this.connectContainerToProjectNetwork(db.containerId, projectId, {
+          type: db.type,
+          dbName: db.dbName,
+          username: db.username,
+          password,
+          publicAccess: Boolean(db.publicAccess),
+          ipWhitelist: db.ipWhitelist,
+        });
       }
     }
   }

@@ -19,7 +19,8 @@ export class CreateCheckoutDto {
   @IsOptional()
   @IsString()
   @Matches(/^(09|07|\+?251[79])\d{8}$/, {
-    message: 'telebirrPhone must be a valid Ethiopian mobile number (e.g. 0911000000).',
+    message:
+      'telebirrPhone must be a valid Ethiopian mobile number (e.g. 0911000000).',
   })
   telebirrPhone?: string;
 }

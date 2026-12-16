@@ -80,7 +80,10 @@ export class StorageService {
     return `${protocol}://${encodeURIComponent(this.accessKey)}:${encodeURIComponent(this.secretKey)}@127.0.0.1:${this.minioPort}`;
   }
 
-  private async runMinioMc(args: string[], stdinContent?: string): Promise<string> {
+  private async runMinioMc(
+    args: string[],
+    stdinContent?: string,
+  ): Promise<string> {
     const dockerArgs = [
       'exec',
       ...(stdinContent !== undefined ? ['-i'] : []),
@@ -206,7 +209,9 @@ export class StorageService {
       'semay',
       accessKey,
     ]).catch((err) =>
-      this.logger.warn(`Failed to remove MinIO user ${accessKey}: ${err.message}`),
+      this.logger.warn(
+        `Failed to remove MinIO user ${accessKey}: ${err.message}`,
+      ),
     );
     await this.runMinioMc([
       'mc',
@@ -218,7 +223,9 @@ export class StorageService {
       'semay',
       policyName,
     ]).catch((err) =>
-      this.logger.warn(`Failed to remove MinIO policy ${policyName}: ${err.message}`),
+      this.logger.warn(
+        `Failed to remove MinIO policy ${policyName}: ${err.message}`,
+      ),
     );
   }
 
@@ -374,7 +381,10 @@ export class StorageService {
     }));
   }
 
-  private normalizeEndpointUrl(endpointUrl: string, bucketName: string): string {
+  private normalizeEndpointUrl(
+    endpointUrl: string,
+    bucketName: string,
+  ): string {
     if (!endpointUrl) return this.endpoint;
     const suffix = `/${bucketName}`;
     return endpointUrl.endsWith(suffix)
@@ -551,7 +561,11 @@ export class StorageService {
     };
   }
 
-  async deleteBucket(userId: string, bucketId: string, organizationId?: string) {
+  async deleteBucket(
+    userId: string,
+    bucketId: string,
+    organizationId?: string,
+  ) {
     const bucket = await this.findOne(userId, bucketId, organizationId);
 
     // Delete all objects inside bucket first (paginated)

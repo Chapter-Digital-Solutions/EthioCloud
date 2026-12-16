@@ -36,7 +36,9 @@ export class EncryptionService {
     const payload = cipherText.slice(PREFIX.length);
     const [ivHex, tagHex, dataHex] = payload.split(':');
     if (!ivHex || !tagHex || !dataHex) {
-      this.logger.error('Malformed encrypted payload encountered during decrypt.');
+      this.logger.error(
+        'Malformed encrypted payload encountered during decrypt.',
+      );
       throw new InternalServerErrorException(
         'Failed to decrypt sensitive credential (corrupted payload).',
       );

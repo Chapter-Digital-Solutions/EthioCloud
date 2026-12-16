@@ -303,24 +303,53 @@ export class ProxyService implements OnModuleInit {
     }
   }
 
-  async registerRoute(host: string, upstreamPort: number): Promise<boolean> {
+  async registerRoute(
+    host: string,
+    upstreamPort: number | number[],
+    options?: { healthCheckPath?: string },
+  ): Promise<boolean> {
     try {
       const ready = await this.ensureCaddyServer();
       if (!ready) return false;
       const routeId = `route-${host.replace(/[^a-z0-9]/gi, '-')}`;
+      const ports = (
+        Array.isArray(upstreamPort) ? upstreamPort : [upstreamPort]
+      ).filter((p) => Number.isFinite(p) && p > 0);
+      if (ports.length === 0) return false;
 
       // Remove existing route with same @id if present
       await this.caddyRequest('DELETE', `/id/${routeId}`).catch(() => {});
 
+      const reverseProxyHandler: Record<string, any> = {
+        handler: 'reverse_proxy',
+        upstreams: ports.map((p) => ({ dial: `host.docker.internal:${p}` })),
+      };
+
+      if (ports.length > 1) {
+        const healthUri =
+          options?.healthCheckPath && options.healthCheckPath.startsWith('/')
+            ? options.healthCheckPath
+            : '/';
+        reverseProxyHandler.load_balancing = {
+          selection_policy: { policy: 'round_robin' },
+        };
+        reverseProxyHandler.health_checks = {
+          active: {
+            uri: healthUri,
+            interval: '15s',
+            timeout: '3s',
+          },
+          passive: {
+            fail_duration: '30s',
+            max_fails: 3,
+          },
+        };
+      }
+
       const routePayload = {
         '@id': routeId,
         match: [{ host: [host] }],
-        handle: [
-          {
-            handler: 'reverse_proxy',
-            upstreams: [{ dial: `host.docker.internal:${upstreamPort}` }],
-          },
-        ],
+        handle: [reverseProxyHandler],
         terminal: true,
       };
 
@@ -338,7 +367,7 @@ export class ProxyService implements OnModuleInit {
       }
 
       this.logger.log(
-        `Registered Caddy route: http://${host}:8080 -> localhost:${upstreamPort}`,
+        `Registered Caddy route: http://${host}:8080 -> [${ports.map((p) => `localhost:${p}`).join(', ')}]${ports.length > 1 ? ' (round_robin + active health checks)' : ''}`,
       );
       return true;
     } catch (err: any) {

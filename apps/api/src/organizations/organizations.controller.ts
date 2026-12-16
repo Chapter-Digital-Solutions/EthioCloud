@@ -136,7 +136,11 @@ export class OrganizationsController {
     @Param('id') id: string,
     @Body() dto: DeleteOrgDto,
   ) {
-    return this.orgsService.deleteOrganization(id, req.user.id, dto.confirmName);
+    return this.orgsService.deleteOrganization(
+      id,
+      req.user.id,
+      dto.confirmName,
+    );
   }
 
   @Get(':id/members')

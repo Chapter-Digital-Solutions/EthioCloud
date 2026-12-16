@@ -293,7 +293,9 @@ describe('DatabasesService (Private Isolation, CIDR Validation & pg_hba Enforcem
           organizationId: 'org-1',
           internalHost: 'semay-db-shop_async',
         }),
-        update: jest.fn().mockResolvedValue({ id: 'db-async-1', status: 'ACTIVE' }),
+        update: jest
+          .fn()
+          .mockResolvedValue({ id: 'db-async-1', status: 'ACTIVE' }),
       },
       project: {
         findMany: jest.fn().mockResolvedValue([
@@ -426,9 +428,7 @@ describe('DatabasesService (Private Isolation, CIDR Validation & pg_hba Enforcem
     const dockerBufSpy = jest
       .spyOn(svc as any, 'execDockerArgsBuffer')
       .mockResolvedValue(Buffer.from('REDIS0011realrdb'));
-    jest
-      .spyOn(svc as any, 'execDockerArgsWithInput')
-      .mockResolvedValue('');
+    jest.spyOn(svc as any, 'execDockerArgsWithInput').mockResolvedValue('');
 
     await expect(svc.createBackup('user-1', 'db-stopped')).rejects.toThrow(
       BadRequestException,
@@ -571,7 +571,9 @@ describe('DatabasesService (Private Isolation, CIDR Validation & pg_hba Enforcem
       assertCanCreateDatabase: jest.fn().mockResolvedValue(undefined),
       assertProjectResourceLimits: jest
         .fn()
-        .mockRejectedValueOnce(new ForbiddenException('Exceeds Free plan limit'))
+        .mockRejectedValueOnce(
+          new ForbiddenException('Exceeds Free plan limit'),
+        )
         .mockResolvedValueOnce(undefined),
     } as any;
 

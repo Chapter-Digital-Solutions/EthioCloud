@@ -8,8 +8,10 @@
  *
  * Anything that is not a string is turned into a string first.
  */
-const URL_CREDENTIALS = /([a-z][a-z0-9+.-]*:\/\/)(?:[^/\s:@]+)?(?::[^/\s@]*)?@/gi;
-const GITHUB_PAT = /\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,})\b/g;
+const URL_CREDENTIALS =
+  /([a-z][a-z0-9+.-]*:\/\/)(?:[^/\s:@]+)?(?::[^/\s@]*)?@/gi;
+const GITHUB_PAT =
+  /\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,})\b/g;
 const AUTH_HEADER = /(authorization:\s*(?:basic|bearer)\s+)[^\s"']+/gi;
 
 export function redactSecrets(input: unknown): string {

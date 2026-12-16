@@ -34,10 +34,7 @@ export class ActivityController {
 
   @Get('notifications')
   @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
-  listNotifications(
-    @Request() req: any,
-    @Query('unread') unread?: string,
-  ) {
+  listNotifications(@Request() req: any, @Query('unread') unread?: string) {
     return this.activityService.listNotifications(
       req.user.id,
       req.organizationId,

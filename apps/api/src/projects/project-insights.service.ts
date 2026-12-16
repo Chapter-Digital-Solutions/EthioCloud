@@ -39,7 +39,9 @@ export class ProjectInsightsService {
   ) {
     const project = await this.prisma.project.findFirst({
       where: { id: projectId, ...workspaceWhere(userId, organizationId) },
-      include: { domains: { where: { verified: true }, select: { domain: true } } },
+      include: {
+        domains: { where: { verified: true }, select: { domain: true } },
+      },
     });
     if (!project) {
       throw new NotFoundException('Project not found');
@@ -99,12 +101,17 @@ export class ProjectInsightsService {
     const dayKey = new Date().toISOString().slice(0, 10);
     const visitorHash = crypto
       .createHash('sha256')
-      .update(`${input.projectId}|${input.ip || 'anon'}|${input.userAgent || ''}|${dayKey}`)
+      .update(
+        `${input.projectId}|${input.ip || 'anon'}|${input.userAgent || ''}|${dayKey}`,
+      )
       .digest('hex');
 
     const cleanPath = (input.path || '/').slice(0, 255);
     const cleanRef = input.referrer
-      ? input.referrer.replace(/^https?:\/\//i, '').split('/')[0].slice(0, 255)
+      ? input.referrer
+          .replace(/^https?:\/\//i, '')
+          .split('/')[0]
+          .slice(0, 255)
       : 'Direct';
     const cleanCountry = (input.country || 'ET').toUpperCase().slice(0, 16);
 
@@ -178,7 +185,10 @@ export class ProjectInsightsService {
         .slice(0, 8);
     };
 
-    const dailyMap = new Map<string, { views: number; visitors: Set<string> }>();
+    const dailyMap = new Map<
+      string,
+      { views: number; visitors: Set<string> }
+    >();
     for (const r of rows) {
       const day = r.createdAt.toLocaleDateString('en-US', {
         month: 'short',
@@ -196,7 +206,10 @@ export class ProjectInsightsService {
       range,
       totalPageViews: rows.length,
       uniqueVisitors,
-      topPages: countBy((r) => r.path).map(([path, views]) => ({ path, views })),
+      topPages: countBy((r) => r.path).map(([path, views]) => ({
+        path,
+        views,
+      })),
       countries: countBy((r) => r.country).map(([country, views]) => ({
         country,
         views,
@@ -239,10 +252,14 @@ export class ProjectInsightsService {
     // Real Experience Score (0-100) weighted across LCP, CLS, INP
     let score = 100;
     if (rows.length > 0) {
-      const lcpPenalty = lcpP75 > 2500 ? Math.min(40, (lcpP75 - 2500) / 100) : 0;
+      const lcpPenalty =
+        lcpP75 > 2500 ? Math.min(40, (lcpP75 - 2500) / 100) : 0;
       const clsPenalty = clsP75 > 0.1 ? Math.min(30, (clsP75 - 0.1) * 100) : 0;
       const inpPenalty = inpP75 > 200 ? Math.min(30, (inpP75 - 200) / 15) : 0;
-      score = Math.max(0, Math.round(100 - lcpPenalty - clsPenalty - inpPenalty));
+      score = Math.max(
+        0,
+        Math.round(100 - lcpPenalty - clsPenalty - inpPenalty),
+      );
     }
 
     const byRoute = new Map<string, typeof rows>();
@@ -256,15 +273,21 @@ export class ProjectInsightsService {
         path,
         samples: list.length,
         lcpP75: this.percentile(
-          list.map((i) => i.lcp).filter((v): v is number => typeof v === 'number'),
+          list
+            .map((i) => i.lcp)
+            .filter((v): v is number => typeof v === 'number'),
           75,
         ),
         clsP75: this.percentile(
-          list.map((i) => i.cls).filter((v): v is number => typeof v === 'number'),
+          list
+            .map((i) => i.cls)
+            .filter((v): v is number => typeof v === 'number'),
           75,
         ),
         inpP75: this.percentile(
-          list.map((i) => i.inp).filter((v): v is number => typeof v === 'number'),
+          list
+            .map((i) => i.inp)
+            .filter((v): v is number => typeof v === 'number'),
           75,
         ),
       }))
@@ -300,7 +323,10 @@ export class ProjectInsightsService {
       };
     }
 
-    const lines = await this.appRunner.getRuntimeLogs(project.containerId, tail);
+    const lines = await this.appRunner.getRuntimeLogs(
+      project.containerId,
+      tail,
+    );
     return {
       containerId: project.containerId,
       status: project.status,
@@ -326,8 +352,16 @@ export class ProjectInsightsService {
     const plainSecret = this.encryption.decrypt(bucket.secretKey);
     const pairs: Array<{ key: string; value: string; isSecret: boolean }> = [
       { key: 'SEMAY_STORAGE_BUCKET', value: bucket.name, isSecret: false },
-      { key: 'SEMAY_STORAGE_ENDPOINT', value: bucket.endpointUrl, isSecret: false },
-      { key: 'SEMAY_STORAGE_ACCESS_KEY', value: bucket.accessKey, isSecret: true },
+      {
+        key: 'SEMAY_STORAGE_ENDPOINT',
+        value: bucket.endpointUrl,
+        isSecret: false,
+      },
+      {
+        key: 'SEMAY_STORAGE_ACCESS_KEY',
+        value: bucket.accessKey,
+        isSecret: true,
+      },
       { key: 'SEMAY_STORAGE_SECRET_KEY', value: plainSecret, isSecret: true },
     ];
 

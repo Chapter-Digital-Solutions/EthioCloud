@@ -4,7 +4,10 @@ import { AuthGuard } from '@nestjs/passport';
 
 export const OAUTH_LINK_COOKIE = 'semay_oauth_link';
 
-export function sanitizeNextPath(raw?: string | string[] | null, fallback = '/settings'): string {
+export function sanitizeNextPath(
+  raw?: string | string[] | null,
+  fallback = '/settings',
+): string {
   const val = Array.isArray(raw) ? raw[0] : raw;
   if (typeof val === 'string' && val.startsWith('/') && !val.startsWith('//')) {
     return val;
@@ -48,14 +51,18 @@ export function createOAuthGuard(strategy: 'github' | 'google') {
         if (mode === 'link') {
           const accessToken = req.cookies?.access_token;
           if (!accessToken) {
-            res.redirect(`${frontendUrl}/login?next=${encodeURIComponent(safeNext)}`);
+            res.redirect(
+              `${frontendUrl}/login?next=${encodeURIComponent(safeNext)}`,
+            );
             return false;
           }
 
           try {
             const payload = this.jwtService.verify(accessToken);
             if (!payload?.sub) {
-              res.redirect(`${frontendUrl}/login?next=${encodeURIComponent(safeNext)}`);
+              res.redirect(
+                `${frontendUrl}/login?next=${encodeURIComponent(safeNext)}`,
+              );
               return false;
             }
 
@@ -76,7 +83,9 @@ export function createOAuthGuard(strategy: 'github' | 'google') {
               maxAge: 10 * 60 * 1000,
             });
           } catch {
-            res.redirect(`${frontendUrl}/login?next=${encodeURIComponent(safeNext)}`);
+            res.redirect(
+              `${frontendUrl}/login?next=${encodeURIComponent(safeNext)}`,
+            );
             return false;
           }
         } else {

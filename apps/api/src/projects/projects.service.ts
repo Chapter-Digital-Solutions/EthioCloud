@@ -9,10 +9,18 @@ import {
   Logger,
 } from '@nestjs/common';
 import * as crypto from 'crypto';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { EncryptionService } from '../common/crypto/encryption.service';
 import { DeploymentsService } from '../deployments/deployments.service';
 import { AppRunnerService } from '../deployments/app-runner.service';
+import { ArchiveService } from '../deployments/archive.service';
+import {
+  inspectWorkspaceRuntime,
+  validateRuntimeVersion,
+} from '../deployments/runtime-builder';
 import { BillingService } from '../billing/billing.service';
 import { ActivityService } from '../activity/activity.service';
 import { DatabasesService } from '../databases/databases.service';
@@ -24,6 +32,7 @@ import { workspaceWhere } from '../common/workspace/workspace-scope';
 export class ProjectsService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(ProjectsService.name);
   private metricsTimer: NodeJS.Timeout | null = null;
+  private readonly archiveService: ArchiveService;
 
   constructor(
     private prisma: PrismaService,
@@ -33,7 +42,10 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
     private billingService: BillingService,
     @Optional() private readonly activity?: ActivityService,
     @Optional() private readonly databasesService?: DatabasesService,
-  ) {}
+    @Optional() archiveService?: ArchiveService,
+  ) {
+    this.archiveService = archiveService || new ArchiveService();
+  }
 
   onModuleInit() {
     this.metricsTimer = setInterval(() => {
@@ -54,39 +66,133 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
     const activeProjects = await this.prisma.project.findMany({
       where: {
         status: 'ACTIVE',
+        archivedAt: null,
         containerId: { not: null },
       },
-      select: { id: true, containerId: true, memoryLimitMb: true },
+      select: {
+        id: true,
+        containerId: true,
+        containerIds: true,
+        memoryLimitMb: true,
+      },
     });
 
     for (const proj of activeProjects) {
-      if (!proj.containerId) continue;
-      const health = await this.appRunner.ensureContainerRunning(
-        proj.containerId,
+      const ids = Array.from(
+        new Set(
+          [
+            ...(Array.isArray(proj.containerIds) ? proj.containerIds : []),
+            proj.containerId,
+          ].filter((id): id is string => Boolean(id && id.trim())),
+        ),
       );
-      const stats = await this.appRunner.getContainerStats(proj.containerId);
-      if (stats) {
+      if (ids.length === 0) continue;
+
+      let worstHealth: 'HEALTHY' | 'RESTARTED' | 'FAILED' = 'HEALTHY';
+      const replicaStats: Array<{
+        cpuPercent: number;
+        memoryMb: number;
+        netRxMb: number;
+        netTxMb: number;
+      }> = [];
+
+      for (const cid of ids) {
+        const health = await this.appRunner.ensureContainerRunning(cid);
+        if (health === 'FAILED') worstHealth = 'FAILED';
+        else if (health === 'RESTARTED' && worstHealth === 'HEALTHY') {
+          worstHealth = 'RESTARTED';
+        }
+        const stats = await this.appRunner.getContainerStats(cid);
+        if (stats) replicaStats.push(stats);
+      }
+
+      if (replicaStats.length > 0) {
+        const avgCpu =
+          replicaStats.reduce((s, r) => s + r.cpuPercent, 0) /
+          replicaStats.length;
+        const totalMem = replicaStats.reduce((s, r) => s + r.memoryMb, 0);
+        const totalRx = replicaStats.reduce((s, r) => s + (r.netRxMb ?? 0), 0);
+        const totalTx = replicaStats.reduce((s, r) => s + (r.netTxMb ?? 0), 0);
         await this.prisma.containerMetric.create({
           data: {
             projectId: proj.id,
-            cpuPercent: stats.cpuPercent,
-            memoryMb: stats.memoryMb,
-            memoryLimitMb: proj.memoryLimitMb || 512,
-            netRxMb: stats.netRxMb ?? 0,
-            netTxMb: stats.netTxMb ?? 0,
-            status: health,
+            cpuPercent: Math.round(avgCpu * 100) / 100,
+            memoryMb: Math.round(totalMem * 100) / 100,
+            memoryLimitMb:
+              (proj.memoryLimitMb || 512) * Math.max(1, ids.length),
+            netRxMb: Math.round(totalRx * 100) / 100,
+            netTxMb: Math.round(totalTx * 100) / 100,
+            status: worstHealth,
           },
         });
       }
     }
   }
 
+  private normalizeTags(rawTags?: string[] | null): string[] {
+    if (!Array.isArray(rawTags)) return [];
+    const cleaned = rawTags
+      .map((t) =>
+        String(t || '')
+          .trim()
+          .toLowerCase()
+          .replace(/\s+/g, '-')
+          .replace(/[^a-z0-9_-]/g, '')
+          .slice(0, 32),
+      )
+      .filter(Boolean);
+    return Array.from(new Set(cleaned)).slice(0, 20);
+  }
+
+  private resolveScalingBounds(
+    appType: string,
+    requestedReplicas?: number,
+    requestedMin?: number,
+    requestedMax?: number,
+  ): { replicas: number; minReplicas: number; maxReplicas: number } {
+    const minReplicas = Math.max(1, Math.min(10, Number(requestedMin ?? 1)));
+    const maxReplicas = Math.max(
+      minReplicas,
+      Math.min(10, Number(requestedMax ?? 5)),
+    );
+    const replicas = Math.max(1, Number(requestedReplicas ?? minReplicas));
+
+    if (replicas < minReplicas || replicas > maxReplicas) {
+      throw new BadRequestException(
+        `Replicas (${replicas}) must be between minReplicas (${minReplicas}) and maxReplicas (${maxReplicas}).`,
+      );
+    }
+    if (appType === 'CRON_JOB' && replicas > 1) {
+      throw new BadRequestException(
+        'CRON_JOB services cannot be scaled above 1 replica without distributed leader election.',
+      );
+    }
+    return { replicas, minReplicas, maxReplicas };
+  }
+
   async create(userId: string, dto: CreateProjectDto, organizationId?: string) {
-    // Enforce plan limits (projects count, memory, CPU)
+    const appType = dto.appType || 'BACKEND';
+    const scaling = this.resolveScalingBounds(
+      appType,
+      dto.replicas,
+      dto.minReplicas,
+      dto.maxReplicas,
+    );
+    const perReplicaMemory = dto.memoryLimitMb ?? 512;
+    const perReplicaCpu = dto.cpuLimit ?? 0.5;
+    if (dto.runtimeVersion) {
+      try {
+        validateRuntimeVersion(dto.runtimeVersion);
+      } catch (err: any) {
+        throw new BadRequestException(err.message);
+      }
+    }
+
+    // Enforce plan limits (projects count, total replica memory, total replica CPU)
     await this.billingService.assertCanCreateProject(
       userId,
-      dto.memoryLimitMb ?? 512,
-      dto.cpuLimit ?? 0.5,
+      perReplicaMemory * scaling.replicas,
+      perReplicaCpu * scaling.replicas,
       organizationId,
     );
 
@@ -115,11 +221,12 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
     // Create project
     const webhookSecret = crypto.randomBytes(24).toString('hex');
     const branch = dto.branch || 'main';
+    const tags = this.normalizeTags(dto.tags);
     const project = await this.prisma.project.create({
       data: {
         name: dto.name,
         framework: dto.framework,
-        appType: dto.appType || 'BACKEND',
+        appType,
         webhookSecret,
         repositoryUrl: dto.repositoryUrl,
         repositoryId: dto.repositoryId,
@@ -130,8 +237,13 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
         outputDirectory: dto.outputDirectory,
         rootDirectory: dto.rootDirectory,
         runtimeVersion: dto.runtimeVersion || 'node:20',
-        cpuLimit: dto.cpuLimit || 0.5,
-        memoryLimitMb: dto.memoryLimitMb || 512,
+        sourceType: dto.repositoryUrl ? 'GIT' : 'TEMPLATE',
+        tags,
+        replicas: scaling.replicas,
+        minReplicas: scaling.minReplicas,
+        maxReplicas: scaling.maxReplicas,
+        cpuLimit: perReplicaCpu,
+        memoryLimitMb: perReplicaMemory,
         port: dto.port ? Number(dto.port) : 3000,
         healthCheckPath: dto.healthCheckPath || '/',
         restartPolicy: dto.restartPolicy || 'unless-stopped',
@@ -190,15 +302,267 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
     return project;
   }
 
-  async findAll(userId: string, organizationId?: string) {
+  inspectArchiveUpload(file: {
+    originalname?: string;
+    mimetype?: string;
+    size?: number;
+    buffer?: Buffer;
+  }) {
+    const buf = this.archiveService.validateUploadedZipMetadata(file);
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'semay-inspect-'));
+    try {
+      const stats = this.archiveService.validateAndExtractBuffer(buf, tempDir);
+      const detected = inspectWorkspaceRuntime(tempDir);
+      return {
+        ...detected,
+        fileCount: stats.fileCount,
+        totalBytes: stats.totalBytes,
+      };
+    } finally {
+      try {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      } catch {}
+    }
+  }
+
+  async createFromArchive(
+    userId: string,
+    file: {
+      originalname?: string;
+      mimetype?: string;
+      size?: number;
+      buffer?: Buffer;
+    },
+    body: Record<string, any>,
+    organizationId?: string,
+  ) {
+    const name = String(body?.name || '').trim();
+    if (!name) {
+      throw new BadRequestException('Project name is required.');
+    }
+
+    const buf = this.archiveService.validateUploadedZipMetadata(file);
+
+    // Inspect archive contents securely for auto-detection
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'semay-zip-detect-'));
+    let detected: ReturnType<typeof inspectWorkspaceRuntime>;
+    try {
+      this.archiveService.validateAndExtractBuffer(buf, tempDir);
+      detected = inspectWorkspaceRuntime(tempDir);
+    } finally {
+      try {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      } catch {}
+    }
+
+    const rawFramework = String(body?.framework || '').trim();
+    const framework =
+      rawFramework && rawFramework !== 'auto'
+        ? rawFramework
+        : detected.framework;
+    const appType = String(body?.appType || detected.appType || 'BACKEND');
+    const runtimeVersion = String(
+      body?.runtimeVersion || detected.runtimeVersion || 'node:20',
+    );
+    try {
+      validateRuntimeVersion(runtimeVersion);
+    } catch (err: any) {
+      throw new BadRequestException(err.message);
+    }
+
+    const parseJsonField = <T>(val: any, fallback: T): T => {
+      if (val === undefined || val === null || val === '') return fallback;
+      if (typeof val !== 'string') return val as T;
+      try {
+        return JSON.parse(val) as T;
+      } catch {
+        return fallback;
+      }
+    };
+
+    const parsedTags = Array.isArray(body?.tags)
+      ? body.tags
+      : typeof body?.tags === 'string' && body.tags.trim().startsWith('[')
+        ? parseJsonField<string[]>(body.tags, [])
+        : typeof body?.tags === 'string'
+          ? body.tags.split(',').map((s: string) => s.trim())
+          : [];
+    const tags = this.normalizeTags(parsedTags);
+
+    const parsedEnvVars = parseJsonField<Array<{ key: string; value: string }>>(
+      body?.envVars,
+      [],
+    );
+
+    const perReplicaMemory = Number(body?.memoryLimitMb || 512);
+    const perReplicaCpu = Number(body?.cpuLimit || 0.5);
+    const scaling = this.resolveScalingBounds(
+      appType,
+      body?.replicas ? Number(body.replicas) : 1,
+      body?.minReplicas ? Number(body.minReplicas) : 1,
+      body?.maxReplicas ? Number(body.maxReplicas) : 5,
+    );
+
+    await this.billingService.assertCanCreateProject(
+      userId,
+      perReplicaMemory * scaling.replicas,
+      perReplicaCpu * scaling.replicas,
+      organizationId,
+    );
+
+    const existing = await this.prisma.project.findUnique({ where: { name } });
+    if (existing) {
+      throw new ConflictException('A project with this name already exists');
+    }
+
+    const requestedDatabaseId =
+      String(body?.databaseId || '').trim() || undefined;
+    if (requestedDatabaseId) {
+      const db = await this.prisma.databaseInstance.findFirst({
+        where: {
+          id: requestedDatabaseId,
+          ...workspaceWhere(userId, organizationId),
+        },
+        select: { id: true },
+      });
+      if (!db) {
+        throw new NotFoundException('Database instance not found');
+      }
+    }
+
+    const projectId = crypto.randomUUID();
+    const { archiveKey } = this.archiveService.saveValidatedArchive(
+      projectId,
+      file,
+    );
+    const webhookSecret = crypto.randomBytes(24).toString('hex');
+
+    const project = await this.prisma.project.create({
+      data: {
+        id: projectId,
+        name,
+        framework,
+        appType,
+        webhookSecret,
+        branch: 'archive',
+        buildCommand:
+          body?.buildCommand !== undefined
+            ? String(body.buildCommand)
+            : detected.buildCommand,
+        installCommand:
+          body?.installCommand !== undefined
+            ? String(body.installCommand)
+            : detected.installCommand,
+        startCommand:
+          body?.startCommand !== undefined
+            ? String(body.startCommand)
+            : detected.startCommand,
+        outputDirectory:
+          body?.outputDirectory !== undefined
+            ? String(body.outputDirectory)
+            : detected.outputDirectory,
+        rootDirectory: body?.rootDirectory ? String(body.rootDirectory) : '',
+        runtimeVersion,
+        sourceType: 'ARCHIVE',
+        archiveKey,
+        tags,
+        replicas: scaling.replicas,
+        minReplicas: scaling.minReplicas,
+        maxReplicas: scaling.maxReplicas,
+        cpuLimit: perReplicaCpu,
+        memoryLimitMb: perReplicaMemory,
+        port: body?.port ? Number(body.port) : detected.port || 3000,
+        healthCheckPath: body?.healthCheckPath
+          ? String(body.healthCheckPath)
+          : '/',
+        restartPolicy: body?.restartPolicy
+          ? String(body.restartPolicy)
+          : 'unless-stopped',
+        status: 'ACTIVE',
+        ownerId: userId,
+        ...(organizationId ? { organizationId } : {}),
+        envVars:
+          Array.isArray(parsedEnvVars) && parsedEnvVars.length > 0
+            ? {
+                create: parsedEnvVars
+                  .filter((v) => v?.key && v?.value !== undefined)
+                  .map((v) => ({
+                    key: String(v.key).trim(),
+                    value: this.encryption.encrypt(String(v.value)),
+                    isSecret: true,
+                  })),
+              }
+            : undefined,
+      },
+      include: { envVars: true },
+    });
+
+    if (requestedDatabaseId && this.databasesService) {
+      await this.databasesService.attachToProject(
+        userId,
+        requestedDatabaseId,
+        project.id,
+        organizationId,
+      );
+    }
+
+    await this.deploymentsService.triggerDeployment(project.id, {
+      branch: 'archive',
+      archiveKey,
+      commitMessage: `Initial Archive Deploy (${file?.originalname || 'bundle.zip'})`,
+    });
+
+    void this.activity?.recordAudit({
+      organizationId: project.organizationId,
+      actorUserId: userId,
+      category: 'deploy',
+      action: 'PROJECT_CREATED_ARCHIVE',
+      title: 'Application created from ZIP archive',
+      subtitle: `${project.name} (${framework})`,
+    });
+
+    return project;
+  }
+
+  async findAll(
+    userId: string,
+    organizationId?: string,
+    filters?: {
+      archived?: string;
+      tag?: string;
+      tags?: string;
+    },
+  ) {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
-    const whereClause =
+    const baseScope =
       user?.role === 'ADMIN' && !organizationId
         ? {}
         : workspaceWhere(userId, organizationId);
 
+    const archivedMode = (filters?.archived || 'false').toLowerCase();
+    const archiveWhere =
+      archivedMode === 'all'
+        ? {}
+        : archivedMode === 'true'
+          ? { archivedAt: { not: null } }
+          : { archivedAt: null };
+
+    const rawTagList = [
+      ...(filters?.tag ? [filters.tag] : []),
+      ...(filters?.tags ? filters.tags.split(',') : []),
+    ];
+    const normalizedFilterTags = this.normalizeTags(rawTagList);
+    const tagWhere =
+      normalizedFilterTags.length > 0
+        ? { tags: { hasEvery: normalizedFilterTags } }
+        : {};
+
     return this.prisma.project.findMany({
-      where: whereClause,
+      where: {
+        ...baseScope,
+        ...archiveWhere,
+        ...tagWhere,
+      },
       include: {
         deployments: {
           orderBy: { createdAt: 'desc' },
@@ -207,6 +571,24 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
       },
       orderBy: { createdAt: 'desc' },
     });
+  }
+
+  async findArchived(userId: string, organizationId?: string) {
+    return this.findAll(userId, organizationId, { archived: 'true' });
+  }
+
+  async getWorkspaceTags(userId: string, organizationId?: string) {
+    const projects = await this.prisma.project.findMany({
+      where: workspaceWhere(userId, organizationId),
+      select: { tags: true },
+    });
+    const unique = new Set<string>();
+    for (const p of projects) {
+      for (const t of p.tags || []) {
+        unique.add(t);
+      }
+    }
+    return { tags: Array.from(unique).sort() };
   }
 
   async findOne(userId: string, id: string, organizationId?: string) {
@@ -253,11 +635,42 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
       throw new NotFoundException('Project not found');
     }
 
-    if (dto.memoryLimitMb !== undefined || dto.cpuLimit !== undefined) {
+    const effectiveReplicas = dto.replicas ?? project.replicas ?? 1;
+    const effectiveMin = dto.minReplicas ?? project.minReplicas ?? 1;
+    const effectiveMax = dto.maxReplicas ?? project.maxReplicas ?? 5;
+    const effectiveAppType = dto.appType ?? project.appType ?? 'BACKEND';
+    if (
+      dto.replicas !== undefined ||
+      dto.minReplicas !== undefined ||
+      dto.maxReplicas !== undefined ||
+      dto.appType !== undefined
+    ) {
+      this.resolveScalingBounds(
+        effectiveAppType,
+        effectiveReplicas,
+        effectiveMin,
+        effectiveMax,
+      );
+    }
+    if (dto.runtimeVersion) {
+      try {
+        validateRuntimeVersion(dto.runtimeVersion);
+      } catch (err: any) {
+        throw new BadRequestException(err.message);
+      }
+    }
+
+    if (
+      dto.memoryLimitMb !== undefined ||
+      dto.cpuLimit !== undefined ||
+      dto.replicas !== undefined
+    ) {
+      const targetMem = dto.memoryLimitMb ?? project.memoryLimitMb ?? 512;
+      const targetCpu = dto.cpuLimit ?? project.cpuLimit ?? 0.5;
       await this.billingService.assertProjectResourceLimits(
         userId,
-        dto.memoryLimitMb,
-        dto.cpuLimit,
+        targetMem * effectiveReplicas,
+        targetCpu * effectiveReplicas,
         organizationId,
       );
     }
@@ -301,6 +714,16 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
           ? { healthCheckPath: dto.healthCheckPath }
           : {}),
         ...(dto.restartPolicy ? { restartPolicy: dto.restartPolicy } : {}),
+        ...(dto.tags !== undefined
+          ? { tags: this.normalizeTags(dto.tags) }
+          : {}),
+        ...(dto.replicas !== undefined ? { replicas: dto.replicas } : {}),
+        ...(dto.minReplicas !== undefined
+          ? { minReplicas: dto.minReplicas }
+          : {}),
+        ...(dto.maxReplicas !== undefined
+          ? { maxReplicas: dto.maxReplicas }
+          : {}),
       },
       include: {
         envVars: true,
@@ -331,12 +754,14 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
       throw new NotFoundException('Project not found');
     }
 
-    await this.appRunner.stopApp(id, project.containerId);
+    await this.appRunner.stopApp(id, project.containerId, project.containerIds);
+    await this.appRunner.removeProjectProxyRoute(project.name);
     await this.prisma.project.update({
       where: { id },
       data: {
-        status: 'STOPPED',
+        status: project.archivedAt ? 'ARCHIVED' : 'STOPPED',
         containerId: null,
+        containerIds: [],
       },
     });
 
@@ -352,6 +777,11 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
     });
     if (!project) {
       throw new NotFoundException('Project not found');
+    }
+    if (project.archivedAt || project.status === 'ARCHIVED') {
+      throw new BadRequestException(
+        'Project is archived. Unarchive it before starting.',
+      );
     }
 
     await this.prisma.project.update({
@@ -372,11 +802,364 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
     if (!project) {
       throw new NotFoundException('Project not found');
     }
+    if (project.archivedAt || project.status === 'ARCHIVED') {
+      throw new BadRequestException(
+        'Project is archived. Unarchive it before restarting.',
+      );
+    }
 
     return this.deploymentsService.triggerDeployment(id, {
       branch: project.branch || 'main',
       commitMessage: 'Application Restarted',
     });
+  }
+
+  async archive(userId: string, id: string, organizationId?: string) {
+    const project = await this.prisma.project.findFirst({
+      where: { id, ...workspaceWhere(userId, organizationId) },
+    });
+    if (!project) {
+      throw new NotFoundException('Project not found');
+    }
+    if (project.archivedAt) {
+      return {
+        success: true,
+        project,
+        message: `Application '${project.name}' is already archived.`,
+      };
+    }
+
+    // Stop active containers & remove subdomain routing WITHOUT deleting database records,
+    // env vars, deployments, storage buckets, or customer data.
+    await this.appRunner.stopApp(id, project.containerId, project.containerIds);
+    await this.appRunner.removeProjectProxyRoute(project.name);
+
+    const updated = await this.prisma.project.update({
+      where: { id },
+      data: {
+        archivedAt: new Date(),
+        status: 'ARCHIVED',
+        containerId: null,
+        containerIds: [],
+      },
+    });
+
+    void this.activity?.recordAudit({
+      organizationId: project.organizationId,
+      actorUserId: userId,
+      category: 'deploy',
+      action: 'PROJECT_ARCHIVED',
+      title: 'Application archived',
+      subtitle: `${project.name} (resources & customer data preserved)`,
+    });
+
+    return {
+      success: true,
+      project: updated,
+      message: `Application '${project.name}' archived safely; deployments, databases, and customer data remain preserved.`,
+    };
+  }
+
+  async unarchive(userId: string, id: string, organizationId?: string) {
+    const project = await this.prisma.project.findFirst({
+      where: { id, ...workspaceWhere(userId, organizationId) },
+    });
+    if (!project) {
+      throw new NotFoundException('Project not found');
+    }
+
+    const updated = await this.prisma.project.update({
+      where: { id },
+      data: {
+        archivedAt: null,
+        status: 'STOPPED',
+      },
+    });
+
+    void this.activity?.recordAudit({
+      organizationId: project.organizationId,
+      actorUserId: userId,
+      category: 'deploy',
+      action: 'PROJECT_UNARCHIVED',
+      title: 'Application unarchived',
+      subtitle: `${project.name}`,
+    });
+
+    return {
+      success: true,
+      project: updated,
+      message: `Application '${project.name}' restored from archive.`,
+    };
+  }
+
+  async setTags(
+    userId: string,
+    id: string,
+    rawTags: string[],
+    organizationId?: string,
+  ) {
+    const project = await this.prisma.project.findFirst({
+      where: { id, ...workspaceWhere(userId, organizationId) },
+    });
+    if (!project) {
+      throw new NotFoundException('Project not found');
+    }
+
+    const tags = this.normalizeTags(rawTags);
+    const updated = await this.prisma.project.update({
+      where: { id },
+      data: { tags },
+      select: { id: true, name: true, tags: true },
+    });
+
+    void this.activity?.recordAudit({
+      organizationId: project.organizationId,
+      actorUserId: userId,
+      category: 'deploy',
+      action: 'PROJECT_TAGS_UPDATED',
+      title: 'Updated project tags',
+      subtitle: `${project.name} · [${tags.join(', ')}]`,
+    });
+
+    return updated;
+  }
+
+  async addTags(
+    userId: string,
+    id: string,
+    rawTags: string[],
+    organizationId?: string,
+  ) {
+    const project = await this.prisma.project.findFirst({
+      where: { id, ...workspaceWhere(userId, organizationId) },
+    });
+    if (!project) {
+      throw new NotFoundException('Project not found');
+    }
+    const merged = this.normalizeTags([...(project.tags || []), ...rawTags]);
+    return this.setTags(userId, id, merged, organizationId);
+  }
+
+  async removeTag(
+    userId: string,
+    id: string,
+    rawTag: string,
+    organizationId?: string,
+  ) {
+    const project = await this.prisma.project.findFirst({
+      where: { id, ...workspaceWhere(userId, organizationId) },
+    });
+    if (!project) {
+      throw new NotFoundException('Project not found');
+    }
+    const target = this.normalizeTags([rawTag])[0];
+    const remaining = (project.tags || []).filter((t) => t !== target);
+    return this.setTags(userId, id, remaining, organizationId);
+  }
+
+  async getScalingStatus(userId: string, id: string, organizationId?: string) {
+    const project = await this.prisma.project.findFirst({
+      where: { id, ...workspaceWhere(userId, organizationId) },
+      include: {
+        deployments: {
+          where: { status: 'READY', environment: 'PRODUCTION' },
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+        },
+      },
+    });
+    if (!project) {
+      throw new NotFoundException('Project not found');
+    }
+
+    const trackedIds = Array.from(
+      new Set(
+        [
+          ...(Array.isArray(project.containerIds) ? project.containerIds : []),
+          project.containerId,
+        ].filter((cid): cid is string => Boolean(cid && cid.trim())),
+      ),
+    );
+
+    const activeReplicas = await Promise.all(
+      trackedIds.map((cid) => this.appRunner.inspectReplicaRuntime(cid)),
+    );
+    const healthyCount = activeReplicas.filter((r) => r.running).length;
+    const isHttpService =
+      project.appType !== 'WORKER' && project.appType !== 'CRON_JOB';
+
+    return {
+      projectId: project.id,
+      appType: project.appType,
+      status: project.status,
+      replicas: project.replicas,
+      minReplicas: project.minReplicas,
+      maxReplicas: project.maxReplicas,
+      cpuLimitPerReplica: project.cpuLimit,
+      memoryLimitMbPerReplica: project.memoryLimitMb,
+      totalCpuAllocated:
+        Math.round(project.cpuLimit * project.replicas * 100) / 100,
+      totalMemoryAllocatedMb: project.memoryLimitMb * project.replicas,
+      healthCheckPath: project.healthCheckPath || '/',
+      loadBalancer: {
+        provider: isHttpService ? 'Caddy' : 'None (Background Process)',
+        policy:
+          isHttpService && healthyCount > 1 ? 'round_robin' : 'single-upstream',
+        activeHealthChecks: isHttpService && healthyCount > 1,
+      },
+      architectureNotes: [
+        'Replicas run as isolated Docker containers on the single control-plane Docker host with per-replica CPU/RAM/PID limits.',
+        'Caddy distributes HTTP traffic via round_robin with active/passive HTTP health checks across all healthy replica ports.',
+        'Horizontal scaling is manual within [minReplicas, maxReplicas]; automatic metric-driven autoscaling requires a background autoscaler daemon.',
+      ],
+      hasImmutableImage: Boolean(project.deployments?.[0]?.imageName),
+      healthyReplicas: healthyCount,
+      instances: activeReplicas,
+    };
+  }
+
+  async scale(
+    userId: string,
+    id: string,
+    dto: { replicas: number; minReplicas?: number; maxReplicas?: number },
+    organizationId?: string,
+  ) {
+    const project = await this.prisma.project.findFirst({
+      where: { id, ...workspaceWhere(userId, organizationId) },
+      include: {
+        envVars: true,
+        domains: { where: { verified: true } },
+        deployments: {
+          where: { status: 'READY', environment: 'PRODUCTION' },
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+        },
+      },
+    });
+    if (!project) {
+      throw new NotFoundException('Project not found');
+    }
+    if (project.archivedAt || project.status === 'ARCHIVED') {
+      throw new BadRequestException(
+        'Cannot scale an archived project. Unarchive it first.',
+      );
+    }
+
+    const bounds = this.resolveScalingBounds(
+      project.appType,
+      dto.replicas,
+      dto.minReplicas ?? project.minReplicas,
+      dto.maxReplicas ?? project.maxReplicas,
+    );
+
+    const perReplicaMemory = project.memoryLimitMb || 512;
+    const perReplicaCpu = project.cpuLimit || 0.5;
+    await this.billingService.assertProjectResourceLimits(
+      userId,
+      perReplicaMemory * bounds.replicas,
+      perReplicaCpu * bounds.replicas,
+      organizationId,
+    );
+
+    const latestReady = project.deployments?.[0];
+    const hasRunningContainer = Boolean(
+      project.containerId ||
+      (project.containerIds && project.containerIds.length > 0),
+    );
+
+    if (
+      project.status === 'ACTIVE' &&
+      hasRunningContainer &&
+      latestReady?.imageName
+    ) {
+      const targetEnv = 'PRODUCTION';
+      const decryptedEnv = (project.envVars || [])
+        .filter((v: any) => {
+          const vEnv = (v.environment || 'ALL').toUpperCase();
+          return vEnv === 'ALL' || vEnv === targetEnv;
+        })
+        .map((v: any) => ({
+          key: v.key,
+          value: this.encryption.decrypt(v.value),
+        }));
+
+      const scaleLogs: string[] = [];
+      const result = await this.appRunner.scaleRunningReplicas(
+        {
+          ...project,
+          envVars: decryptedEnv,
+          replicas: bounds.replicas,
+        },
+        latestReady.imageName,
+        bounds.replicas,
+        (msg) => scaleLogs.push(msg),
+      );
+
+      await this.prisma.project.update({
+        where: { id },
+        data: {
+          replicas: bounds.replicas,
+          minReplicas: bounds.minReplicas,
+          maxReplicas: bounds.maxReplicas,
+          containerId: result.containerId,
+          containerIds: result.containerIds,
+        },
+      });
+
+      await this.prisma.deployment.update({
+        where: { id: latestReady.id },
+        data: {
+          url: result.url,
+          containerId: result.containerId,
+          containerIds: result.containerIds,
+          replicas: result.containerIds.length,
+        },
+      });
+
+      void this.activity?.recordAudit({
+        organizationId: project.organizationId,
+        actorUserId: userId,
+        category: 'deploy',
+        action: 'PROJECT_SCALED',
+        title: `Scaled ${project.name} to ${result.containerIds.length} replica(s)`,
+        subtitle: `Ports: ${result.ports.join(', ') || 'worker'}`,
+      });
+
+      return {
+        success: true,
+        scaledLive: true,
+        replicas: result.containerIds.length,
+        minReplicas: bounds.minReplicas,
+        maxReplicas: bounds.maxReplicas,
+        containerIds: result.containerIds,
+        ports: result.ports,
+        url: result.url,
+        logs: scaleLogs,
+      };
+    }
+
+    // Project is currently STOPPED or has no READY immutable image yet:
+    // Save desired bounds accurately without faking container IDs.
+    await this.prisma.project.update({
+      where: { id },
+      data: {
+        replicas: bounds.replicas,
+        minReplicas: bounds.minReplicas,
+        maxReplicas: bounds.maxReplicas,
+      },
+    });
+
+    return {
+      success: true,
+      scaledLive: false,
+      replicas: bounds.replicas,
+      minReplicas: bounds.minReplicas,
+      maxReplicas: bounds.maxReplicas,
+      containerIds: [],
+      ports: [],
+      message:
+        'Saved replica configuration. Deploy or start the project to launch the configured replicas.',
+    };
   }
 
   async remove(userId: string, id: string, organizationId?: string) {
@@ -387,8 +1170,10 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
       throw new NotFoundException('Project not found');
     }
     await this.deploymentsService.cleanupAllProjectPreviews(id, project.name);
-    await this.appRunner.stopApp(id, project.containerId);
+    await this.appRunner.stopApp(id, project.containerId, project.containerIds);
+    await this.appRunner.removeProjectProxyRoute(project.name);
     await this.appRunner.removeProjectNetwork(id);
+    this.archiveService.deleteProjectArchives(id);
     await this.prisma.project.delete({
       where: { id },
     });
@@ -521,12 +1306,18 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
     organizationId?: string,
   ) {
     const frontend = await this.prisma.project.findFirst({
-      where: { id: frontendProjectId, ...workspaceWhere(userId, organizationId) },
+      where: {
+        id: frontendProjectId,
+        ...workspaceWhere(userId, organizationId),
+      },
     });
     if (!frontend) throw new NotFoundException('Frontend project not found');
 
     const backend = await this.prisma.project.findFirst({
-      where: { id: backendProjectId, ...workspaceWhere(userId, organizationId) },
+      where: {
+        id: backendProjectId,
+        ...workspaceWhere(userId, organizationId),
+      },
       include: {
         deployments: {
           where: { status: 'READY' },
@@ -611,11 +1402,12 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
     const [projects, databases, buckets, domains, deployments] =
       await Promise.all([
         this.prisma.project.findMany({
-          where: scopeFilter,
+          where: { ...scopeFilter, archivedAt: null },
           select: {
             id: true,
             name: true,
             status: true,
+            archivedAt: true,
             containerId: true,
             cpuLimit: true,
             deployments: {
@@ -721,7 +1513,10 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
       (acc, m) => acc + m.memoryLimitMb,
       0,
     );
-    const totalVcpuUsed = projectMetrics.reduce((acc, m) => acc + m.vcpuUsed, 0);
+    const totalVcpuUsed = projectMetrics.reduce(
+      (acc, m) => acc + m.vcpuUsed,
+      0,
+    );
     const totalVcpuLimit = runningProjects.reduce(
       (acc, p) => acc + (p.cpuLimit || 0.5),
       0,
@@ -957,7 +1752,10 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
       // "All projects" charts show clean combined series rather than interleaved lines.
       const minuteBuckets = new Map<
         number,
-        Map<string, { cpuPercent: number; memoryMb: number; memoryLimitMb: number }>
+        Map<
+          string,
+          { cpuPercent: number; memoryMb: number; memoryLimitMb: number }
+        >
       >();
       for (const m of metricsChrono) {
         const bucketTs = Math.floor(m.createdAt.getTime() / 60_000) * 60_000;
@@ -1072,9 +1870,8 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
         : 0;
     const peakMemoryMb =
       monthlyMetrics.length > 0
-        ? Math.round(
-            Math.max(...monthlyMetrics.map((m) => m.memoryMb)) * 10,
-          ) / 10
+        ? Math.round(Math.max(...monthlyMetrics.map((m) => m.memoryMb)) * 10) /
+          10
         : 0;
     // Each metric tick represents ~30s = 1/120th of an hour
     const ramMbHours =

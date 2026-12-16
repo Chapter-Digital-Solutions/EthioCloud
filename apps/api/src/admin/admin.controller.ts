@@ -83,7 +83,10 @@ export class AdminController {
   }
 
   @Post('backups/restore')
-  async restoreBackup(@Request() req: any, @Body() dto: RestorePlatformBackupDto) {
+  async restoreBackup(
+    @Request() req: any,
+    @Body() dto: RestorePlatformBackupDto,
+  ) {
     if (dto.confirm !== 'RESTORE') {
       throw new BadRequestException('Confirmation "RESTORE" is required.');
     }

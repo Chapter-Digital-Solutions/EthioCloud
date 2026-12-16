@@ -93,9 +93,7 @@ export class DeploymentsGateway
     );
   }
 
-  private async authenticateClient(
-    client: Socket,
-  ): Promise<WsAuthUser | null> {
+  private async authenticateClient(client: Socket): Promise<WsAuthUser | null> {
     if (client.data?.user?.id) {
       return client.data.user as WsAuthUser;
     }

@@ -6,6 +6,9 @@ import {
   ValidateNested,
   IsIn,
   IsNumber,
+  IsInt,
+  Min,
+  Max,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 
@@ -99,6 +102,29 @@ export class CreateProjectDto {
   @IsString()
   @IsOptional()
   databaseId?: string;
+
+  @IsArray()
+  @IsOptional()
+  @IsString({ each: true })
+  tags?: string[];
+
+  @IsInt()
+  @Min(1)
+  @Max(10)
+  @IsOptional()
+  replicas?: number;
+
+  @IsInt()
+  @Min(1)
+  @Max(10)
+  @IsOptional()
+  minReplicas?: number;
+
+  @IsInt()
+  @Min(1)
+  @Max(10)
+  @IsOptional()
+  maxReplicas?: number;
 
   @IsArray()
   @IsOptional()

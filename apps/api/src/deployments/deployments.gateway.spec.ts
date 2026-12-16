@@ -9,8 +9,10 @@ describe('DeploymentsGateway Authentication & Authorization', () => {
   beforeEach(() => {
     jwtServiceMock = {
       verifyAsync: jest.fn((token: string) => {
-        if (token === 'valid-member-jwt') return Promise.resolve({ sub: 'user-1' });
-        if (token === 'valid-outsider-jwt') return Promise.resolve({ sub: 'user-2' });
+        if (token === 'valid-member-jwt')
+          return Promise.resolve({ sub: 'user-1' });
+        if (token === 'valid-outsider-jwt')
+          return Promise.resolve({ sub: 'user-2' });
         return Promise.reject(new Error('invalid token'));
       }),
     };
@@ -101,7 +103,10 @@ describe('DeploymentsGateway Authentication & Authorization', () => {
     });
     expect(anon.disconnect).toHaveBeenCalledWith(true);
 
-    const joinRes = await gateway.handleJoin({ deploymentId: 'dep-org1' }, anon);
+    const joinRes = await gateway.handleJoin(
+      { deploymentId: 'dep-org1' },
+      anon,
+    );
     expect(joinRes).toEqual({ ok: false, error: 'Unauthorized' });
     expect(anon.join).not.toHaveBeenCalled();
   });
