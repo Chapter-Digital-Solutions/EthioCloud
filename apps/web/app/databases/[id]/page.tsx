@@ -107,8 +107,16 @@ export default function DatabaseConsole({
   const [cpuLimitInput, setCpuLimitInput] = useState(0.5);
   const [memoryLimitMbInput, setMemoryLimitMbInput] = useState(512);
   const [savingResources, setSavingResources] = useState(false);
+  const [savedNote, setSavedNote] = useState<string | null>(null);
+  const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const accessDirtyRef = useRef(false);
   const resourcesDirtyRef = useRef(false);
+
+  const showSaved = (key: string) => {
+    if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
+    setSavedNote(key);
+    savedTimerRef.current = setTimeout(() => setSavedNote(null), 3000);
+  };
 
   const fetchData = useCallback(async () => {
     if (!localStorage.getItem("user")) {
@@ -261,6 +269,7 @@ export default function DatabaseConsole({
           ? `Public access enabled and IP rules enforced (${ipWhitelistInput.trim() || "deny all external IPs"}).`
           : "Public access disabled. Database is now private-network only.",
       );
+      showSaved("access");
       await fetchData();
     } catch (err: unknown) {
       const m = (err as { response?: { data?: { message?: string | string[] } } })
@@ -284,6 +293,7 @@ export default function DatabaseConsole({
       });
       resourcesDirtyRef.current = false;
       setMsg("Database resource limits updated.");
+      showSaved("resources");
       await fetchData();
     } catch (err: unknown) {
       const m = (err as { response?: { data?: { message?: string } } })?.response?.data
@@ -304,6 +314,7 @@ export default function DatabaseConsole({
         projectId: selectedProjectId,
       });
       setMsg(res.data?.message || "Attached to project.");
+      showSaved("attach");
     } catch (err: unknown) {
       const m = (err as { response?: { data?: { message?: string } } })?.response?.data
         ?.message;
@@ -661,6 +672,11 @@ export default function DatabaseConsole({
                       {attaching ? "Connecting..." : "Connect"}
                     </button>
                   )}
+                  {savedNote === "attach" && (
+                    <span className="font-mono text-xs text-[#10B981] self-center shrink-0">
+                      Saved ✓
+                    </span>
+                  )}
                 </div>
               )}
             </section>
@@ -749,6 +765,11 @@ export default function DatabaseConsole({
                       <Save className="w-3.5 h-3.5" />
                       <span>{savingAccess ? "Enforcing..." : "Apply Security Rules"}</span>
                     </button>
+                    {savedNote === "access" && (
+                      <span className="font-mono text-xs text-[#10B981] inline-flex items-center">
+                        Saved ✓
+                      </span>
+                    )}
                   </div>
                 )}
               </form>
@@ -817,6 +838,11 @@ export default function DatabaseConsole({
                       <Save className="w-3.5 h-3.5" />
                       <span>{savingResources ? "Applying..." : "Apply Resource Limits"}</span>
                     </button>
+                    {savedNote === "resources" && (
+                      <span className="font-mono text-xs text-[#10B981] inline-flex items-center">
+                        Saved ✓
+                      </span>
+                    )}
                   </div>
                 )}
               </form>

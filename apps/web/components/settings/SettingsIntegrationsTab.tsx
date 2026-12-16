@@ -6,7 +6,7 @@ import { api } from "../../lib/api";
 import type { SettingsOrg, SettingsProfile } from "./SettingsGeneralTab";
 
 const API_URL =
-  process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001/api/v1";
+  process.env.NEXT_PUBLIC_API_URL || "/api/v1";
 
 const WEBHOOK_EVENT_OPTIONS = [
   { id: "deployment.failed", label: "Deployment Failed" },

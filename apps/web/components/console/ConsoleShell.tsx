@@ -45,7 +45,7 @@ import { useAuthStore } from "../../store/useAuthStore";
 import { SemayLogo } from "../SemayLogo";
 import { api } from "../../lib/api";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001/api/v1";
+const API_URL = process.env.NEXT_PUBLIC_API_URL || "/api/v1";
 
 export interface ConsoleUser {
   id?: string;

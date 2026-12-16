@@ -6,7 +6,15 @@ import { spawn } from 'child_process';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { ActivityService } from '../activity/activity.service';
 import { workspaceWhere } from '../common/workspace/workspace-scope';
+import { EmailService } from '../common/email/email.service';
 import { QualityCheckService } from './quality-check.service';
+
+/** The steps of every durable pipeline, in the order they run. */
+const PIPELINE_STEP_NAMES = [
+  'Step 1: Prepare Payload',
+  'Step 2: Write Checkpoint',
+  'Step 3: Deliver Notification',
+];
 
 @Injectable()
 export class PlatformService {
@@ -14,6 +22,7 @@ export class PlatformService {
     private readonly prisma: PrismaService,
     private readonly qualityChecks: QualityCheckService,
     @Optional() private readonly activity?: ActivityService,
+    @Optional() private readonly email?: EmailService,
   ) {}
 
   private async getWorkspaceProjects(userId: string, organizationId?: string) {
@@ -705,11 +714,27 @@ export class PlatformService {
     this.ensureComputeRoot();
     const project = await this.prisma.project.findFirst({
       where: { id: dto.projectId, ...workspaceWhere(userId, organizationId) },
+      include: { owner: { include: { accounts: true } } },
     });
     if (!project) throw new NotFoundException('Project not found');
 
     const command = dto.command.trim();
     if (!command) throw new BadRequestException('Command is required.');
+
+    // Put the project code on disk so the worker container can run it.
+    let workspaceDir: string | null = null;
+    if (
+      project.repositoryUrl &&
+      typeof this.qualityChecks?.prepareWorkerWorkspace === 'function'
+    ) {
+      try {
+        workspaceDir = await this.qualityChecks.prepareWorkerWorkspace(project);
+      } catch (err: any) {
+        throw new BadRequestException(
+          `Could not get the project code for the worker: ${err?.message || err}`,
+        );
+      }
+    }
 
     const worker = await this.prisma.backgroundWorker.create({
       data: {
@@ -750,6 +775,9 @@ export class PlatformService {
           '--security-opt=no-new-privileges:true',
           '--restart',
           'unless-stopped',
+          ...(workspaceDir
+            ? ['-v', `${workspaceDir.replace(/\\/g, '/')}:/app`, '-w', '/app']
+            : []),
           runtimeImage,
           'sh',
           '-c',
@@ -842,24 +870,26 @@ export class PlatformService {
   async createPipeline(
     organizationId: string | undefined,
     dto: { name: string; simulateFailStep3?: boolean },
+    recipientEmail?: string,
   ) {
-    const failStep3 = Boolean(dto.simulateFailStep3);
-    return this.prisma.durablePipeline.create({
+    const pipeline = await this.prisma.durablePipeline.create({
       data: {
         organizationId: organizationId ?? null,
         name: dto.name.trim(),
-        status: failStep3 ? 'FAILED' : 'SUCCEEDED',
-        steps: [
-          { name: 'Step 1: Prepare Payload', status: 'SUCCEEDED', durationMs: 240 },
-          { name: 'Step 2: Wait / Checkpoint', status: 'SUCCEEDED', durationMs: 500 },
-          {
-            name: 'Step 3: Deliver Notification',
-            status: failStep3 ? 'FAILED' : 'SUCCEEDED',
-            durationMs: 180,
-          },
-        ],
+        status: 'RUNNING',
+        steps: PIPELINE_STEP_NAMES.map((name) => ({
+          name,
+          status: 'PENDING',
+          durationMs: 0,
+        })),
       },
     });
+    return this.executePipeline(
+      pipeline,
+      0,
+      Boolean(dto.simulateFailStep3),
+      recipientEmail,
+    );
   }
 
   async retryPipeline(id: string, organizationId?: string) {
@@ -868,16 +898,168 @@ export class PlatformService {
       organizationId,
       'Pipeline',
     );
-    const steps = Array.isArray(pipe.steps)
-      ? (pipe.steps as Array<Record<string, any>>).map((s) => ({
-          ...s,
-          status: 'SUCCEEDED',
-        }))
-      : [];
-    return this.prisma.durablePipeline.update({
+    const steps = this.normalizeSteps(pipe.steps);
+    const resumeAt = steps.findIndex((s) => s.status !== 'SUCCEEDED');
+    if (resumeAt === -1) return pipe;
+    await this.prisma.durablePipeline.update({
       where: { id },
+      data: { status: 'RETRYING', steps },
+    });
+    // A retry runs for real, so a step that only failed because of a
+    // simulated error can succeed this time.
+    return this.executePipeline(pipe, resumeAt, false);
+  }
+
+  /** Saved step list of a run, in the order the steps execute. */
+  private normalizeSteps(raw: unknown) {
+    const list = Array.isArray(raw) ? (raw as Array<Record<string, any>>) : [];
+    if (list.length === PIPELINE_STEP_NAMES.length) {
+      return list.map((s, i) => ({
+        name: String(s?.name || PIPELINE_STEP_NAMES[i]),
+        status: String(s?.status || 'PENDING'),
+        durationMs: Number(s?.durationMs) || 0,
+      }));
+    }
+    return PIPELINE_STEP_NAMES.map((name, i) => ({
+      name,
+      status: String(list[i]?.status || 'PENDING'),
+      durationMs: Number(list[i]?.durationMs) || 0,
+    }));
+  }
+
+  /**
+   * Runs the pipeline steps one by one and saves the run after every step.
+   * A saved run is the checkpoint: a retry starts at `resumeAt` and skips
+   * the steps that already succeeded.
+   */
+  private async executePipeline(
+    pipeline: { id: string; name: string },
+    resumeAt: number,
+    simulateFailLastStep: boolean,
+    recipientEmail?: string,
+  ) {
+    this.ensureComputeRoot();
+    const dir = path.resolve(this.computeRoot, 'pipelines', pipeline.id);
+    fs.mkdirSync(dir, { recursive: true });
+
+    const saved = await this.prisma.durablePipeline.findUnique({
+      where: { id: pipeline.id },
+    });
+    if (!saved) throw new NotFoundException('Pipeline not found');
+    const steps = this.normalizeSteps(saved.steps);
+    const lastIndex = steps.length - 1;
+
+    for (let i = resumeAt; i < steps.length; i++) {
+      const startedAt = Date.now();
+      try {
+        await this.runPipelineStep(
+          i,
+          dir,
+          pipeline,
+          simulateFailLastStep && i === lastIndex,
+          recipientEmail,
+        );
+        steps[i] = {
+          ...steps[i],
+          status: 'SUCCEEDED',
+          durationMs: Date.now() - startedAt,
+        };
+      } catch (err: any) {
+        steps[i] = {
+          ...steps[i],
+          status: 'FAILED',
+          durationMs: Date.now() - startedAt,
+        };
+        for (let j = i + 1; j < steps.length; j++) {
+          steps[j] = { ...steps[j], status: 'PENDING', durationMs: 0 };
+        }
+        this.writeStepLog(dir, `Step ${i + 1} failed: ${err?.message || err}`);
+        return this.prisma.durablePipeline.update({
+          where: { id: pipeline.id },
+          data: { status: 'FAILED', steps },
+        });
+      }
+      // Checkpoint: keep what already succeeded, even if the next step fails.
+      await this.prisma.durablePipeline.update({
+        where: { id: pipeline.id },
+        data: { steps },
+      });
+    }
+
+    return this.prisma.durablePipeline.update({
+      where: { id: pipeline.id },
       data: { status: 'SUCCEEDED', steps },
     });
+  }
+
+  /** Real work for one step. Files go to the pipeline folder on disk. */
+  private async runPipelineStep(
+    index: number,
+    dir: string,
+    pipeline: { id: string; name: string },
+    forceFail: boolean,
+    recipientEmail?: string,
+  ) {
+    const payloadPath = path.join(dir, 'payload.json');
+    if (index === 0) {
+      fs.writeFileSync(
+        payloadPath,
+        JSON.stringify(
+          {
+            pipelineId: pipeline.id,
+            name: pipeline.name,
+            preparedAt: new Date().toISOString(),
+            recipientEmail: recipientEmail || null,
+          },
+          null,
+          2,
+        ),
+      );
+      this.writeStepLog(dir, 'Step 1 done: payload.json written');
+      return;
+    }
+    if (!fs.existsSync(payloadPath)) {
+      throw new Error('payload.json is missing, so step 1 did not run');
+    }
+    if (index === 1) {
+      fs.writeFileSync(
+        path.join(dir, 'checkpoint.json'),
+        JSON.stringify(
+          { savedAfterStep: 1, at: new Date().toISOString() },
+          null,
+          2,
+        ),
+      );
+      this.writeStepLog(dir, 'Step 2 done: checkpoint.json written');
+      return;
+    }
+    if (forceFail) {
+      throw new Error('delivery failed (simulated failure asked for at run time)');
+    }
+    const payload = JSON.parse(fs.readFileSync(payloadPath, 'utf8'));
+    const recipient = payload.recipientEmail || recipientEmail;
+    if (recipient && this.email) {
+      await this.email.sendPipelineDeliveryEmail(
+        recipient,
+        payload.name || pipeline.name,
+      );
+      this.writeStepLog(dir, `Step 3 done: email sent to ${recipient}`);
+    } else {
+      this.writeStepLog(
+        dir,
+        'Step 3 done: no recipient email, nothing was sent',
+      );
+    }
+    fs.appendFileSync(
+      path.join(dir, 'delivery.log'),
+      `${new Date().toISOString()} delivered ${payload.name}${recipient ? ` to ${recipient}` : ''}\n`,
+    );
+  }
+
+  private writeStepLog(dir: string, line: string) {
+    try {
+      fs.appendFileSync(path.join(dir, 'steps.log'), `${new Date().toISOString()} ${line}\n`);
+    } catch {}
   }
 
   // 10. Private Link & Media Optimizer

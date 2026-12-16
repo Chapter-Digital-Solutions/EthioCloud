@@ -32,10 +32,82 @@ interface Plan {
 @Injectable()
 export class QualityCheckService {
   private readonly rootDir: string;
+  private readonly workersRoot: string;
 
   constructor(private readonly encryption: EncryptionService) {
     this.rootDir = path.resolve(process.cwd(), 'builds', 'quality-checks');
     fs.mkdirSync(this.rootDir, { recursive: true });
+    this.workersRoot = path.resolve(process.cwd(), 'builds', 'workers');
+  }
+
+  /**
+   * Makes a local copy of the project source for a Background Worker.
+   * Returns the folder the worker container must mount, or null when the
+   * project has no Git repository (there is no code to run).
+   */
+  async prepareWorkerWorkspace(project: any): Promise<string | null> {
+    if (!project.repositoryUrl) return null;
+    const branch = project.branch || 'main';
+    const workDir = path.resolve(
+      this.workersRoot,
+      String(project.id).replace(/[^a-zA-Z0-9_-]/g, ''),
+    );
+    fs.mkdirSync(this.workersRoot, { recursive: true });
+
+    const alreadyCloned =
+      fs.existsSync(workDir) && fs.readdirSync(workDir).length > 0;
+    if (alreadyCloned) {
+      // Try to update the existing copy. When the network or the GitHub
+      // token fails, keep the copy that is already on disk.
+      await this.syncWorkspace(project, branch, workDir).catch(() => {});
+    } else {
+      await this.clone(project, branch, workDir);
+    }
+
+    const appDir = project.rootDirectory
+      ? path.resolve(workDir, project.rootDirectory)
+      : workDir;
+    if (appDir !== workDir && !appDir.startsWith(workDir + path.sep)) {
+      throw new Error(
+        `Invalid root directory '${project.rootDirectory}'.`,
+      );
+    }
+    if (!fs.existsSync(appDir)) {
+      throw new Error(
+        `Root directory '${project.rootDirectory}' was not found in the repository.`,
+      );
+    }
+    return appDir;
+  }
+
+  private async syncWorkspace(project: any, branch: string, workDir: string) {
+    if (!fs.existsSync(path.join(workDir, '.git'))) return;
+    const token = this.gitToken(project);
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      GIT_TERMINAL_PROMPT: '0',
+      GCM_INTERACTIVE: 'Never',
+      GIT_ASKPASS: 'echo',
+      SSH_ASKPASS: 'echo',
+    };
+    if (token) {
+      const basic = Buffer.from(`x-access-token:${token}`).toString('base64');
+      env.GIT_CONFIG_COUNT = '1';
+      env.GIT_CONFIG_KEY_0 = 'http.https://github.com/.extraheader';
+      env.GIT_CONFIG_VALUE_0 = `AUTHORIZATION: basic ${basic}`;
+    }
+    await this.exec(
+      'git',
+      ['-C', workDir, 'fetch', '--depth', '1', 'origin', branch],
+      this.workersRoot,
+      env,
+    );
+    await this.exec(
+      'git',
+      ['-C', workDir, 'reset', '--hard', `origin/${branch}`],
+      this.workersRoot,
+      env,
+    );
   }
 
   async run(

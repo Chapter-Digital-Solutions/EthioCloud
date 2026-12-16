@@ -191,7 +191,11 @@ export class PlatformController {
   @Post('pipelines')
   @RequireRole('OWNER', 'DEVELOPER')
   createPipeline(@Request() req: any, @Body() dto: CreatePipelineDto) {
-    return this.platform.createPipeline(req.organizationId, dto);
+    return this.platform.createPipeline(
+      req.organizationId,
+      dto,
+      req.user?.email,
+    );
   }
 
   @Post('pipelines/:id/retry')

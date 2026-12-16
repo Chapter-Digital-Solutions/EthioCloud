@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState, FormEvent } from "react";
-import { CheckCircle2, GitMerge, RotateCw, XCircle } from "lucide-react";
+import { CheckCircle2, Clock, GitMerge, RotateCw, XCircle } from "lucide-react";
 import { ConsoleShell } from "../../components/console/ConsoleShell";
 import { PageContainer } from "../../components/console/PageContainer";
 import { PageHeader } from "../../components/console/PageHeader";
@@ -26,6 +26,7 @@ export default function DurablePipelinesPage() {
   const [name, setName] = useState("");
   const [simulateFail, setSimulateFail] = useState(false);
   const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -43,7 +44,8 @@ export default function DurablePipelinesPage() {
 
   const handleCreate = async (e: FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return;
+    if (!name.trim() || busy) return;
+    setBusy(true);
     setError("");
     try {
       await api.post("/platform/pipelines", {
@@ -54,17 +56,29 @@ export default function DurablePipelinesPage() {
       await load();
     } catch (err: unknown) {
       setError(getApiErrorMessage(err, "Failed to run pipeline."));
+    } finally {
+      setBusy(false);
     }
   };
 
   const handleRetry = async (id: string) => {
+    if (busy) return;
+    setBusy(true);
     setError("");
     try {
       await api.post(`/platform/pipelines/${id}/retry`);
       await load();
     } catch (err: unknown) {
       setError(getApiErrorMessage(err, "Failed to retry pipeline."));
+    } finally {
+      setBusy(false);
     }
+  };
+
+  const statusClass = (status: string) => {
+    if (status === "SUCCEEDED") return "bg-emerald-500/15 text-emerald-400";
+    if (status === "FAILED") return "bg-red-500/15 text-red-400";
+    return "bg-sky-500/15 text-sky-400";
   };
 
   return (
@@ -72,7 +86,7 @@ export default function DurablePipelinesPage() {
       <PageContainer>
         <PageHeader
           title="Durable Pipelines"
-          description="Multi-step durable background jobs with automatic step checkpointing and selective retry."
+          description="Multi-step durable background jobs with automatic step checkpointing and selective retry. Step 3 sends the result email to your account email."
         />
 
         {error && (
@@ -103,9 +117,10 @@ export default function DurablePipelinesPage() {
           </label>
           <button
             type="submit"
-            className="h-9 px-4 rounded-md semay-btn-primary text-xs font-semibold"
+            disabled={busy}
+            className="h-9 px-4 rounded-md semay-btn-primary text-xs font-semibold disabled:opacity-50"
           >
-            Run Pipeline
+            {busy ? "Running…" : "Run Pipeline"}
           </button>
         </form>
 
@@ -127,11 +142,7 @@ export default function DurablePipelinesPage() {
                   </span>
                   <div className="flex items-center gap-2">
                     <span
-                      className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
-                        r.status === "SUCCEEDED"
-                          ? "bg-emerald-500/15 text-emerald-400"
-                          : "bg-red-500/15 text-red-400"
-                      }`}
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${statusClass(r.status)}`}
                     >
                       {r.status}
                     </span>
@@ -139,7 +150,8 @@ export default function DurablePipelinesPage() {
                       <button
                         type="button"
                         onClick={() => handleRetry(r.id)}
-                        className="inline-flex items-center gap-1 h-7 px-2.5 rounded semay-btn-primary text-[11px] font-semibold"
+                        disabled={busy}
+                        className="inline-flex items-center gap-1 h-7 px-2.5 rounded semay-btn-primary text-[11px] font-semibold disabled:opacity-50"
                       >
                         <RotateCw className="w-3 h-3" />
                         <span>Retry Failed Step</span>
@@ -153,11 +165,19 @@ export default function DurablePipelinesPage() {
                       key={idx}
                       className="rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-xs flex items-center justify-between"
                     >
-                      <span className="truncate">{st.name}</span>
+                      <div className="min-w-0">
+                        <p className="truncate">{st.name}</p>
+                        <p className="text-[10px] text-[var(--text-muted)]">
+                          {st.status}
+                          {st.status === "SUCCEEDED" ? ` · ${st.durationMs} ms` : ""}
+                        </p>
+                      </div>
                       {st.status === "SUCCEEDED" ? (
                         <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                      ) : (
+                      ) : st.status === "FAILED" ? (
                         <XCircle className="w-3.5 h-3.5 text-red-400 shrink-0" />
+                      ) : (
+                        <Clock className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
                       )}
                     </div>
                   ))}

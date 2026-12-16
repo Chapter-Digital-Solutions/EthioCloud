@@ -1,12 +1,16 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Resend } from 'resend';
 import * as nodemailer from 'nodemailer';
+import { promises as dnsPromises } from 'dns';
 
 @Injectable()
 export class EmailService {
   private readonly logger = new Logger(EmailService.name);
   private resend: Resend | null = null;
   private transporter: nodemailer.Transporter | null = null;
+  private smtpHost: string | null = null;
+  private smtpPort = 465;
+  private smtpSecure = true;
 
   constructor() {
     const smtpUser = process.env.SMTP_USER;
@@ -15,15 +19,10 @@ export class EmailService {
       const host = process.env.SMTP_HOST || 'smtp.gmail.com';
       const port = Number(process.env.SMTP_PORT || 465);
       const secure = process.env.SMTP_SECURE === 'true' || port === 465;
-      this.transporter = nodemailer.createTransport({
-        host,
-        port,
-        secure,
-        auth: { user: smtpUser, pass: smtpPass },
-        tls: {
-          rejectUnauthorized: process.env.NODE_ENV === 'production',
-        },
-      });
+      this.smtpHost = host;
+      this.smtpPort = port;
+      this.smtpSecure = secure;
+      this.transporter = this.createSmtpTransporter(host, smtpUser, smtpPass);
       this.logger.log(
         `EmailService configured with SMTP (${host}:${port} as ${smtpUser})`,
       );
@@ -33,6 +32,68 @@ export class EmailService {
       this.logger.warn(
         'Neither SMTP nor RESEND_API_KEY is set. EmailService will run in MOCK mode.',
       );
+    }
+  }
+
+  private createSmtpTransporter(
+    host: string,
+    user: string,
+    pass: string,
+    tlsServername?: string,
+  ) {
+    return nodemailer.createTransport({
+      host,
+      port: this.smtpPort,
+      secure: this.smtpSecure,
+      auth: { user, pass },
+      tls: {
+        rejectUnauthorized: process.env.NODE_ENV === 'production',
+        ...(tlsServername ? { servername: tlsServername } : {}),
+      },
+    });
+  }
+
+  /**
+   * When the local DNS server fails, ask a public DNS server for the IP of
+   * the SMTP host. This keeps email working on networks with a broken router DNS.
+   */
+  private async resolveSmtpAddress(): Promise<string | null> {
+    if (!this.smtpHost) return null;
+    try {
+      const addr = await dnsPromises.lookup(this.smtpHost);
+      return addr.address;
+    } catch {}
+    try {
+      const resolver = new dnsPromises.Resolver();
+      resolver.setServers(['8.8.8.8', '1.1.1.1']);
+      const addresses = await resolver.resolve4(this.smtpHost);
+      return addresses[0] || null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async sendViaSmtp(
+    transporter: nodemailer.Transporter,
+    message: { from: string; to: string; subject: string; html: string },
+  ) {
+    try {
+      await transporter.sendMail(message);
+    } catch (err: any) {
+      const code = String(err?.code || '');
+      const dnsFailed = /ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EDNS/i.test(code);
+      const smtpUser = process.env.SMTP_USER;
+      const smtpPass = process.env.SMTP_PASS;
+      if (!dnsFailed || !this.smtpHost || !smtpUser || !smtpPass) throw err;
+      const address = await this.resolveSmtpAddress();
+      if (!address || address === this.smtpHost) throw err;
+      const fallback = this.createSmtpTransporter(
+        address,
+        smtpUser,
+        smtpPass,
+        this.smtpHost,
+      );
+      await fallback.sendMail(message);
     }
   }
 
@@ -47,7 +108,7 @@ export class EmailService {
       const from = fromEmail?.includes('<')
         ? fromEmail
         : `"Semay" <${fromEmail}>`;
-      await this.transporter.sendMail({ from, to, subject, html });
+      await this.sendViaSmtp(this.transporter, { from, to, subject, html });
       this.logger.log(`Email sent to ${to} via SMTP (${subject})`);
       return;
     }
@@ -69,6 +130,23 @@ export class EmailService {
 
     this.logger.log(
       `[MOCK EMAIL] To: ${to} | Subject: ${subject} | ${mockNote}`,
+    );
+  }
+
+  async sendPipelineDeliveryEmail(email: string, pipelineName: string) {
+    const subject = `Semay pipeline finished: ${pipelineName}`;
+    const html = `
+      <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px;">
+        <h2 style="color: #10B981; margin-top: 0;">Pipeline delivered</h2>
+        <p>Your durable pipeline <strong>${this.escapeHtml(pipelineName)}</strong> finished all steps.</p>
+        <p style="font-size: 12px; color: #64748b;">Sent at ${new Date().toISOString()} by Semay Durable Pipelines.</p>
+      </div>
+    `;
+    await this.sendEmail(
+      email,
+      subject,
+      html,
+      `Pipeline delivered: ${pipelineName}`,
     );
   }
 

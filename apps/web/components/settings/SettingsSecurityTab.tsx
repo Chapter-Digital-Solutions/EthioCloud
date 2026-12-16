@@ -15,7 +15,7 @@ import { formatRelativeTime } from "../../lib/format";
 import type { SettingsOrg, SettingsProfile } from "./SettingsGeneralTab";
 
 const API_URL =
-  process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001/api/v1";
+  process.env.NEXT_PUBLIC_API_URL || "/api/v1";
 
 interface SessionRecord {
   id: string;

@@ -8,7 +8,7 @@ import { ArrowRight, Eye, EyeOff, AlertCircle, CheckCircle2 } from "lucide-react
 import { AuthShell } from "../../components/auth/AuthShell";
 import { OtpCodeInput, PasswordChecklist } from "../../components/auth/AuthPrimitives";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001/api/v1";
+const API_URL = process.env.NEXT_PUBLIC_API_URL || "/api/v1";
 
 function getErrorMessage(err: unknown, fallback: string): string {
   if (axios.isAxiosError(err)) {
