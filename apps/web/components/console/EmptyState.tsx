@@ -12,8 +12,8 @@ export function EmptyState({
   action?: React.ReactNode;
 }) {
   return (
-    <div className="py-12 px-6 text-center space-y-3">
-      <div className="w-10 h-10 rounded-md bg-[#0EA5E9]/10 border border-[#0EA5E9]/25 text-[#0EA5E9] flex items-center justify-center mx-auto">
+    <div className="py-14 px-6 text-center space-y-4">
+      <div className="w-12 h-12 rounded-xl bg-[#0EA5E9]/10 border border-[#0EA5E9]/25 text-[#0EA5E9] flex items-center justify-center mx-auto">
         {icon}
       </div>
       <div>

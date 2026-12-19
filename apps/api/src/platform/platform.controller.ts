@@ -16,12 +16,15 @@ import { PlatformService } from './platform.service';
 import {
   AddMediaDomainDto,
   CreatePipelineDto,
+  OptimizeMediaDto,
   CreatePodDto,
   CreateSupportTicketDto,
   CreateToggleDto,
   CreateVolumeDto,
   CreateWorkerDto,
   DiagnoseDeploymentDto,
+  ExecPodDto,
+  ExtendPodDto,
   RunQualityCheckDto,
   RunSecurityScanDto,
   SampleTraceDto,
@@ -171,6 +174,42 @@ export class PlatformController {
     return this.platform.createWorker(req.user.id, req.organizationId, dto);
   }
 
+  @Get('compute/pods/:id/logs')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  podLogs(@Request() req: any, @Param('id') id: string) {
+    return this.platform.getPodLogs(id, req.organizationId);
+  }
+
+  @Post('compute/pods/:id/exec')
+  @RequireRole('OWNER', 'DEVELOPER')
+  execPod(@Request() req: any, @Param('id') id: string, @Body() dto: ExecPodDto) {
+    return this.platform.execInPod(id, dto.command, req.organizationId);
+  }
+
+  @Post('compute/pods/:id/extend')
+  @RequireRole('OWNER', 'DEVELOPER')
+  extendPod(@Request() req: any, @Param('id') id: string, @Body() dto: ExtendPodDto) {
+    return this.platform.extendPod(id, dto.minutes, req.organizationId);
+  }
+
+  @Get('compute/workers/:id/logs')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  workerLogs(@Request() req: any, @Param('id') id: string) {
+    return this.platform.getWorkerLogs(id, req.organizationId);
+  }
+
+  @Post('compute/workers/:id/restart')
+  @RequireRole('OWNER', 'DEVELOPER')
+  restartWorker(@Request() req: any, @Param('id') id: string) {
+    return this.platform.restartWorker(id, req.organizationId);
+  }
+
+  @Get('compute/volumes/:id/files')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  volumeFiles(@Request() req: any, @Param('id') id: string) {
+    return this.platform.listVolumeFiles(id, req.organizationId);
+  }
+
   @Delete('compute/:kind/:id')
   @RequireRole('OWNER', 'DEVELOPER')
   deleteCompute(
@@ -208,6 +247,12 @@ export class PlatformController {
     return this.platform.retryPipeline(id, req.organizationId);
   }
 
+  @Delete('pipelines/:id')
+  @RequireRole('OWNER', 'DEVELOPER')
+  deletePipeline(@Request() req: any, @Param('id') id: string) {
+    return this.platform.deletePipeline(id, req.organizationId);
+  }
+
   @Get('network-media')
   @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
   listNetworkMedia(@Request() req: any) {
@@ -228,6 +273,16 @@ export class PlatformController {
   @RequireRole('OWNER', 'DEVELOPER')
   addMediaDomain(@Request() req: any, @Body() dto: AddMediaDomainDto) {
     return this.platform.addMediaDomain(req.organizationId, dto);
+  }
+
+  @Post('network-media/media-domain/:id/optimize')
+  @RequireRole('OWNER', 'DEVELOPER')
+  optimizeMedia(
+    @Request() req: any,
+    @Param('id') id: string,
+    @Body() dto: OptimizeMediaDto,
+  ) {
+    return this.platform.optimizeMedia(id, req.organizationId, dto);
   }
 
   @Delete('network-media/media-domain/:id')

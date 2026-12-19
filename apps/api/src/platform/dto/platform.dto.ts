@@ -1,4 +1,6 @@
 import {
+  ArrayMaxSize,
+  ArrayMinSize,
   IsArray,
   IsBoolean,
   IsIn,
@@ -101,6 +103,11 @@ export class RunSecurityScanDto {
 export class TestModelRouterDto {
   @IsString()
   @IsOptional()
+  @MaxLength(4000)
+  prompt?: string;
+
+  @IsString()
+  @IsOptional()
   @MaxLength(80)
   provider?: string;
 
@@ -112,6 +119,10 @@ export class TestModelRouterDto {
   @IsBoolean()
   @IsOptional()
   simulateFallback?: boolean;
+
+  @IsBoolean()
+  @IsOptional()
+  forceFailPrimary?: boolean;
 }
 
 export class CreatePodDto {
@@ -170,11 +181,33 @@ export class CreateWorkerDto {
   command: string;
 }
 
+export class ExecPodDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(500)
+  command: string;
+}
+
+export class ExtendPodDto {
+  @IsInt()
+  @Min(1)
+  @Max(1440)
+  minutes: number;
+}
+
 export class CreatePipelineDto {
   @IsString()
   @IsNotEmpty()
   @MaxLength(150)
   name: string;
+
+  // Step keys in run order: prepare, checkpoint, result, notify.
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(8)
+  @IsString({ each: true })
+  @IsOptional()
+  steps?: string[];
 
   @IsBoolean()
   @IsOptional()
@@ -203,6 +236,13 @@ export class AddMediaDomainDto {
   @Max(8192)
   @IsOptional()
   maxWidth?: number;
+}
+
+export class OptimizeMediaDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(2000)
+  imageUrl: string;
 }
 
 export class CreateSupportTicketDto {

@@ -14,7 +14,7 @@ export function StatCard({
   loading?: boolean;
 }) {
   return (
-    <div className="p-4 sm:p-5 space-y-1.5">
+    <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5 space-y-1.5">
       <p className="text-xs font-medium text-[var(--text-muted)]">{label}</p>
       {loading ? (
         <div className="h-7 w-16 rounded bg-[var(--bg-elevated)] animate-pulse" />

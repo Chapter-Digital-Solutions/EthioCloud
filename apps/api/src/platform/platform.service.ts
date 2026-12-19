@@ -2,9 +2,13 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  BadGatewayException,
+  ServiceUnavailableException,
   Optional,
 } from '@nestjs/common';
+import sharp from 'sharp';
 import * as crypto from 'crypto';
+import * as http from 'http';
 import * as fs from 'fs';
 import * as path from 'path';
 import { spawn } from 'child_process';
@@ -13,12 +17,43 @@ import { ActivityService } from '../activity/activity.service';
 import { workspaceWhere } from '../common/workspace/workspace-scope';
 import { EmailService } from '../common/email/email.service';
 import { QualityCheckService } from './quality-check.service';
+import { EdgeCacheService } from './edge-cache.service';
 
-/** The steps of every durable pipeline, in the order they run. */
-const PIPELINE_STEP_NAMES = [
-  'Step 1: Prepare Payload',
-  'Step 2: Write Checkpoint',
-  'Step 3: Deliver Notification',
+type PipelineStepKey = 'prepare' | 'checkpoint' | 'result' | 'notify';
+
+export interface PipelineStepRecord {
+  [key: string]: any;
+  key: PipelineStepKey;
+  name: string;
+  status: string;
+  durationMs: number;
+  error?: string;
+}
+
+/** Steps a user can put in a durable pipeline. Order is chosen per run. */
+const PIPELINE_STEP_CATALOG: Record<PipelineStepKey, { name: string; description: string }> = {
+  prepare: {
+    name: 'Prepare Payload',
+    description: 'Writes payload.json with the run name and the recipient.',
+  },
+  checkpoint: {
+    name: 'Write Checkpoint',
+    description: 'Saves how far the run got in checkpoint.json.',
+  },
+  result: {
+    name: 'Save Result File',
+    description: 'Writes result.json with the status of every step.',
+  },
+  notify: {
+    name: 'Deliver Notification',
+    description: 'Sends the result email to the run recipient.',
+  },
+};
+
+const DEFAULT_PIPELINE_STEP_KEYS: PipelineStepKey[] = [
+  'prepare',
+  'checkpoint',
+  'notify',
 ];
 
 @Injectable()
@@ -28,6 +63,7 @@ export class PlatformService {
     private readonly qualityChecks: QualityCheckService,
     @Optional() private readonly activity?: ActivityService,
     @Optional() private readonly email?: EmailService,
+    @Optional() private readonly edgeCache?: EdgeCacheService,
   ) {}
 
   private async getWorkspaceProjects(userId: string, organizationId?: string) {
@@ -38,6 +74,8 @@ export class PlatformService {
         name: true,
         framework: true,
         branch: true,
+        runtimeVersion: true,
+        repositoryUrl: true,
         status: true,
         organizationId: true,
         domains: { select: { domain: true, verified: true, sslStatus: true } },
@@ -141,10 +179,38 @@ export class PlatformService {
     });
     if (!project) throw new NotFoundException('Project not found');
 
-    const authMs = 18 + Math.floor(Math.random() * 40);
-    const dbMs = 120 + Math.floor(Math.random() * 850);
-    const formatMs = 12 + Math.floor(Math.random() * 65);
-    const totalMs = authMs + dbMs + formatMs;
+    const containerId =
+      project.containerId ||
+      (Array.isArray(project.containerIds) ? project.containerIds[0] : null);
+    if (!containerId) {
+      throw new BadRequestException(
+        'This project has no running container. Deploy it before you capture a trace.',
+      );
+    }
+
+    const portResult = await this.docker(['port', containerId], 5000);
+    const portMatch = portResult.stdout.match(/:(\d+)\b/);
+    const hostPort = portResult.code === 0 && portMatch ? Number(portMatch[1]) : 0;
+    if (!hostPort) {
+      throw new BadRequestException(
+        'The project container is not running. Deploy it before you capture a trace.',
+      );
+    }
+
+    const method = (dto.method || 'GET').toUpperCase();
+    if (method !== 'GET' && method !== 'HEAD') {
+      throw new BadRequestException(
+        'Trace capture supports GET and HEAD only, so it cannot change app data.',
+      );
+    }
+
+    let targetPath = (dto.path || '/').trim() || '/';
+    if (!targetPath.startsWith('/')) targetPath = `/${targetPath}`;
+    if (targetPath.length > 200) {
+      throw new BadRequestException('Path must be 200 characters or less.');
+    }
+
+    const probe = await this.probeRunningApp(hostPort, method, targetPath);
 
     return this.prisma.requestTrace.create({
       data: {
@@ -152,60 +218,134 @@ export class PlatformService {
         projectId: project.id,
         projectName: project.name,
         traceId: `tr_${crypto.randomBytes(6).toString('hex')}`,
-        method: (dto.method || 'GET').toUpperCase(),
-        path: dto.path || '/api/v1/products',
-        statusCode: 200,
-        totalMs,
-        spans: [
-          { name: 'Edge Auth & Rate Check', durationMs: authMs, offsetMs: 0 },
-          {
-            name: 'Postgres Query (Prisma)',
-            durationMs: dbMs,
-            offsetMs: authMs,
-          },
-          {
-            name: 'JSON Serialization',
-            durationMs: formatMs,
-            offsetMs: authMs + dbMs,
-          },
-        ],
+        method,
+        path: targetPath,
+        statusCode: probe.statusCode,
+        totalMs: probe.totalMs,
+        spans: probe.spans,
       },
     });
   }
 
-  // 3. Edge Cache (CDN)
-  async getEdgeCacheStats(userId: string, organizationId?: string) {
-    const projects = await this.getWorkspaceProjects(userId, organizationId);
-    const projectIds = projects.map((p) => p.id);
-    const views =
-      projectIds.length > 0
-        ? await this.prisma.projectPageView.count({
-            where: { projectId: { in: projectIds } },
-          })
-        : 0;
+  private probeRunningApp(
+    hostPort: number,
+    method: string,
+    pathName: string,
+  ): Promise<{
+    statusCode: number;
+    totalMs: number;
+    spans: Array<{ name: string; durationMs: number; offsetMs: number }>;
+  }> {
+    return new Promise((resolve, reject) => {
+      const started = performance.now();
+      let connectedAt: number | null = null;
+      let firstByteAt: number | null = null;
+      let settled = false;
 
-    return {
-      hitRatioPercent: views > 0 ? 94.2 : 100,
-      cacheHits: Math.round(views * 0.942),
-      cacheMisses: Math.max(0, views - Math.round(views * 0.942)),
-      regions: [
-        { code: 'ADD-1', city: 'Addis Ababa', latencyMs: 14, sharePercent: 68 },
-        { code: 'FRA-1', city: 'Frankfurt', latencyMs: 48, sharePercent: 21 },
-        { code: 'IAD-1', city: 'Virginia', latencyMs: 112, sharePercent: 11 },
-      ],
-    };
+      const req = http.request(
+        {
+          host: '127.0.0.1',
+          port: hostPort,
+          method,
+          path: pathName,
+          headers: {
+            'User-Agent': 'Semay-Trace-Probe/1.0',
+            Accept: '*/*',
+          },
+          timeout: 10000,
+        },
+        (res) => {
+          firstByteAt = performance.now();
+          res.on('data', () => {});
+          res.on('end', () => {
+            if (settled) return;
+            settled = true;
+            const endedAt = performance.now();
+            const connectMs = Math.max(
+              0,
+              Math.round((connectedAt ?? started) - started),
+            );
+            const waitMs = Math.max(
+              0,
+              Math.round(firstByteAt! - (connectedAt ?? started)),
+            );
+            const readMs = Math.max(0, Math.round(endedAt - firstByteAt!));
+            const totalMs = Math.max(1, connectMs + waitMs + readMs);
+            resolve({
+              statusCode: res.statusCode || 0,
+              totalMs,
+              spans: [
+                { name: 'TCP Connect', durationMs: connectMs, offsetMs: 0 },
+                {
+                  name: 'App Processing (TTFB)',
+                  durationMs: waitMs,
+                  offsetMs: connectMs,
+                },
+                {
+                  name: 'Read Response Body',
+                  durationMs: readMs,
+                  offsetMs: connectMs + waitMs,
+                },
+              ],
+            });
+          });
+        },
+      );
+
+      req.on('socket', (socket) => {
+        if (!socket.connecting) {
+          connectedAt = performance.now();
+        } else {
+          socket.once('connect', () => {
+            connectedAt = performance.now();
+          });
+        }
+      });
+      req.on('timeout', () => {
+        req.destroy(new Error('The app did not answer within 10 seconds.'));
+      });
+      req.on('error', (err) => {
+        if (settled) return;
+        settled = true;
+        reject(
+          new BadGatewayException(
+            `The running app did not answer: ${err.message}`,
+          ),
+        );
+      });
+      req.end();
+    });
+  }
+
+  // 3. Edge Cache (real in-memory cache in the edge-cache proxy)
+  async getEdgeCacheStats(userId: string, organizationId?: string) {
+    if (!this.edgeCache) {
+      return {
+        cacheHits: 0,
+        cacheMisses: 0,
+        hitRatioPercent: 0,
+        entries: 0,
+        cachedBytes: 0,
+        bytesServed: 0,
+        projects: [],
+      };
+    }
+    return this.edgeCache.getStats(userId, organizationId);
   }
 
   async purgeEdgeCache(userId: string, organizationId?: string) {
+    const result = this.edgeCache
+      ? this.edgeCache.purge()
+      : { purged: true, entriesPurged: 0, purgedAt: new Date().toISOString() };
     void this.activity?.recordAudit({
       organizationId: organizationId ?? null,
       actorUserId: userId,
       category: 'domain',
       action: 'EDGE_CACHE_PURGED',
       title: 'Purged global Edge Cache',
-      subtitle: 'All static assets & cached responses invalidated',
+      subtitle: `${result.entriesPurged} cached static file(s) removed`,
     });
-    return { purged: true, purgedAt: new Date().toISOString() };
+    return result;
   }
 
   // 4. Feature Toggles (Flags)
@@ -430,13 +570,7 @@ export class PlatformService {
       });
     }
 
-    findings.push({
-      scanKind: 'CVE_SCAN',
-      severity: 'PASS',
-      title: 'Lockfile dependency advisory check completed',
-      recommendation:
-        'No critical CVEs flagged in current runtime manifest; keep Next.js and NestJS dependencies patched.',
-    });
+    findings.push(...(await this.scanNpmDependencies(project)));
 
     const created = await Promise.all(
       findings.map((f) =>
@@ -454,42 +588,531 @@ export class PlatformService {
     return created;
   }
 
+  private parseGithubRepo(
+    url?: string | null,
+  ): { owner: string; repo: string } | null {
+    const match = (url || '').match(/github\.com[/:]([^/]+)\/([^/#?]+)/i);
+    if (!match) return null;
+    return { owner: match[1], repo: match[2].replace(/\.git$/i, '') };
+  }
+
+  private normalizeNpmVersion(range: string): string | null {
+    const match = String(range || '').match(/(\d+)\.(\d+)\.(\d+)/);
+    if (!match) return null;
+    return `${match[1]}.${match[2]}.${match[3]}`;
+  }
+
+  private async fetchProjectDependencies(
+    project: any,
+  ): Promise<Record<string, string> | null> {
+    const repo = this.parseGithubRepo(project.repositoryUrl);
+    if (!repo) return null;
+    const branches = Array.from(
+      new Set([project.branch || 'main', 'main', 'master']),
+    );
+    for (const branch of branches) {
+      try {
+        const res = await fetch(
+          `https://raw.githubusercontent.com/${repo.owner}/${repo.repo}/${encodeURIComponent(branch)}/package.json`,
+          {
+            signal: AbortSignal.timeout(8000),
+            headers: { 'User-Agent': 'Semay-Security-Scan' },
+          },
+        );
+        if (!res.ok) continue;
+        const parsed = (await res.json()) as any;
+        if (!parsed || typeof parsed !== 'object') continue;
+        const merged: Record<string, string> = {};
+        for (const field of ['dependencies', 'optionalDependencies']) {
+          const block = parsed[field];
+          if (block && typeof block === 'object') {
+            for (const [name, version] of Object.entries(block)) {
+              if (typeof version === 'string') merged[name] = version;
+            }
+          }
+        }
+        return merged;
+      } catch {
+        continue;
+      }
+    }
+    return null;
+  }
+
+  private async scanNpmDependencies(project: any): Promise<
+    Array<{
+      scanKind: string;
+      severity: string;
+      title: string;
+      recommendation: string;
+    }>
+  > {
+    const deps = await this.fetchProjectDependencies(project);
+    if (!deps) {
+      return [
+        {
+          scanKind: 'CVE_SCAN',
+          severity: 'LOW',
+          title: 'Dependency CVE scan skipped: package.json not readable',
+          recommendation:
+            'Use a public GitHub repository that has a package.json in the project branch, or run `npm audit` locally. No CVE result is claimed for this project.',
+        },
+      ];
+    }
+
+    const packages: Array<{ name: string; version: string }> = [];
+    for (const [name, range] of Object.entries(deps)) {
+      const version = this.normalizeNpmVersion(range);
+      if (version) packages.push({ name, version });
+      if (packages.length >= 200) break;
+    }
+    if (packages.length === 0) {
+      return [
+        {
+          scanKind: 'CVE_SCAN',
+          severity: 'PASS',
+          title:
+            'Dependency CVE scan: no runtime npm packages with pinned versions to check',
+          recommendation: 'No action required.',
+        },
+      ];
+    }
+
+    let results: any[];
+    try {
+      const res = await fetch('https://api.osv.dev/v1/querybatch', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': 'Semay-Security-Scan',
+        },
+        body: JSON.stringify({
+          queries: packages.map((pkg) => ({
+            package: { ecosystem: 'npm', name: pkg.name },
+            version: pkg.version,
+          })),
+        }),
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!res.ok) throw new Error(`OSV returned HTTP ${res.status}`);
+      const data = (await res.json()) as any;
+      results = Array.isArray(data?.results) ? data.results : [];
+    } catch (err: any) {
+      return [
+        {
+          scanKind: 'CVE_SCAN',
+          severity: 'LOW',
+          title:
+            'Dependency CVE scan could not reach the OSV advisory service',
+          recommendation: `Try the scan again later. (${err?.message || 'network error'})`,
+        },
+      ];
+    }
+
+    const vulnerable: Array<{
+      name: string;
+      version: string;
+      ids: string[];
+    }> = [];
+    const allIds = new Set<string>();
+    results.forEach((result, index) => {
+      const ids: string[] = Array.isArray(result?.vulns)
+        ? result.vulns
+            .map((vuln: any) => vuln?.id)
+            .filter((id: any): id is string => typeof id === 'string' && id.length > 0)
+        : [];
+      if (ids.length > 0 && packages[index]) {
+        vulnerable.push({ ...packages[index], ids });
+        ids.forEach((id) => allIds.add(id));
+      }
+    });
+
+    if (vulnerable.length === 0) {
+      return [
+        {
+          scanKind: 'CVE_SCAN',
+          severity: 'PASS',
+          title: `Dependency CVE scan: no known vulnerabilities in ${packages.length} npm package(s)`,
+          recommendation:
+            'No action required. The OSV advisory database has no entry for these dependency versions.',
+        },
+      ];
+    }
+
+    const details = new Map<string, { summary: string; severity: string }>();
+    await Promise.all(
+      Array.from(allIds)
+        .slice(0, 30)
+        .map(async (id) => {
+          try {
+            const res = await fetch(
+              `https://api.osv.dev/v1/vulns/${encodeURIComponent(id)}`,
+              {
+                signal: AbortSignal.timeout(8000),
+                headers: { 'User-Agent': 'Semay-Security-Scan' },
+              },
+            );
+            if (!res.ok) return;
+            const detail = (await res.json()) as any;
+            const rawSev = String(
+              detail?.database_specific?.severity || '',
+            ).toUpperCase();
+            const severity =
+              rawSev === 'CRITICAL' || rawSev === 'HIGH'
+                ? 'HIGH'
+                : rawSev === 'LOW'
+                  ? 'LOW'
+                  : 'MEDIUM';
+            details.set(id, {
+              summary: String(detail?.summary || '').slice(0, 220),
+              severity,
+            });
+          } catch {}
+        }),
+    );
+
+    const rank: Record<string, number> = { LOW: 1, MEDIUM: 2, HIGH: 3 };
+    return vulnerable.map(({ name, version, ids }) => {
+      const severity = ids.reduce((best, id) => {
+        const current = details.get(id)?.severity || 'MEDIUM';
+        return rank[current] > rank[best] ? current : best;
+      }, 'MEDIUM');
+      const top = ids
+        .slice(0, 3)
+        .map((id) => {
+          const summary = details.get(id)?.summary;
+          return summary ? `${id} (${summary})` : id;
+        })
+        .join('; ');
+      const more = ids.length > 3 ? ` and ${ids.length - 3} more` : '';
+      return {
+        scanKind: 'CVE_SCAN',
+        severity,
+        title: `${name}@${version}: ${ids.length} known vulnerability(ies)`,
+        recommendation: `Upgrade ${name} to a fixed version. Advisories: ${top}${more}. Run npm audit fix locally, then redeploy.`,
+      };
+    });
+  }
+
   // 7. Model Router (AI Gateway)
+  // Price table: USD for 1 million tokens (input, output). Edit here if prices change.
+  private readonly routerProviders = [
+    {
+      id: 'google-gemini',
+      label: 'Google Gemini',
+      keyEnv: ['GEMINI_API_KEY', 'GOOGLE_AI_API_KEY'],
+      modelEnv: 'GEMINI_MODEL',
+      defaultModel: 'gemini-2.5-flash',
+      inputPerMillion: 0.3,
+      outputPerMillion: 2.5,
+    },
+    {
+      id: 'anthropic-claude',
+      label: 'Anthropic Claude',
+      keyEnv: ['ANTHROPIC_API_KEY'],
+      modelEnv: 'ANTHROPIC_MODEL',
+      defaultModel: 'claude-3-5-haiku-latest',
+      inputPerMillion: 0.8,
+      outputPerMillion: 4,
+    },
+    {
+      id: 'openai',
+      label: 'OpenAI',
+      keyEnv: ['OPENAI_API_KEY'],
+      modelEnv: 'OPENAI_MODEL',
+      defaultModel: 'gpt-4o-mini',
+      inputPerMillion: 0.15,
+      outputPerMillion: 0.6,
+    },
+  ];
+
+  private routerKey(cfg: { keyEnv: string[] }): string | undefined {
+    return cfg.keyEnv
+      .map((k) => process.env[k]?.trim())
+      .find((v): v is string => Boolean(v));
+  }
+
+  private routerProviderState() {
+    return this.routerProviders.map((p) => ({
+      id: p.id,
+      label: p.label,
+      configured: Boolean(this.routerKey(p)),
+      model: process.env[p.modelEnv]?.trim() || p.defaultModel,
+      keyEnv: p.keyEnv[0],
+    }));
+  }
+
+  /** Providers in the order the router tries them. Only providers with a key. */
+  private routerOrder(primaryOverride?: string): string[] {
+    const ready = this.routerProviderState()
+      .filter((p) => p.configured)
+      .map((p) => p.id);
+    const primaryPref =
+      (primaryOverride && ready.includes(primaryOverride) && primaryOverride) ||
+      process.env.MODEL_ROUTER_PRIMARY?.trim() ||
+      'google-gemini';
+    const fallbackPref =
+      process.env.MODEL_ROUTER_FALLBACK?.trim() || 'anthropic-claude';
+    const order: string[] = [];
+    if (ready.includes(primaryPref)) order.push(primaryPref);
+    if (ready.includes(fallbackPref) && !order.includes(fallbackPref)) {
+      order.push(fallbackPref);
+    }
+    for (const id of ready) {
+      if (!order.includes(id)) order.push(id);
+    }
+    return order;
+  }
+
+  private async callRouterProvider(
+    providerId: string,
+    model: string,
+    prompt: string,
+  ): Promise<{
+    text: string;
+    model: string;
+    inputTokens: number;
+    outputTokens: number;
+  }> {
+    const cfg = this.routerProviders.find((p) => p.id === providerId);
+    if (!cfg) throw new Error(`Unknown AI provider '${providerId}'`);
+    const apiKey = this.routerKey(cfg);
+    if (!apiKey) {
+      throw new Error(
+        `${cfg.label} is not set up. Add ${cfg.keyEnv[0]} to apps/api/.env`,
+      );
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 30000);
+    try {
+      if (cfg.id === 'google-gemini') {
+        const geminiBase = (
+          process.env.GEMINI_BASE_URL?.trim() ||
+          'https://generativelanguage.googleapis.com'
+        ).replace(/\/+$/, '');
+        const res = await fetch(
+          `${geminiBase}/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+          {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'x-goog-api-key': apiKey,
+            },
+            body: JSON.stringify({
+              contents: [{ role: 'user', parts: [{ text: prompt }] }],
+              generationConfig: { maxOutputTokens: 512, temperature: 0.4 },
+            }),
+            signal: controller.signal,
+          },
+        );
+        const data: any = await res.json().catch(() => null);
+        if (!res.ok) {
+          throw new Error(
+            data?.error?.message || `Gemini answered HTTP ${res.status}`,
+          );
+        }
+        const text = (data?.candidates?.[0]?.content?.parts || [])
+          .map((p: any) => p?.text || '')
+          .join('')
+          .trim();
+        if (!text) throw new Error('Gemini returned an empty answer');
+        const u = data?.usageMetadata || {};
+        return {
+          text,
+          model,
+          inputTokens: Number(u.promptTokenCount) || 0,
+          outputTokens: Number(u.candidatesTokenCount) || 0,
+        };
+      }
+      if (cfg.id === 'anthropic-claude') {
+        const claudeBase = (
+          process.env.ANTHROPIC_BASE_URL?.trim() || 'https://api.anthropic.com'
+        ).replace(/\/+$/, '');
+        const res = await fetch(`${claudeBase}/v1/messages`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-api-key': apiKey,
+            'anthropic-version': '2023-06-01',
+          },
+          body: JSON.stringify({
+            model,
+            max_tokens: 512,
+            temperature: 0.4,
+            messages: [{ role: 'user', content: prompt }],
+          }),
+          signal: controller.signal,
+        });
+        const data: any = await res.json().catch(() => null);
+        if (!res.ok) {
+          throw new Error(
+            data?.error?.message || `Claude answered HTTP ${res.status}`,
+          );
+        }
+        const text = (data?.content || [])
+          .filter((c: any) => c?.type === 'text')
+          .map((c: any) => c.text)
+          .join('')
+          .trim();
+        if (!text) throw new Error('Claude returned an empty answer');
+        const u = data?.usage || {};
+        return {
+          text,
+          model: data?.model || model,
+          inputTokens: Number(u.input_tokens) || 0,
+          outputTokens: Number(u.output_tokens) || 0,
+        };
+      }
+      // OpenAI-compatible API
+      const base = (
+        process.env.OPENAI_BASE_URL?.trim() || 'https://api.openai.com/v1'
+      ).replace(/\/+$/, '');
+      const res = await fetch(`${base}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          max_tokens: 512,
+          temperature: 0.4,
+          messages: [{ role: 'user', content: prompt }],
+        }),
+        signal: controller.signal,
+      });
+      const data: any = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(
+          data?.error?.message || `OpenAI answered HTTP ${res.status}`,
+        );
+      }
+      const text = String(data?.choices?.[0]?.message?.content || '').trim();
+      if (!text) throw new Error('OpenAI returned an empty answer');
+      const u = data?.usage || {};
+      return {
+        text,
+        model: data?.model || model,
+        inputTokens: Number(u.prompt_tokens) || 0,
+        outputTokens: Number(u.completion_tokens) || 0,
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async listModelRouter(organizationId?: string) {
     const logs = await this.prisma.modelRouterLog.findMany({
       where: this.orgWhere(organizationId),
       orderBy: { createdAt: 'desc' },
       take: 40,
     });
-    return { logs };
+    const order = this.routerOrder();
+    return {
+      logs,
+      providers: this.routerProviderState(),
+      routing: { primary: order[0] || null, fallback: order[1] || null },
+    };
   }
 
   async testModelRouter(
     organizationId: string | undefined,
-    dto: { provider?: string; model?: string; simulateFallback?: boolean },
+    dto: {
+      prompt?: string;
+      provider?: string;
+      model?: string;
+      simulateFallback?: boolean;
+      forceFailPrimary?: boolean;
+    },
   ) {
-    const primary = dto.provider || 'google-gemini';
-    const fallbackUsed = Boolean(dto.simulateFallback);
-    const provider = fallbackUsed ? 'anthropic-claude' : primary;
-    const model = fallbackUsed
-      ? 'claude-3-5-sonnet'
-      : dto.model || 'gemini-2.5-flash';
-    const tokensUsed = 240 + Math.floor(Math.random() * 680);
-    const latencyMs = 190 + Math.floor(Math.random() * 420);
-    const costUsd = Math.round((tokensUsed / 1000) * 0.0018 * 10000) / 10000;
+    const prompt =
+      (dto.prompt || '').trim() ||
+      'Write one short sentence about why the sky is blue.';
+    const forceFail = Boolean(dto.simulateFallback || dto.forceFailPrimary);
+    const order = this.routerOrder(dto.provider);
+    if (order.length === 0) {
+      throw new BadRequestException(
+        'No AI provider is set up. Add GEMINI_API_KEY, ANTHROPIC_API_KEY or OPENAI_API_KEY to apps/api/.env, then restart the API.',
+      );
+    }
+    if (forceFail && order.length < 2) {
+      throw new BadRequestException(
+        'Failover needs two AI providers. Add a second key to apps/api/.env: ANTHROPIC_API_KEY or OPENAI_API_KEY.',
+      );
+    }
 
-    return this.prisma.modelRouterLog.create({
-      data: {
-        organizationId: organizationId ?? null,
-        provider,
-        model,
-        fallbackUsed,
-        tokensUsed,
-        latencyMs,
-        costUsd,
-        status: '200 OK',
-      },
-    });
+    const plan: Array<{ id: string; forceFail: boolean }> = forceFail
+      ? [
+          { id: order[0], forceFail: true },
+          { id: order[1], forceFail: false },
+        ]
+      : order.map((id) => ({ id, forceFail: false }));
+
+    const attempts: Array<{ provider: string; model: string; error: string }> = [];
+
+    for (const step of plan) {
+      const cfg = this.routerProviders.find((p) => p.id === step.id)!;
+      const model =
+        step.id === order[0] && dto.model?.trim()
+          ? dto.model.trim()
+          : process.env[cfg.modelEnv]?.trim() || cfg.defaultModel;
+      const started = Date.now();
+      try {
+        if (step.forceFail) {
+          throw new Error(
+            'Failover test: the main provider was marked as failed on purpose',
+          );
+        }
+        const result = await this.callRouterProvider(step.id, model, prompt);
+        const latencyMs = Date.now() - started;
+        const tokensUsed = result.inputTokens + result.outputTokens;
+        const rawCost =
+          (result.inputTokens * cfg.inputPerMillion +
+            result.outputTokens * cfg.outputPerMillion) /
+          1_000_000;
+        const costUsd = Math.round(rawCost * 1_000_000) / 1_000_000;
+        const fallbackUsed = step.id !== order[0];
+        const log = await this.prisma.modelRouterLog.create({
+          data: {
+            organizationId: organizationId ?? null,
+            provider: step.id,
+            model: result.model,
+            fallbackUsed,
+            tokensUsed,
+            latencyMs,
+            costUsd,
+            status: '200 OK',
+          },
+        });
+        return {
+          log,
+          reply: {
+            text: result.text,
+            provider: step.id,
+            model: result.model,
+            fallbackUsed,
+            inputTokens: result.inputTokens,
+            outputTokens: result.outputTokens,
+            tokensUsed,
+            latencyMs,
+            costUsd,
+          },
+          attempts,
+        };
+      } catch (err: any) {
+        const reason =
+          err?.name === 'AbortError'
+            ? 'Timed out after 30 seconds'
+            : err?.message || 'Unknown error';
+        attempts.push({ provider: step.id, model, error: reason });
+      }
+    }
+
+    throw new BadGatewayException(
+      `All AI providers failed: ${attempts
+        .map((a) => `${a.provider}: ${a.error}`)
+        .join(' | ')}`,
+    );
   }
 
   // 8. Compute: Cloud Pods, Persistent Volumes, Background Workers
@@ -554,7 +1177,7 @@ export class PlatformService {
 
   async listCompute(userId: string, organizationId?: string) {
     const scope = this.orgWhere(organizationId);
-    const [projects, rawPods, volumes, rawWorkers] = await Promise.all([
+    const [projects, rawPods, rawVolumes, rawWorkers] = await Promise.all([
       this.getWorkspaceProjects(userId, organizationId),
       this.prisma.cloudPod.findMany({
         where: scope,
@@ -625,7 +1248,231 @@ export class PlatformService {
       workers.push(worker);
     }
 
+    const volumes = await Promise.all(
+      rawVolumes.map(async (volume) => {
+        const hostPath = this.resolveVolumePath(volume);
+        const usage = await this.measureDir(hostPath);
+        return {
+          ...volume,
+          hostPath,
+          exists: fs.existsSync(hostPath),
+          ...usage,
+        };
+      }),
+    );
+
     return { projects, pods, volumes, workers };
+  }
+
+  private resolveVolumePath(volume: { id: string; hostPath?: string | null }) {
+    const root = path.resolve(this.computeRoot, 'volumes');
+    const hostPath = path.resolve(
+      volume.hostPath || path.join(root, volume.id),
+    );
+    if (hostPath !== root && !hostPath.startsWith(root + path.sep)) {
+      throw new BadRequestException(
+        'Volume path is outside the compute storage folder.',
+      );
+    }
+    return hostPath;
+  }
+
+  private async measureDir(root: string, maxEntries = 5000) {
+    let bytes = 0;
+    let fileCount = 0;
+    let truncated = false;
+    const walk = async (dir: string, depth: number): Promise<void> => {
+      if (truncated || depth > 4) return;
+      let entries: fs.Dirent[] = [];
+      try {
+        entries = await fs.promises.readdir(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const entry of entries) {
+        if (fileCount >= maxEntries) {
+          truncated = true;
+          return;
+        }
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          await walk(full, depth + 1);
+        } else if (entry.isFile()) {
+          try {
+            const stat = await fs.promises.stat(full);
+            bytes += stat.size;
+            fileCount += 1;
+          } catch {}
+        }
+      }
+    };
+    await walk(root, 0);
+    return { usageBytes: bytes, fileCount, truncated };
+  }
+
+  async listVolumeFiles(id: string, organizationId?: string) {
+    const volume = this.assertWorkspaceRecord(
+      await this.prisma.persistentVolume.findUnique({ where: { id } }),
+      organizationId,
+      'Persistent volume',
+    );
+    const hostPath = this.resolveVolumePath(volume);
+    if (!fs.existsSync(hostPath)) {
+      return { path: hostPath, exists: false, files: [] as any[] };
+    }
+    const files: Array<{
+      path: string;
+      size: number;
+      isDir: boolean;
+      modifiedAt: string;
+    }> = [];
+    const walk = async (dir: string, depth: number) => {
+      if (depth > 3 || files.length >= 200) return;
+      let entries: fs.Dirent[] = [];
+      try {
+        entries = await fs.promises.readdir(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const entry of entries) {
+        if (files.length >= 200) return;
+        const full = path.join(dir, entry.name);
+        let size = 0;
+        let modifiedAt = '';
+        try {
+          const stat = await fs.promises.stat(full);
+          size = stat.isDirectory() ? 0 : stat.size;
+          modifiedAt = stat.mtime.toISOString();
+        } catch {}
+        files.push({
+          path: path.relative(hostPath, full).replace(/\\/g, '/'),
+          size,
+          isDir: entry.isDirectory(),
+          modifiedAt,
+        });
+        if (entry.isDirectory()) await walk(full, depth + 1);
+      }
+    };
+    await walk(hostPath, 0);
+    const usage = await this.measureDir(hostPath);
+    return {
+      path: hostPath,
+      exists: true,
+      files,
+      ...usage,
+    };
+  }
+
+  private podContainerName(pod: { id: string; containerId?: string | null }) {
+    return pod.containerId || `semay-pod-${pod.id}`;
+  }
+
+  async getPodLogs(id: string, organizationId?: string) {
+    const pod = this.assertWorkspaceRecord(
+      await this.prisma.cloudPod.findUnique({ where: { id } }),
+      organizationId,
+      'Cloud pod',
+    );
+    if (pod.status !== 'RUNNING') {
+      throw new BadRequestException(
+        `This pod is ${pod.status.toLowerCase()}. Logs are available while it runs.`,
+      );
+    }
+    const res = await this.docker(
+      ['logs', '--tail', '200', this.podContainerName(pod)],
+      15000,
+    );
+    const logs = `${res.stdout}${res.stderr}`.trim();
+    if (res.code !== 0 && !logs) {
+      throw new BadRequestException('The pod container is not available.');
+    }
+    return { logs: logs || 'The pod is running. No output yet.' };
+  }
+
+  async execInPod(id: string, command: string, organizationId?: string) {
+    const pod = this.assertWorkspaceRecord(
+      await this.prisma.cloudPod.findUnique({ where: { id } }),
+      organizationId,
+      'Cloud pod',
+    );
+    if (pod.status !== 'RUNNING') {
+      throw new BadRequestException(
+        'This pod is not running. Start a new pod to run commands.',
+      );
+    }
+    if (new Date(pod.expiresAt).getTime() <= Date.now()) {
+      throw new BadRequestException('This pod has expired.');
+    }
+    const cmd = (command || '').trim();
+    if (!cmd) throw new BadRequestException('Command is required.');
+    const res = await this.docker(
+      ['exec', this.podContainerName(pod), 'sh', '-c', cmd],
+      20000,
+    );
+    const output = `${res.stdout}${res.stderr}`.trim();
+    return {
+      command: cmd,
+      exitCode: res.code,
+      output: output || '(no output)',
+    };
+  }
+
+  async extendPod(id: string, minutes: number, organizationId?: string) {
+    const pod = this.assertWorkspaceRecord(
+      await this.prisma.cloudPod.findUnique({ where: { id } }),
+      organizationId,
+      'Cloud pod',
+    );
+    if (pod.status !== 'RUNNING') {
+      throw new BadRequestException('Only running pods can be extended.');
+    }
+    const add = Math.min(Math.max(Math.round(minutes || 0), 1), 1440);
+    const base = Math.max(Date.now(), new Date(pod.expiresAt).getTime());
+    const updated = await this.prisma.cloudPod.update({
+      where: { id },
+      data: { expiresAt: new Date(base + add * 60_000) },
+    });
+    return updated;
+  }
+
+  async getWorkerLogs(id: string, organizationId?: string) {
+    const worker = this.assertWorkspaceRecord(
+      await this.prisma.backgroundWorker.findUnique({ where: { id } }),
+      organizationId,
+      'Background worker',
+    );
+    const res = await this.docker(
+      ['logs', '--tail', '200', `semay-worker-${worker.id}`],
+      15000,
+    );
+    const logs = `${res.stdout}${res.stderr}`.trim();
+    if (res.code !== 0 && !logs) {
+      throw new BadRequestException(
+        'Worker container not found. Delete this worker and start a new one.',
+      );
+    }
+    return { logs: logs || 'The worker is running. No output yet.' };
+  }
+
+  async restartWorker(id: string, organizationId?: string) {
+    const worker = this.assertWorkspaceRecord(
+      await this.prisma.backgroundWorker.findUnique({ where: { id } }),
+      organizationId,
+      'Background worker',
+    );
+    const res = await this.docker(
+      ['restart', `semay-worker-${worker.id}`],
+      30000,
+    );
+    if (res.code !== 0) {
+      throw new BadRequestException(
+        'Worker container not found. Delete this worker and start a new one.',
+      );
+    }
+    return this.prisma.backgroundWorker.update({
+      where: { id },
+      data: { status: 'RUNNING', restarts: (worker.restarts || 0) + 1 },
+    });
   }
 
   async createPod(
@@ -890,37 +1737,88 @@ export class PlatformService {
   }
 
   // 9. Durable Pipelines (Workflows)
+  /**
+   * Called by Nest when the API starts. A run that was RUNNING when the API
+   * stopped goes back in the queue and continues from its first unfinished
+   * step. Queued runs start at once.
+   */
+  async onModuleInit() {
+    await this.recoverPipelines();
+  }
+
+  private pipelineRecoveryAttempts = 0;
+
+  private async recoverPipelines() {
+    try {
+      const stale = await this.prisma.durablePipeline.findMany({
+        where: { status: { in: ['RUNNING', 'RETRYING'] } },
+        select: { id: true },
+      });
+      for (const p of stale) {
+        const reset = await this.prisma.durablePipeline.updateMany({
+          where: { id: p.id, status: { in: ['RUNNING', 'RETRYING'] } },
+          data: { status: 'QUEUED' },
+        });
+        if (reset.count > 0) {
+          this.writeStepLog(
+            p.id,
+            'API restarted during the run: run put back in the queue to continue from the first unfinished step',
+          );
+        }
+      }
+      const queued = await this.prisma.durablePipeline.count({
+        where: { status: 'QUEUED' },
+      });
+      this.pipelineRecoveryAttempts = 0;
+      if (queued > 0) this.kickPipelineWorker();
+    } catch {
+      this.pipelineRecoveryAttempts += 1;
+      if (this.pipelineRecoveryAttempts <= 5) {
+        const timer = setTimeout(() => void this.recoverPipelines(), 2000);
+        timer.unref?.();
+      }
+    }
+  }
+
   async listPipelines(organizationId?: string) {
-    return this.prisma.durablePipeline.findMany({
+    const runs = await this.prisma.durablePipeline.findMany({
       where: this.orgWhere(organizationId),
       orderBy: { createdAt: 'desc' },
       take: 30,
     });
+    return runs.map((run) => this.withPipelineDetails(run));
   }
 
   async createPipeline(
     organizationId: string | undefined,
-    dto: { name: string; simulateFailStep3?: boolean },
+    dto: { name: string; steps?: string[]; simulateFailStep3?: boolean },
     recipientEmail?: string,
   ) {
+    const keys = this.resolvePipelineStepKeys(dto.steps);
     const pipeline = await this.prisma.durablePipeline.create({
       data: {
         organizationId: organizationId ?? null,
         name: dto.name.trim(),
-        status: 'RUNNING',
-        steps: PIPELINE_STEP_NAMES.map((name) => ({
-          name,
+        status: 'QUEUED',
+        steps: keys.map((key) => ({
+          key,
+          name: PIPELINE_STEP_CATALOG[key].name,
           status: 'PENDING',
           durationMs: 0,
         })),
       },
     });
-    return this.executePipeline(
-      pipeline,
-      0,
-      Boolean(dto.simulateFailStep3),
-      recipientEmail,
+    this.writePipelineMeta(pipeline.id, {
+      name: pipeline.name,
+      recipientEmail: recipientEmail || null,
+      simulateFail: Boolean(dto.simulateFailStep3),
+    });
+    this.writeStepLog(
+      pipeline.id,
+      `Run queued with ${keys.length} step(s): ${keys.map((k) => PIPELINE_STEP_CATALOG[k].name).join(' -> ')}`,
     );
+    this.kickPipelineWorker();
+    return this.withPipelineDetails(pipeline);
   }
 
   async retryPipeline(id: string, organizationId?: string) {
@@ -929,110 +1827,297 @@ export class PlatformService {
       organizationId,
       'Pipeline',
     );
+    if (['QUEUED', 'RUNNING', 'RETRYING'].includes(pipe.status)) {
+      return this.withPipelineDetails(pipe);
+    }
     const steps = this.normalizeSteps(pipe.steps);
     const resumeAt = steps.findIndex((s) => s.status !== 'SUCCEEDED');
-    if (resumeAt === -1) return pipe;
-    await this.prisma.durablePipeline.update({
+    if (resumeAt === -1) return this.withPipelineDetails(pipe);
+
+    // Only the unfinished steps go back to PENDING. The steps that already
+    // succeeded keep their status, so the retry skips them.
+    for (let i = resumeAt; i < steps.length; i++) {
+      steps[i] = { ...steps[i], status: 'PENDING', error: undefined };
+    }
+    const updated = await this.prisma.durablePipeline.update({
       where: { id },
-      data: { status: 'RETRYING', steps },
+      data: { status: 'QUEUED', steps },
     });
-    // A retry runs for real, so a step that only failed because of a
-    // simulated error can succeed this time.
-    return this.executePipeline(pipe, resumeAt, false);
+    // A retry runs for real, so the "fail on purpose" test option is turned off.
+    this.setPipelineSimulateFail(id, false);
+    this.writeStepLog(
+      id,
+      `Retry queued from step ${resumeAt + 1} (${steps[resumeAt].name})`,
+    );
+    this.kickPipelineWorker();
+    return this.withPipelineDetails(updated);
+  }
+
+  async deletePipeline(id: string, organizationId?: string) {
+    this.assertWorkspaceRecord(
+      await this.prisma.durablePipeline.findUnique({ where: { id } }),
+      organizationId,
+      'Pipeline',
+    );
+    await this.prisma.durablePipeline.delete({ where: { id } });
+    try {
+      fs.rmSync(this.pipelineDir(id), { recursive: true, force: true });
+    } catch {}
+    return { deleted: true };
+  }
+
+  private resolvePipelineStepKeys(raw?: string[]): PipelineStepKey[] {
+    const keys = (
+      Array.isArray(raw) && raw.length > 0
+        ? raw.map((k) => String(k).toLowerCase())
+        : DEFAULT_PIPELINE_STEP_KEYS
+    ) as string[];
+    if (keys.length > 8) {
+      throw new BadRequestException('A pipeline run can have at most 8 steps.');
+    }
+    const seen = new Set<string>();
+    for (const key of keys) {
+      if (!Object.prototype.hasOwnProperty.call(PIPELINE_STEP_CATALOG, key)) {
+        throw new BadRequestException(
+          `Unknown pipeline step '${key}'. Use: ${Object.keys(PIPELINE_STEP_CATALOG).join(', ')}.`,
+        );
+      }
+      if (seen.has(key)) {
+        throw new BadRequestException(
+          `Step '${key}' can only be used once in a run.`,
+        );
+      }
+      seen.add(key);
+    }
+    return keys as PipelineStepKey[];
   }
 
   /** Saved step list of a run, in the order the steps execute. */
-  private normalizeSteps(raw: unknown) {
-    const list = Array.isArray(raw) ? (raw as Array<Record<string, any>>) : [];
-    if (list.length === PIPELINE_STEP_NAMES.length) {
-      return list.map((s, i) => ({
-        name: String(s?.name || PIPELINE_STEP_NAMES[i]),
-        status: String(s?.status || 'PENDING'),
-        durationMs: Number(s?.durationMs) || 0,
+  private normalizeSteps(raw: unknown): PipelineStepRecord[] {
+    const list = Array.isArray(raw)
+      ? (raw as Array<Record<string, any>>)
+      : [];
+    if (list.length === 0) {
+      return DEFAULT_PIPELINE_STEP_KEYS.map((key) => ({
+        key,
+        name: PIPELINE_STEP_CATALOG[key].name,
+        status: 'PENDING',
+        durationMs: 0,
       }));
     }
-    return PIPELINE_STEP_NAMES.map((name, i) => ({
-      name,
-      status: String(list[i]?.status || 'PENDING'),
-      durationMs: Number(list[i]?.durationMs) || 0,
-    }));
+    const legacyKeys: PipelineStepKey[] = ['prepare', 'checkpoint', 'notify'];
+    return list.map((s, i) => {
+      const rawKey = String(s?.key || '');
+      const key = (
+        Object.prototype.hasOwnProperty.call(PIPELINE_STEP_CATALOG, rawKey)
+          ? rawKey
+          : legacyKeys[i] || 'notify'
+      ) as PipelineStepKey;
+      return {
+        key,
+        name: PIPELINE_STEP_CATALOG[key].name,
+        status: String(s?.status || 'PENDING'),
+        durationMs: Number(s?.durationMs) || 0,
+        ...(s?.error ? { error: String(s.error) } : {}),
+      };
+    });
+  }
+
+  private withPipelineDetails(run: { id: string; steps: unknown }) {
+    return {
+      ...run,
+      steps: this.normalizeSteps(run.steps),
+      log: this.readPipelineLog(run.id),
+    };
+  }
+
+  private pipelineDir(id: string) {
+    return path.resolve(this.computeRoot, 'pipelines', id);
+  }
+
+  private writePipelineMeta(
+    id: string,
+    meta: { name: string; recipientEmail: string | null; simulateFail: boolean },
+  ) {
+    try {
+      this.ensureComputeRoot();
+      const dir = this.pipelineDir(id);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, 'run.json'),
+        JSON.stringify(meta, null, 2),
+      );
+    } catch {}
+  }
+
+  private readPipelineMeta(id: string): {
+    name: string;
+    recipientEmail: string | null;
+    simulateFail: boolean;
+  } {
+    try {
+      const raw = JSON.parse(
+        fs.readFileSync(path.join(this.pipelineDir(id), 'run.json'), 'utf8'),
+      );
+      return {
+        name: String(raw?.name || ''),
+        recipientEmail: raw?.recipientEmail ? String(raw.recipientEmail) : null,
+        simulateFail: Boolean(raw?.simulateFail),
+      };
+    } catch {
+      return { name: '', recipientEmail: null, simulateFail: false };
+    }
+  }
+
+  private setPipelineSimulateFail(id: string, simulateFail: boolean) {
+    const meta = this.readPipelineMeta(id);
+    this.writePipelineMeta(id, { ...meta, simulateFail });
+  }
+
+  /** The worker takes queued runs one at a time, oldest first. */
+  private pipelineWorkerRunning = false;
+
+  private kickPipelineWorker() {
+    if (this.pipelineWorkerRunning) return;
+    this.pipelineWorkerRunning = true;
+    void (async () => {
+      try {
+        for (;;) {
+          const next = await this.prisma.durablePipeline.findFirst({
+            where: { status: 'QUEUED' },
+            orderBy: { createdAt: 'asc' },
+          });
+          if (!next) break;
+          const claimed = await this.prisma.durablePipeline.updateMany({
+            where: { id: next.id, status: 'QUEUED' },
+            data: { status: 'RUNNING' },
+          });
+          if (claimed.count === 0) continue;
+          this.writeStepLog(next.id, 'Run started');
+          try {
+            await this.executePipeline(next.id);
+          } catch (err: any) {
+            this.writeStepLog(
+              next.id,
+              `Unexpected worker error: ${err?.message || err}`,
+            );
+            await this.prisma.durablePipeline
+              .update({ where: { id: next.id }, data: { status: 'FAILED' } })
+              .catch(() => {});
+          }
+        }
+      } catch {}
+      this.pipelineWorkerRunning = false;
+      try {
+        const left = await this.prisma.durablePipeline.count({
+          where: { status: 'QUEUED' },
+        });
+        if (left > 0) this.kickPipelineWorker();
+      } catch {}
+    })();
   }
 
   /**
-   * Runs the pipeline steps one by one and saves the run after every step.
-   * A saved run is the checkpoint: a retry starts at `resumeAt` and skips
-   * the steps that already succeeded.
+   * Runs the pipeline steps from the first step that did not succeed and
+   * saves the run after every step. The saved run is the checkpoint: after a
+   * failure or a restart, the run continues from that step.
    */
-  private async executePipeline(
-    pipeline: { id: string; name: string },
-    resumeAt: number,
-    simulateFailLastStep: boolean,
-    recipientEmail?: string,
-  ) {
-    this.ensureComputeRoot();
-    const dir = path.resolve(this.computeRoot, 'pipelines', pipeline.id);
-    fs.mkdirSync(dir, { recursive: true });
-
+  private async executePipeline(pipelineId: string) {
     const saved = await this.prisma.durablePipeline.findUnique({
-      where: { id: pipeline.id },
+      where: { id: pipelineId },
     });
-    if (!saved) throw new NotFoundException('Pipeline not found');
+    if (!saved) return;
+    this.ensureComputeRoot();
+    const dir = this.pipelineDir(saved.id);
+    fs.mkdirSync(dir, { recursive: true });
+    const meta = this.readPipelineMeta(saved.id);
     const steps = this.normalizeSteps(saved.steps);
+    const start = steps.findIndex((s) => s.status !== 'SUCCEEDED');
+    if (start === -1) {
+      await this.prisma.durablePipeline.update({
+        where: { id: saved.id },
+        data: { status: 'SUCCEEDED', steps },
+      });
+      this.writeStepLog(saved.id, 'Run finished: SUCCEEDED');
+      return;
+    }
+    if (start > 0) {
+      this.writeStepLog(
+        saved.id,
+        `Continuing from step ${start + 1} (${steps[start].name}); ${start} step(s) already saved`,
+      );
+    }
     const lastIndex = steps.length - 1;
 
-    for (let i = resumeAt; i < steps.length; i++) {
+    for (let i = start; i < steps.length; i++) {
       const startedAt = Date.now();
       try {
         await this.runPipelineStep(
           i,
+          steps,
           dir,
-          pipeline,
-          simulateFailLastStep && i === lastIndex,
-          recipientEmail,
+          saved,
+          meta,
+          meta.simulateFail && i === lastIndex,
         );
         steps[i] = {
           ...steps[i],
           status: 'SUCCEEDED',
           durationMs: Date.now() - startedAt,
+          error: undefined,
         };
       } catch (err: any) {
+        const message = err?.message || String(err);
         steps[i] = {
           ...steps[i],
           status: 'FAILED',
           durationMs: Date.now() - startedAt,
+          error: message,
         };
         for (let j = i + 1; j < steps.length; j++) {
-          steps[j] = { ...steps[j], status: 'PENDING', durationMs: 0 };
+          steps[j] = { ...steps[j], status: 'PENDING', durationMs: 0, error: undefined };
         }
-        this.writeStepLog(dir, `Step ${i + 1} failed: ${err?.message || err}`);
-        return this.prisma.durablePipeline.update({
-          where: { id: pipeline.id },
+        this.writeStepLog(
+          saved.id,
+          `Step ${i + 1} (${steps[i].name}) failed: ${message}`,
+        );
+        await this.prisma.durablePipeline.update({
+          where: { id: saved.id },
           data: { status: 'FAILED', steps },
         });
+        return;
       }
       // Checkpoint: keep what already succeeded, even if the next step fails.
+      this.writeStepLog(
+        saved.id,
+        `Step ${i + 1} (${steps[i].name}) succeeded in ${steps[i].durationMs} ms (checkpoint saved)`,
+      );
       await this.prisma.durablePipeline.update({
-        where: { id: pipeline.id },
+        where: { id: saved.id },
         data: { steps },
       });
     }
 
-    return this.prisma.durablePipeline.update({
-      where: { id: pipeline.id },
+    await this.prisma.durablePipeline.update({
+      where: { id: saved.id },
       data: { status: 'SUCCEEDED', steps },
     });
+    this.writeStepLog(saved.id, 'Run finished: SUCCEEDED');
   }
 
   /** Real work for one step. Files go to the pipeline folder on disk. */
   private async runPipelineStep(
     index: number,
+    steps: PipelineStepRecord[],
     dir: string,
     pipeline: { id: string; name: string },
+    meta: { name: string; recipientEmail: string | null; simulateFail: boolean },
     forceFail: boolean,
-    recipientEmail?: string,
   ) {
+    const step = steps[index];
     const payloadPath = path.join(dir, 'payload.json');
-    if (index === 0) {
+
+    if (step.key === 'prepare') {
       fs.writeFileSync(
         payloadPath,
         JSON.stringify(
@@ -1040,73 +2125,185 @@ export class PlatformService {
             pipelineId: pipeline.id,
             name: pipeline.name,
             preparedAt: new Date().toISOString(),
-            recipientEmail: recipientEmail || null,
+            recipientEmail: meta.recipientEmail || null,
           },
           null,
           2,
         ),
       );
-      this.writeStepLog(dir, 'Step 1 done: payload.json written');
+      this.writeStepLog(pipeline.id, 'payload.json written');
       return;
     }
-    if (!fs.existsSync(payloadPath)) {
-      throw new Error('payload.json is missing, so step 1 did not run');
-    }
-    if (index === 1) {
+
+    if (step.key === 'checkpoint') {
+      const completed = steps
+        .slice(0, index)
+        .filter((s) => s.status === 'SUCCEEDED')
+        .map((s) => s.name);
       fs.writeFileSync(
         path.join(dir, 'checkpoint.json'),
         JSON.stringify(
-          { savedAfterStep: 1, at: new Date().toISOString() },
+          {
+            savedAfterStep: index,
+            completedSteps: completed,
+            at: new Date().toISOString(),
+          },
           null,
           2,
         ),
       );
-      this.writeStepLog(dir, 'Step 2 done: checkpoint.json written');
+      this.writeStepLog(pipeline.id, 'checkpoint.json written');
       return;
     }
+
+    if (step.key === 'result') {
+      if (forceFail) {
+        throw new Error('result file could not be saved (simulated failure)');
+      }
+      fs.writeFileSync(
+        path.join(dir, 'result.json'),
+        JSON.stringify(
+          {
+            pipelineId: pipeline.id,
+            name: pipeline.name,
+            finishedAt: new Date().toISOString(),
+            steps: steps.map((s, i) => ({
+              name: s.name,
+              status: i < index ? s.status : i === index ? 'SUCCEEDED' : 'PENDING',
+            })),
+          },
+          null,
+          2,
+        ),
+      );
+      this.writeStepLog(pipeline.id, 'result.json written');
+      return;
+    }
+
+    // notify: send the result email.
     if (forceFail) {
-      throw new Error('delivery failed (simulated failure asked for at run time)');
-    }
-    const payload = JSON.parse(fs.readFileSync(payloadPath, 'utf8'));
-    const recipient = payload.recipientEmail || recipientEmail;
-    if (recipient && this.email) {
-      await this.email.sendPipelineDeliveryEmail(
-        recipient,
-        payload.name || pipeline.name,
+      throw new Error(
+        'delivery failed (simulated failure asked for at run time)',
       );
-      this.writeStepLog(dir, `Step 3 done: email sent to ${recipient}`);
-    } else {
+    }
+    let payload: any = {};
+    if (fs.existsSync(payloadPath)) {
+      try {
+        payload = JSON.parse(fs.readFileSync(payloadPath, 'utf8'));
+      } catch {}
+    }
+    const recipient = meta.recipientEmail || payload?.recipientEmail;
+    if (!recipient) {
+      this.writeStepLog(pipeline.id, 'No recipient email: nothing was sent');
+      return;
+    }
+    // The marker makes this step safe after a crash: an email already sent
+    // is not sent a second time.
+    const markerPath = path.join(dir, 'delivered.marker');
+    if (fs.existsSync(markerPath)) {
       this.writeStepLog(
-        dir,
-        'Step 3 done: no recipient email, nothing was sent',
+        pipeline.id,
+        `Email to ${recipient} was already sent earlier: skipped`,
       );
+      return;
     }
+    if (!this.email) {
+      throw new Error('Email service is not available');
+    }
+    await this.email.sendPipelineDeliveryEmail(
+      recipient,
+      payload?.name || meta.name || pipeline.name,
+    );
+    try {
+      fs.writeFileSync(markerPath, new Date().toISOString());
+    } catch {}
     fs.appendFileSync(
       path.join(dir, 'delivery.log'),
-      `${new Date().toISOString()} delivered ${payload.name}${recipient ? ` to ${recipient}` : ''}\n`,
+      `${new Date().toISOString()} delivered ${payload?.name || pipeline.name} to ${recipient}\n`,
     );
+    this.writeStepLog(pipeline.id, `Email sent to ${recipient}`);
   }
 
-  private writeStepLog(dir: string, line: string) {
+  private writeStepLog(pipelineId: string, line: string) {
     try {
-      fs.appendFileSync(path.join(dir, 'steps.log'), `${new Date().toISOString()} ${line}\n`);
+      const dir = this.pipelineDir(pipelineId);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.appendFileSync(
+        path.join(dir, 'steps.log'),
+        `${new Date().toISOString()} ${line}\n`,
+      );
     } catch {}
   }
 
+  private readPipelineLog(pipelineId: string): string {
+    try {
+      const raw = fs.readFileSync(
+        path.join(this.pipelineDir(pipelineId), 'steps.log'),
+        'utf8',
+      );
+      return raw.trimEnd().split('\n').slice(-80).join('\n');
+    } catch {
+      return '';
+    }
+  }
+
   // 10. Private Link & Media Optimizer
+  private readonly mediaCacheRoot = path.resolve(
+    process.cwd(),
+    'data',
+    'media-cache',
+  );
+
+  /** Ask public "what is my IP" services for the real outbound IP of this server. */
+  private async detectOutboundIp(timeoutMs = 4000): Promise<string | null> {
+    const endpoints: Array<{ url: string; parse: (text: string) => string }> =
+      [
+        {
+          url: 'https://api.ipify.org?format=json',
+          parse: (t) => {
+            try {
+              return String(JSON.parse(t)?.ip || '');
+            } catch {
+              return '';
+            }
+          },
+        },
+        { url: 'https://icanhazip.com', parse: (t) => t.trim() },
+        { url: 'https://ifconfig.me/ip', parse: (t) => t.trim() },
+      ];
+    for (const ep of endpoints) {
+      try {
+        const res = await fetch(ep.url, {
+          signal: AbortSignal.timeout(timeoutMs),
+          headers: { accept: 'application/json, text/plain' },
+        });
+        if (!res.ok) continue;
+        const ip = ep.parse(await res.text()).trim();
+        const isIpv4 = /^(\d{1,3}\.){3}\d{1,3}$/.test(ip);
+        const isIpv6 = /^[0-9a-fA-F:]{3,45}$/.test(ip) && ip.includes(':');
+        if (isIpv4 || isIpv6) return ip;
+      } catch {
+        // Try the next service.
+      }
+    }
+    return null;
+  }
+
   async listNetworkAndMedia(userId: string, organizationId?: string) {
     const scope = this.orgWhere(organizationId);
-    const [projects, links, mediaDomains] = await Promise.all([
+    const [projects, links, mediaDomains, outboundIp] = await Promise.all([
       this.getWorkspaceProjects(userId, organizationId),
       this.prisma.privateLinkConfig.findMany({
         where: scope,
+        orderBy: { updatedAt: 'desc' },
       }),
       this.prisma.mediaDomainRule.findMany({
         where: scope,
         orderBy: { createdAt: 'desc' },
       }),
+      this.detectOutboundIp(2500),
     ]);
-    return { projects, links, mediaDomains };
+    return { projects, links, mediaDomains, outboundIp };
   }
 
   async upsertPrivateLink(
@@ -1119,7 +2316,18 @@ export class PlatformService {
     });
     if (!project) throw new NotFoundException('Project not found');
 
-    const staticIp = `196.188.${(project.name.length * 7) % 250}.${(project.id.charCodeAt(0) % 200) + 10}`;
+    const peer = dto.vpcPeerId?.trim() || undefined;
+    if (peer && !/^[a-z0-9][a-z0-9:_./-]{1,119}$/i.test(peer)) {
+      throw new BadRequestException(
+        'The VPC peer ID can only use letters, digits, dash, underscore, dot and slash (for example vpc-0a1b2c).',
+      );
+    }
+    const staticIp = await this.detectOutboundIp();
+    if (!staticIp) {
+      throw new ServiceUnavailableException(
+        'Could not detect the outbound IP of the server. Check the internet connection and try again.',
+      );
+    }
     return this.prisma.privateLinkConfig.upsert({
       where: { projectId: project.id },
       create: {
@@ -1127,10 +2335,12 @@ export class PlatformService {
         projectId: project.id,
         projectName: project.name,
         staticIp,
-        vpcPeerId: dto.vpcPeerId || null,
+        vpcPeerId: peer || null,
       },
       update: {
-        vpcPeerId: dto.vpcPeerId ?? undefined,
+        staticIp,
+        projectName: project.name,
+        vpcPeerId: peer ?? undefined,
       },
     });
   }
@@ -1139,10 +2349,30 @@ export class PlatformService {
     organizationId: string | undefined,
     dto: { hostname: string; maxWidth?: number },
   ) {
+    let raw = dto.hostname.trim().toLowerCase();
+    if (raw.includes('://')) {
+      try {
+        raw = new URL(raw).hostname.toLowerCase();
+      } catch {
+        throw new BadRequestException('Enter a valid domain, for example cdn.myshop.com');
+      }
+    }
+    const hostname = raw.replace(/\/+$/, '');
+    if (!/^(?!-)[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(hostname)) {
+      throw new BadRequestException(
+        'Enter a valid domain, for example cdn.myshop.com',
+      );
+    }
+    const existing = await this.prisma.mediaDomainRule.findFirst({
+      where: { organizationId: organizationId ?? null, hostname },
+    });
+    if (existing) {
+      throw new BadRequestException(`Domain '${hostname}' is already on the list.`);
+    }
     return this.prisma.mediaDomainRule.create({
       data: {
         organizationId: organizationId ?? null,
-        hostname: dto.hostname.trim().toLowerCase(),
+        hostname,
         maxWidth: dto.maxWidth || 1920,
       },
     });
@@ -1154,7 +2384,147 @@ export class PlatformService {
     });
     this.assertWorkspaceRecord(existing, organizationId, 'Media domain rule');
     await this.prisma.mediaDomainRule.delete({ where: { id } });
+    try {
+      fs.rmSync(path.join(this.mediaCacheRoot, id), {
+        recursive: true,
+        force: true,
+      });
+    } catch {}
     return { deleted: true };
+  }
+
+  /** Fetch a real picture from an allowed domain and convert it with sharp. */
+  async optimizeMedia(
+    id: string,
+    organizationId: string | undefined,
+    dto: { imageUrl: string },
+  ) {
+    const rule = await this.prisma.mediaDomainRule.findUnique({
+      where: { id },
+    });
+    this.assertWorkspaceRecord(rule, organizationId, 'Media domain rule');
+
+    const imageUrl = (dto.imageUrl || '').trim();
+    let parsed: URL;
+    try {
+      parsed = new URL(imageUrl);
+    } catch {
+      throw new BadRequestException(
+        'Enter a full image URL that starts with http:// or https://',
+      );
+    }
+    if (!['http:', 'https:'].includes(parsed.protocol)) {
+      throw new BadRequestException('Only http and https image URLs are allowed.');
+    }
+    const host = parsed.hostname.toLowerCase();
+    const allowed = host === rule!.hostname || host.endsWith(`.${rule!.hostname}`);
+    if (!allowed) {
+      throw new BadRequestException(
+        `Domain '${host}' is not allowed. Add '${host}' to the list first, or use an image from '${rule!.hostname}'.`,
+      );
+    }
+
+    const started = Date.now();
+    let buffer: Buffer;
+    try {
+      const res = await fetch(parsed.toString(), {
+        signal: AbortSignal.timeout(15000),
+        redirect: 'follow',
+        headers: { accept: 'image/avif,image/webp,image/*,*/*;q=0.8' },
+      });
+      if (!res.ok) throw new Error(`The image server answered HTTP ${res.status}`);
+      const type = (res.headers.get('content-type') || '').toLowerCase();
+      if (!type.startsWith('image/')) {
+        throw new Error('The URL does not point to an image');
+      }
+      const len = Number(res.headers.get('content-length') || 0);
+      if (len > 15 * 1024 * 1024) throw new Error('The image is larger than 15 MB');
+      buffer = Buffer.from(await res.arrayBuffer());
+      if (buffer.length > 15 * 1024 * 1024) {
+        throw new Error('The image is larger than 15 MB');
+      }
+    } catch (err: any) {
+      const msg =
+        err?.name === 'TimeoutError' || err?.name === 'AbortError'
+          ? 'The image server took too long to answer'
+          : err?.message || 'Could not download the image';
+      throw new BadRequestException(msg);
+    }
+
+    const usable = ['webp', 'avif', 'jpeg', 'png'];
+    const format =
+      (rule!.formats || []).find((f) => usable.includes(f)) || 'webp';
+    const mime = format === 'jpeg' ? 'image/jpeg' : `image/${format}`;
+    try {
+      const image = sharp(buffer, { limitInputPixels: 60_000_000 }).rotate();
+      const meta = await image.metadata();
+      const pipeline = image.resize({
+        width: rule!.maxWidth,
+        withoutEnlargement: true,
+      });
+      let out: { data: Buffer; info: sharp.OutputInfo };
+      if (format === 'avif') {
+        out = await pipeline
+          .avif({ quality: 50, effort: 4 })
+          .toBuffer({ resolveWithObject: true });
+      } else if (format === 'webp') {
+        out = await pipeline
+          .webp({ quality: 80 })
+          .toBuffer({ resolveWithObject: true });
+      } else if (format === 'png') {
+        out = await pipeline
+          .png({ compressionLevel: 9 })
+          .toBuffer({ resolveWithObject: true });
+      } else {
+        out = await pipeline
+          .jpeg({ quality: 80, mozjpeg: true })
+          .toBuffer({ resolveWithObject: true });
+      }
+      const optimized = out.data;
+      const cacheDir = path.join(this.mediaCacheRoot, rule!.id);
+      fs.mkdirSync(cacheDir, { recursive: true });
+      const hash = crypto
+        .createHash('sha1')
+        .update(imageUrl)
+        .update(format)
+        .update(String(rule!.maxWidth))
+        .digest('hex')
+        .slice(0, 16);
+      const fileName = `${hash}.${format === 'jpeg' ? 'jpg' : format}`;
+      fs.writeFileSync(path.join(cacheDir, fileName), optimized);
+      const savedPercent =
+        buffer.length > 0
+          ? Math.round((1 - optimized.length / buffer.length) * 1000) / 10
+          : 0;
+      return {
+        rule: {
+          id: rule!.id,
+          hostname: rule!.hostname,
+          format,
+          maxWidth: rule!.maxWidth,
+        },
+        imageUrl,
+        format,
+        mime,
+        originalBytes: buffer.length,
+        optimizedBytes: optimized.length,
+        savedPercent,
+        originalWidth: meta.width ?? null,
+        originalHeight: meta.height ?? null,
+        width: out.info.width,
+        height: out.info.height,
+        durationMs: Date.now() - started,
+        cachedFile: fileName,
+        dataUrl:
+          optimized.length <= 3 * 1024 * 1024
+            ? `data:${mime};base64,${optimized.toString('base64')}`
+            : null,
+      };
+    } catch (err: any) {
+      throw new BadRequestException(
+        `The image could not be processed: ${err?.message || 'unknown error'}`,
+      );
+    }
   }
 
   // 11. Help Desk (Support)
@@ -1185,5 +2555,51 @@ export class PlatformService {
         priority: (dto.priority || 'NORMAL').toUpperCase(),
       },
     });
+  }
+
+  // 12. Public runtime evaluation for Feature Toggles
+  async evaluatePublicToggles(projectId: string, identifier?: string) {
+    const project = await this.prisma.project.findUnique({
+      where: { id: projectId },
+      select: { id: true, name: true },
+    });
+    if (!project) throw new NotFoundException('Project not found');
+
+    const toggles = await this.prisma.featureToggle.findMany({
+      where: { projectId: project.id },
+      orderBy: { key: 'asc' },
+    });
+    const who = (identifier || '').trim().toLowerCase();
+    const values: Record<string, boolean> = {};
+    for (const toggle of toggles) {
+      let enabled = false;
+      if (toggle.enabled) {
+        if (
+          who &&
+          (toggle.targetEmails || []).some(
+            (email) => email.trim().toLowerCase() === who,
+          )
+        ) {
+          enabled = true;
+        } else if (toggle.rolloutPercent >= 100) {
+          enabled = true;
+        } else if (toggle.rolloutPercent > 0) {
+          const hash = crypto
+            .createHash('sha256')
+            .update(`${toggle.key}:${who || 'anonymous'}`)
+            .digest();
+          const bucket = hash.readUInt32BE(0) % 100;
+          enabled = bucket < toggle.rolloutPercent;
+        }
+      }
+      values[toggle.key] = enabled;
+    }
+
+    return {
+      projectId: project.id,
+      projectName: project.name,
+      identifier: identifier || null,
+      toggles: values,
+    };
   }
 }

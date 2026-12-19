@@ -1,22 +1,37 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Globe, RefreshCw } from "lucide-react";
 import { ConsoleShell } from "../../components/console/ConsoleShell";
 import { PageContainer } from "../../components/console/PageContainer";
 import { PageHeader } from "../../components/console/PageHeader";
 import { api, getApiErrorMessage } from "../../lib/api";
 
-interface EdgeCacheStats {
+interface ProjectCacheStats {
+  projectId: string;
+  projectName: string;
+  hits: number;
+  misses: number;
   hitRatioPercent: number;
+  entries: number;
+  cachedBytes: number;
+}
+
+interface EdgeCacheStats {
   cacheHits: number;
   cacheMisses: number;
-  regions: Array<{
-    code: string;
-    city: string;
-    latencyMs: number;
-    sharePercent: number;
-  }>;
+  hitRatioPercent: number;
+  entries: number;
+  cachedBytes: number;
+  bytesServed: number;
+  projects: ProjectCacheStats[];
+}
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
 export default function EdgeCachePage() {
@@ -25,14 +40,19 @@ export default function EdgeCachePage() {
   const [msg, setMsg] = useState("");
   const [error, setError] = useState("");
 
-  useEffect(() => {
-    api
-      .get<EdgeCacheStats>("/platform/edge-cache")
-      .then((res) => setStats(res.data))
-      .catch((err: unknown) => {
-        setError(getApiErrorMessage(err, "Failed to load edge cache metrics."));
-      });
+  const load = useCallback(async () => {
+    try {
+      setError("");
+      const res = await api.get<EdgeCacheStats>("/platform/edge-cache");
+      setStats(res.data);
+    } catch (err: unknown) {
+      setError(getApiErrorMessage(err, "Failed to load edge cache metrics."));
+    }
   }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
 
   const handlePurge = async () => {
     setPurging(true);
@@ -40,7 +60,12 @@ export default function EdgeCachePage() {
     setError("");
     try {
       const res = await api.post("/platform/edge-cache/purge");
-      setMsg(`Global edge cache purged at ${new Date(res.data.purgedAt).toLocaleTimeString()}.`);
+      setMsg(
+        `Purged ${res.data.entriesPurged ?? 0} cached file(s) at ${new Date(
+          res.data.purgedAt,
+        ).toLocaleTimeString()}.`,
+      );
+      await load();
     } catch (err: unknown) {
       setError(getApiErrorMessage(err, "Failed to purge edge cache."));
     } finally {
@@ -53,7 +78,7 @@ export default function EdgeCachePage() {
       <PageContainer>
         <PageHeader
           title="Edge Cache & Delivery"
-          description="Global static asset caching, regional edge latency, and instant cache invalidation."
+          description="Static files (JavaScript, CSS, images and fonts) from your running apps are cached at the edge. Repeat requests are served from cache until the file expires or you purge it."
           action={
             <button
               type="button"
@@ -79,15 +104,15 @@ export default function EdgeCachePage() {
           </div>
         )}
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5">
             <p className="text-xs text-[var(--text-muted)]">Cache Hit Ratio</p>
             <p className="mt-1 font-mono text-2xl font-semibold text-emerald-400">
-              {stats?.hitRatioPercent ?? 100}%
+              {stats?.hitRatioPercent ?? 0}%
             </p>
           </div>
           <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5">
-            <p className="text-xs text-[var(--text-muted)]">Edge Cache Hits</p>
+            <p className="text-xs text-[var(--text-muted)]">Cache Hits</p>
             <p className="mt-1 font-mono text-2xl font-semibold text-[var(--text-primary)]">
               {stats?.cacheHits ?? 0}
             </p>
@@ -98,30 +123,60 @@ export default function EdgeCachePage() {
               {stats?.cacheMisses ?? 0}
             </p>
           </div>
+          <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5">
+            <p className="text-xs text-[var(--text-muted)]">Cached Files</p>
+            <p className="mt-1 font-mono text-2xl font-semibold text-[var(--text-primary)]">
+              {stats?.entries ?? 0}
+            </p>
+            <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+              {formatBytes(stats?.cachedBytes ?? 0)} stored
+            </p>
+          </div>
         </div>
 
         <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 space-y-3">
-          <div className="flex items-center gap-2">
-            <Globe className="w-4 h-4 text-[#0EA5E9]" />
-            <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
-              Regional Edge Nodes
-            </h2>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Globe className="w-4 h-4 text-[#0EA5E9]" />
+              <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
+                Cache by Project
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => void load()}
+              className="text-xs text-[#0EA5E9] hover:underline"
+            >
+              Refresh
+            </button>
           </div>
-          <div className="divide-y divide-[var(--border-hairline)]">
-            {(stats?.regions || []).map((r) => (
-              <div
-                key={r.code}
-                className="flex items-center justify-between py-2.5 text-xs"
-              >
-                <span className="font-medium text-[var(--text-primary)]">
-                  {r.city} ({r.code})
-                </span>
-                <span className="font-mono text-[var(--text-muted)]">
-                  {r.latencyMs}ms · {r.sharePercent}% traffic
-                </span>
-              </div>
-            ))}
-          </div>
+          {(stats?.projects || []).length === 0 ? (
+            <p className="py-6 text-center text-xs text-[var(--text-muted)]">
+              No projects in this workspace yet.
+            </p>
+          ) : (
+            <div className="divide-y divide-[var(--border-hairline)]">
+              {(stats?.projects || []).map((p) => (
+                <div
+                  key={p.projectId}
+                  className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
+                >
+                  <span className="font-medium text-[var(--text-primary)]">
+                    {p.projectName}
+                  </span>
+                  <span className="font-mono text-[var(--text-muted)]">
+                    {p.hits} hits · {p.misses} misses · {p.hitRatioPercent}% hit
+                    ratio · {p.entries} cached file(s) ({formatBytes(p.cachedBytes)})
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+          <p className="text-[11px] text-[var(--text-muted)]">
+            Counts are real requests served by the edge cache since the API
+            started. Requests for single-instance apps go through the cache
+            proxy. Multi-instance apps still use direct load balancing.
+          </p>
         </section>
       </PageContainer>
     </ConsoleShell>

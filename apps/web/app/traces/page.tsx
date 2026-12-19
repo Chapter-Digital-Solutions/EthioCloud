@@ -26,10 +26,18 @@ interface TraceItem {
   createdAt: string;
 }
 
+function statusTone(code: number) {
+  if (code >= 500) return "bg-rose-500/15 text-rose-400";
+  if (code >= 400) return "bg-amber-500/15 text-amber-400";
+  if (code >= 300) return "bg-sky-500/15 text-sky-400";
+  return "bg-emerald-500/15 text-emerald-400";
+}
+
 export default function RequestTracesPage() {
   const [projects, setProjects] = useState<Array<{ id: string; name: string }>>([]);
   const [traces, setTraces] = useState<TraceItem[]>([]);
   const [projectId, setProjectId] = useState("");
+  const [path, setPath] = useState("/");
   const [sampling, setSampling] = useState(false);
   const [error, setError] = useState("");
 
@@ -55,7 +63,11 @@ export default function RequestTracesPage() {
     setSampling(true);
     setError("");
     try {
-      await api.post("/platform/traces/sample", { projectId });
+      const target = path.trim() || "/";
+      await api.post("/platform/traces/sample", {
+        projectId,
+        path: target.startsWith("/") ? target : `/${target}`,
+      });
       await load();
     } catch (err: unknown) {
       setError(getApiErrorMessage(err, "Failed to capture trace."));
@@ -69,20 +81,30 @@ export default function RequestTracesPage() {
       <PageContainer>
         <PageHeader
           title="Request Traces"
-          description="OpenTelemetry-style waterfall timelines showing auth, database query, and serialization latency."
+          description="Real timings of a live request to your running app: connect, app response, and body read."
           action={
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <select
+                aria-label="Project"
                 value={projectId}
                 onChange={(e) => setProjectId(e.target.value)}
                 className="h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)]"
               >
+                {projects.length === 0 && <option value="">No projects</option>}
                 {projects.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name}
                   </option>
                 ))}
               </select>
+              <input
+                aria-label="Path to test"
+                value={path}
+                onChange={(e) => setPath(e.target.value)}
+                placeholder="/"
+                spellCheck={false}
+                className="h-9 w-56 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono text-xs text-[var(--text-primary)]"
+              />
               <button
                 type="button"
                 disabled={sampling || !projectId}
@@ -116,7 +138,7 @@ export default function RequestTracesPage() {
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <div className="flex items-center gap-2 font-mono">
-                    <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400">
+                    <span className={`px-2 py-0.5 rounded ${statusTone(t.statusCode)}`}>
                       {t.method} {t.statusCode}
                     </span>
                     <span className="font-semibold text-[var(--text-primary)]">

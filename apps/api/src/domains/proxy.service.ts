@@ -320,10 +320,40 @@ export class ProxyService implements OnModuleInit {
       // Remove existing route with same @id if present
       await this.caddyRequest('DELETE', `/id/${routeId}`).catch(() => {});
 
+      const edgeCacheEnabled = process.env.EDGE_CACHE_DISABLED !== '1';
+      const edgeCachePort = Number(process.env.EDGE_CACHE_PORT || 4319);
+      const edgeCacheDial =
+        process.env.EDGE_CACHE_DIAL || `host.docker.internal:${edgeCachePort}`;
+      const directDial = `host.docker.internal:${ports[0]}`;
+
       const reverseProxyHandler: Record<string, any> = {
         handler: 'reverse_proxy',
         upstreams: ports.map((p) => ({ dial: `host.docker.internal:${p}` })),
       };
+
+      if (ports.length === 1 && edgeCacheEnabled) {
+        // Single-instance apps go through the real edge cache proxy first.
+        // Caddy falls back to the app directly if the proxy is not reachable.
+        reverseProxyHandler.upstreams = [
+          { dial: edgeCacheDial },
+          { dial: directDial },
+        ];
+        reverseProxyHandler.headers = {
+          request: {
+            set: {
+              'X-Semay-Upstream': [directDial],
+            },
+          },
+        };
+        reverseProxyHandler.load_balancing = {
+          selection_policy: { policy: 'first' },
+          try_duration: '2s',
+          try_interval: '250ms',
+        };
+        reverseProxyHandler.health_checks = {
+          passive: { fail_duration: '10s', max_fails: 1 },
+        };
+      }
 
       if (ports.length > 1) {
         const healthUri =
