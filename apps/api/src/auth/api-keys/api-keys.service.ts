@@ -12,6 +12,8 @@ export const ALLOWED_API_SCOPES = [
   'projects:read',
   'projects:deploy',
   'databases:read',
+  'databases:write',
+  'storage:read',
   'storage:write',
 ] as const;
 

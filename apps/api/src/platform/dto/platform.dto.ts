@@ -75,6 +75,11 @@ export class CreateToggleDto {
 }
 
 export class UpdateToggleDto {
+  @IsString()
+  @IsOptional()
+  @MaxLength(300)
+  description?: string;
+
   @IsBoolean()
   @IsOptional()
   enabled?: boolean;
@@ -84,6 +89,11 @@ export class UpdateToggleDto {
   @Max(100)
   @IsOptional()
   rolloutPercent?: number;
+
+  @IsArray()
+  @IsString({ each: true })
+  @IsOptional()
+  targetEmails?: string[];
 }
 
 export class DiagnoseDeploymentDto {
@@ -109,6 +119,11 @@ export class TestModelRouterDto {
   @MaxLength(120)
   model?: string;
 
+  @IsString()
+  @IsOptional()
+  @MaxLength(2000)
+  prompt?: string;
+
   @IsBoolean()
   @IsOptional()
   simulateFallback?: boolean;
@@ -132,6 +147,18 @@ export class CreatePodDto {
   @Max(1440)
   @IsOptional()
   ttlMinutes?: number;
+
+  @IsString()
+  @IsOptional()
+  @MaxLength(100)
+  volumeId?: string;
+
+  @IsString()
+  @IsOptional()
+  @Matches(/^\/[a-zA-Z0-9._/-]{1,180}$/, {
+    message: 'mountPath must be an absolute container path like /data.',
+  })
+  mountPath?: string;
 }
 
 export class CreateVolumeDto {
@@ -168,6 +195,36 @@ export class CreateWorkerDto {
   @IsNotEmpty()
   @MaxLength(255)
   command: string;
+
+  @IsString()
+  @IsOptional()
+  @MaxLength(100)
+  volumeId?: string;
+
+  @IsString()
+  @IsOptional()
+  @Matches(/^\/[a-zA-Z0-9._/-]{1,180}$/, {
+    message: 'mountPath must be an absolute container path like /data.',
+  })
+  mountPath?: string;
+}
+
+export class AttachVolumeDto {
+  @IsString()
+  @IsIn(['pod', 'worker', 'project'])
+  targetKind: 'pod' | 'worker' | 'project';
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(100)
+  targetId: string;
+
+  @IsString()
+  @IsOptional()
+  @Matches(/^\/[a-zA-Z0-9._/-]{1,180}$/, {
+    message: 'mountPath must be an absolute container path like /data.',
+  })
+  mountPath?: string;
 }
 
 export class CreatePipelineDto {

@@ -37,8 +37,10 @@ export function clearClientSessionStorage() {
   localStorage.removeItem('user');
   localStorage.removeItem('semay_org_id');
   localStorage.removeItem('semay_org_role');
+  localStorage.removeItem('semay_session_only');
   try {
     sessionStorage.removeItem('semay_shell_cache');
+    sessionStorage.removeItem('semay_session_only');
   } catch {}
 }
 

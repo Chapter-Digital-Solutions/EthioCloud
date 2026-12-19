@@ -7,6 +7,7 @@ import { PageContainer } from "../../components/console/PageContainer";
 import { PageHeader } from "../../components/console/PageHeader";
 import { api, getApiErrorMessage } from "../../lib/api";
 import { formatRelativeTime } from "../../lib/format";
+import { useOrgRole } from "../../hooks/useOrgRole";
 
 interface TraceSpan {
   name: string;
@@ -27,6 +28,7 @@ interface TraceItem {
 }
 
 export default function RequestTracesPage() {
+  const { canMutate } = useOrgRole();
   const [projects, setProjects] = useState<Array<{ id: string; name: string }>>([]);
   const [traces, setTraces] = useState<TraceItem[]>([]);
   const [projectId, setProjectId] = useState("");
@@ -71,28 +73,30 @@ export default function RequestTracesPage() {
           title="Request Traces"
           description="OpenTelemetry-style waterfall timelines showing auth, database query, and serialization latency."
           action={
-            <div className="flex items-center gap-2">
-              <select
-                value={projectId}
-                onChange={(e) => setProjectId(e.target.value)}
-                className="h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)]"
-              >
-                {projects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                disabled={sampling || !projectId}
-                onClick={handleSample}
-                className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-md semay-btn-primary text-xs font-semibold disabled:opacity-50"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>{sampling ? "Capturing..." : "Capture Trace"}</span>
-              </button>
-            </div>
+            canMutate ? (
+              <div className="flex items-center gap-2">
+                <select
+                  value={projectId}
+                  onChange={(e) => setProjectId(e.target.value)}
+                  className="h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)]"
+                >
+                  {projects.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={sampling || !projectId}
+                  onClick={handleSample}
+                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-md semay-btn-primary text-xs font-semibold disabled:opacity-50"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{sampling ? "Capturing..." : "Capture Trace"}</span>
+                </button>
+              </div>
+            ) : undefined
           }
         />
 

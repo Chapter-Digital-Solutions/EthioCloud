@@ -44,6 +44,7 @@ export class PlatformBackupService implements OnModuleInit, OnModuleDestroy {
   onModuleInit() {
     if (
       process.env.NODE_ENV === 'test' ||
+      process.env.JEST_WORKER_ID !== undefined ||
       process.env.PLATFORM_BACKUP_ENABLED === 'false'
     ) {
       return;
@@ -58,6 +59,7 @@ export class PlatformBackupService implements OnModuleInit, OnModuleDestroy {
         ),
       );
     }, intervalMs);
+    this.timer.unref?.();
     this.logger.log(
       `Scheduled platform DB backups every ${Math.round(intervalMs / 60000)}m to MinIO (${PLATFORM_BACKUP_BUCKET}).`,
     );

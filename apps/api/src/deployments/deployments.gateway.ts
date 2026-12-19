@@ -33,7 +33,7 @@ export class DeploymentsGateway
   private readonly logger = new Logger(DeploymentsGateway.name);
   private readonly runtimeStreams = new Map<
     string,
-    ChildProcessWithoutNullStreams
+    ChildProcessWithoutNullStreams[]
   >();
 
   @WebSocketServer()
@@ -51,10 +51,12 @@ export class DeploymentsGateway
   private stopRuntimeStream(clientId: string) {
     const existing = this.runtimeStreams.get(clientId);
     if (existing) {
-      try {
-        existing.kill('SIGTERM');
-      } catch {
-        // ignore if already exited
+      for (const proc of existing) {
+        try {
+          proc.kill('SIGTERM');
+        } catch {
+          // ignore if already exited
+        }
       }
       this.runtimeStreams.delete(clientId);
     }
@@ -113,6 +115,7 @@ export class DeploymentsGateway
         if (
           !apiKey ||
           apiKey.revokedAt ||
+          (apiKey.expiresAt && apiKey.expiresAt <= new Date()) ||
           apiKey.createdBy.status !== 'ACTIVE' ||
           !apiKey.scopes.includes('projects:read')
         ) {
@@ -159,6 +162,30 @@ export class DeploymentsGateway
     }
   }
 
+  private async isAuthorizedForProject(
+    user: WsAuthUser,
+    project: { ownerId: string; organizationId: string | null },
+  ): Promise<boolean> {
+    if (user.organizationId) {
+      return (
+        project.organizationId === user.organizationId ||
+        (!project.organizationId && project.ownerId === user.id)
+      );
+    }
+    if (project.organizationId) {
+      const member = await this.prisma.organizationMember.findUnique({
+        where: {
+          organizationId_userId: {
+            organizationId: project.organizationId,
+            userId: user.id,
+          },
+        },
+      });
+      return Boolean(member);
+    }
+    return project.ownerId === user.id;
+  }
+
   @SubscribeMessage('join')
   async handleJoin(
     @MessageBody() data: { deploymentId: string },
@@ -190,26 +217,10 @@ export class DeploymentsGateway
       return { ok: false, error: 'Not found' };
     }
 
-    let authorized = false;
-    if (user.organizationId) {
-      authorized =
-        deployment.project.organizationId === user.organizationId ||
-        (!deployment.project.organizationId &&
-          deployment.project.ownerId === user.id);
-    } else if (deployment.project.organizationId) {
-      const member = await this.prisma.organizationMember.findUnique({
-        where: {
-          organizationId_userId: {
-            organizationId: deployment.project.organizationId,
-            userId: user.id,
-          },
-        },
-      });
-      authorized = Boolean(member);
-    } else {
-      authorized = deployment.project.ownerId === user.id;
-    }
-
+    const authorized = await this.isAuthorizedForProject(
+      user,
+      deployment.project,
+    );
     if (!authorized) {
       client.emit('deployment:error', { message: 'Forbidden' });
       return { ok: false, error: 'Forbidden' };
@@ -230,15 +241,59 @@ export class DeploymentsGateway
     @ConnectedSocket() client: Socket,
   ) {
     this.stopRuntimeStream(client.id);
-    if (!data?.projectId) return;
+    const user = await this.authenticateClient(client);
+    if (!user) {
+      client.emit('runtime:status', {
+        projectId: data?.projectId,
+        streaming: false,
+        reason: 'Unauthorized',
+      });
+      client.disconnect(true);
+      return { ok: false, error: 'Unauthorized' };
+    }
+
+    if (!data?.projectId) {
+      return { ok: false, error: 'projectId is required' };
+    }
 
     const project = await this.prisma.project.findUnique({
       where: { id: data.projectId },
-      select: { id: true, containerId: true },
+      select: {
+        id: true,
+        ownerId: true,
+        organizationId: true,
+        containerId: true,
+        containerIds: true,
+      },
     });
+    if (!project) {
+      client.emit('runtime:status', {
+        projectId: data.projectId,
+        streaming: false,
+        reason: 'Project not found.',
+      });
+      return { ok: false, error: 'Not found' };
+    }
 
-    const containerId = project?.containerId || '';
-    if (!/^[a-zA-Z0-9_-]{6,128}$/.test(containerId)) {
+    const authorized = await this.isAuthorizedForProject(user, project);
+    if (!authorized) {
+      client.emit('runtime:status', {
+        projectId: data.projectId,
+        streaming: false,
+        reason: 'Forbidden',
+      });
+      return { ok: false, error: 'Forbidden' };
+    }
+
+    const validIds = Array.from(
+      new Set(
+        [
+          ...(project.containerIds || []),
+          ...(project.containerId ? [project.containerId] : []),
+        ].filter((cid) => /^[a-zA-Z0-9_-]{6,128}$/.test(cid)),
+      ),
+    );
+    if (validIds.length === 0) {
       client.emit('runtime:status', {
         projectId: data.projectId,
         streaming: false,
@@ -247,43 +302,56 @@ export class DeploymentsGateway
       return;
     }
 
-    const child = spawn('docker', [
-      'logs',
-      '-f',
-      '--tail',
-      '100',
-      '--timestamps',
-      containerId,
-    ]);
-    this.runtimeStreams.set(client.id, child);
+    const children: ChildProcessWithoutNullStreams[] = [];
+    this.runtimeStreams.set(client.id, children);
     client.emit('runtime:status', {
       projectId: data.projectId,
       streaming: true,
-      containerId,
+      containerId: validIds[0],
+      containerIds: validIds,
     });
 
-    const emitChunk = (chunk: Buffer) => {
-      const lines = chunk
-        .toString('utf8')
-        .split(/\r?\n/)
-        .filter((l) => l.length > 0);
-      for (const line of lines) {
-        client.emit('runtime:log', {
-          projectId: data.projectId,
-          line,
-        });
-      }
-    };
+    validIds.forEach((cid, idx) => {
+      const child = spawn('docker', [
+        'logs',
+        '-f',
+        '--tail',
+        '100',
+        '--timestamps',
+        cid,
+      ]);
+      children.push(child);
 
-    child.stdout.on('data', emitChunk);
-    child.stderr.on('data', emitChunk);
-    child.on('close', () => {
-      if (this.runtimeStreams.get(client.id) === child) {
-        this.runtimeStreams.delete(client.id);
-      }
-    });
-    child.on('error', () => {
-      this.stopRuntimeStream(client.id);
+      const prefix = validIds.length > 1 ? `[r${idx + 1}] ` : '';
+      const emitChunk = (chunk: Buffer) => {
+        const lines = chunk
+          .toString('utf8')
+          .split(/\r?\n/)
+          .filter((l) => l.length > 0);
+        for (const line of lines) {
+          client.emit('runtime:log', {
+            projectId: data.projectId,
+            line: prefix ? `${prefix}${line}` : line,
+          });
+        }
+      };
+
+      child.stdout.on('data', emitChunk);
+      child.stderr.on('data', emitChunk);
+      child.on('close', () => {
+        const active = this.runtimeStreams.get(client.id);
+        if (active) {
+          const remaining = active.filter((p) => p !== child);
+          if (remaining.length === 0) this.runtimeStreams.delete(client.id);
+          else this.runtimeStreams.set(client.id, remaining);
+        }
+      });
+      child.on('error', () => {
+        const active = this.runtimeStreams.get(client.id);
+        if (active && active.every((p) => p.killed)) {
+          this.stopRuntimeStream(client.id);
+        }
+      });
     });
   }
 

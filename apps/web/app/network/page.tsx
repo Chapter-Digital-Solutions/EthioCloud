@@ -6,8 +6,10 @@ import { ConsoleShell } from "../../components/console/ConsoleShell";
 import { PageContainer } from "../../components/console/PageContainer";
 import { PageHeader } from "../../components/console/PageHeader";
 import { api, getApiErrorMessage } from "../../lib/api";
+import { useOrgRole } from "../../hooks/useOrgRole";
 
 export default function PrivateLinkAndMediaPage() {
+  const { canMutate } = useOrgRole();
   const [projects, setProjects] = useState<Array<{ id: string; name: string }>>([]);
   const [links, setLinks] = useState<Array<{ id: string; projectName: string; staticIp: string; vpcPeerId?: string | null }>>([]);
   const [mediaDomains, setMediaDomains] = useState<Array<{ id: string; hostname: string; formats: string[]; maxWidth: number }>>([]);
@@ -97,34 +99,36 @@ export default function PrivateLinkAndMediaPage() {
                 Private Link (Static Outbound IPs)
               </h2>
             </div>
-            <form onSubmit={saveLink} className="space-y-2.5">
-              <select
-                value={projectId}
-                onChange={(e) => setProjectId(e.target.value)}
-                className="w-full h-9 px-3 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)]"
-              >
-                {projects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={vpcPeerId}
-                  onChange={(e) => setVpcPeerId(e.target.value)}
-                  placeholder="Optional VPC Peer ID (vpc-0a1b2c)"
-                  className="flex-1 h-9 px-3 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)]"
-                />
-                <button
-                  type="submit"
-                  className="h-9 px-3.5 rounded semay-btn-primary text-xs font-semibold"
+            {canMutate && (
+              <form onSubmit={saveLink} className="space-y-2.5">
+                <select
+                  value={projectId}
+                  onChange={(e) => setProjectId(e.target.value)}
+                  className="w-full h-9 px-3 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)]"
                 >
-                  Assign Static IP
-                </button>
-              </div>
-            </form>
+                  {projects.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={vpcPeerId}
+                    onChange={(e) => setVpcPeerId(e.target.value)}
+                    placeholder="Optional VPC Peer ID (vpc-0a1b2c)"
+                    className="flex-1 h-9 px-3 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)]"
+                  />
+                  <button
+                    type="submit"
+                    className="h-9 px-3.5 rounded semay-btn-primary text-xs font-semibold"
+                  >
+                    Assign Private Network
+                  </button>
+                </div>
+              </form>
+            )}
             <div className="space-y-2 text-xs">
               {links.map((l) => (
                 <div
@@ -150,22 +154,24 @@ export default function PrivateLinkAndMediaPage() {
                 Media Optimizer (Remote Domains)
               </h2>
             </div>
-            <form onSubmit={addDomain} className="flex gap-2">
-              <input
-                type="text"
-                required
-                value={hostname}
-                onChange={(e) => setHostname(e.target.value)}
-                placeholder="cdn.myshop.com"
-                className="flex-1 h-9 px-3 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)]"
-              />
-              <button
-                type="submit"
-                className="h-9 px-3.5 rounded semay-btn-primary text-xs font-semibold"
-              >
-                Allow Domain
-              </button>
-            </form>
+            {canMutate && (
+              <form onSubmit={addDomain} className="flex gap-2">
+                <input
+                  type="text"
+                  required
+                  value={hostname}
+                  onChange={(e) => setHostname(e.target.value)}
+                  placeholder="cdn.myshop.com"
+                  className="flex-1 h-9 px-3 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)]"
+                />
+                <button
+                  type="submit"
+                  className="h-9 px-3.5 rounded semay-btn-primary text-xs font-semibold"
+                >
+                  Allow Domain
+                </button>
+              </form>
+            )}
             <div className="space-y-2 text-xs">
               {mediaDomains.map((m) => (
                 <div
@@ -180,13 +186,15 @@ export default function PrivateLinkAndMediaPage() {
                       Formats: {m.formats.join(", ")} · Max {m.maxWidth}px
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => removeMedia(m.id)}
-                    className="text-red-400"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  {canMutate && (
+                    <button
+                      type="button"
+                      onClick={() => removeMedia(m.id)}
+                      className="text-red-400"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
               ))}
             </div>

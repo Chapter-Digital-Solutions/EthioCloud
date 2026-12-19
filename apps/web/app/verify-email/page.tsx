@@ -48,14 +48,21 @@ function VerifyEmailContent() {
             { code },
             { withCredentials: true },
           );
-          const { user } = response.data.data;
+          const payload = response.data.data;
+          if (payload?.requiresTwoFactor && payload?.twoFactorToken) {
+            window.location.href = `/login?twoFactorToken=${encodeURIComponent(payload.twoFactorToken)}`;
+            return;
+          }
+          const { user } = payload;
           localStorage.removeItem("semay_org_id");
           localStorage.removeItem("semay_org_role");
           sessionStorage.removeItem("semay_shell_cache");
           localStorage.setItem("user", JSON.stringify(user));
+          const targetUrl =
+            user?.role === "SUPER_ADMIN" ? "/admin" : "/dashboard";
           setStatus("success");
           setTimeout(() => {
-            window.location.href = "/dashboard";
+            window.location.href = targetUrl;
           }, 900);
         } else if (oauth === "true" && token) {
           const res = await axios.get(`${API_URL}/auth/profile`, {
@@ -65,10 +72,13 @@ function VerifyEmailContent() {
           localStorage.removeItem("semay_org_id");
           localStorage.removeItem("semay_org_role");
           sessionStorage.removeItem("semay_shell_cache");
-          localStorage.setItem("user", JSON.stringify(res.data.data));
+          const oauthUser = res.data.data;
+          localStorage.setItem("user", JSON.stringify(oauthUser));
+          const targetUrl =
+            oauthUser?.role === "SUPER_ADMIN" ? "/admin" : "/dashboard";
           setStatus("success");
           setTimeout(() => {
-            window.location.href = "/dashboard";
+            window.location.href = targetUrl;
           }, 900);
         } else {
           await axios.get(`${API_URL}/auth/verify?token=${token}`);

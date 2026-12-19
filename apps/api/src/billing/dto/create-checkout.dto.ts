@@ -1,15 +1,25 @@
-import { IsIn, IsOptional, IsString, Matches } from 'class-validator';
+import {
+  IsIn,
+  IsOptional,
+  IsString,
+  Matches,
+  MaxLength,
+} from 'class-validator';
 
 export class CreateCheckoutDto {
   @IsOptional()
   @IsString()
-  @IsIn(['free', 'starter', 'pro'])
+  @MaxLength(50)
+  @Matches(/^[a-z0-9][a-z0-9_-]{0,49}$/i, {
+    message:
+      'planId must contain only alphanumeric characters, hyphens, or underscores.',
+  })
   planId?: string;
 
   @IsOptional()
   @IsString()
-  @IsIn(['FREE', 'STARTER', 'PRO'])
-  planTier?: 'FREE' | 'STARTER' | 'PRO';
+  @MaxLength(50)
+  planTier?: string;
 
   @IsOptional()
   @IsString()

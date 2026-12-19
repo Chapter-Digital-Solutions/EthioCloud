@@ -13,9 +13,12 @@ import {
   Res,
   Param,
   BadRequestException,
+  OnModuleDestroy,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
+import { SharedEphemeralStore } from '../common/guards/rate-limit.helper';
 import {
+  IsBoolean,
   IsEmail,
   IsNotEmpty,
   IsOptional,
@@ -35,11 +38,30 @@ import { GoogleOauthGuard } from './guards/google-oauth.guard';
 import { GithubOauthGuard } from './guards/github-oauth.guard';
 import { OAUTH_LINK_COOKIE, sanitizeNextPath } from './guards/oauth-base.guard';
 import { AuthRateLimitGuard } from './guards/rate-limit.guard';
+import { extractRequestMeta } from '../common/util/request-meta.util';
+
+class VerifyTwoFactorLoginDto {
+  @IsString()
+  @IsNotEmpty()
+  twoFactorToken: string;
+
+  @IsString()
+  @IsNotEmpty()
+  code: string;
+
+  @IsBoolean()
+  @IsOptional()
+  remember?: boolean;
+}
 
 class OAuthExchangeDto {
   @IsString()
   @IsNotEmpty()
   code: string;
+
+  @IsBoolean()
+  @IsOptional()
+  remember?: boolean;
 }
 
 class VerifyOtpDto {
@@ -90,6 +112,10 @@ class EnableTwoFactorDto {
   @IsString()
   @IsNotEmpty()
   code: string;
+
+  @IsBoolean()
+  @IsOptional()
+  remember?: boolean;
 }
 
 class ChangePasswordDto {
@@ -107,30 +133,32 @@ class ChangePasswordDto {
   newPassword: string;
 }
 
+class DisableTwoFactorDto {
+  @IsString()
+  @IsOptional()
+  password?: string;
+
+  @IsString()
+  @IsOptional()
+  code?: string;
+}
+
 @Controller('auth')
-export class AuthController {
-  private readonly oauthCodes = new Map<
-    string,
-    { data: any; expiresAt: number }
-  >();
+export class AuthController implements OnModuleDestroy {
+  private readonly oauthCodes = new SharedEphemeralStore<any>('oauth-codes');
 
   constructor(
     private authService: AuthService,
     private jwtService: JwtService,
   ) {}
 
-  private createOAuthCode(data: any): string {
-    const now = Date.now();
-    for (const [k, v] of this.oauthCodes.entries()) {
-      if (v.expiresAt < now) this.oauthCodes.delete(k);
-    }
-    while (this.oauthCodes.size >= 5000) {
-      const oldest = this.oauthCodes.keys().next().value;
-      if (!oldest) break;
-      this.oauthCodes.delete(oldest);
-    }
+  async onModuleDestroy() {
+    await this.oauthCodes.close();
+  }
+
+  private async createOAuthCode(data: any): Promise<string> {
     const code = crypto.randomBytes(24).toString('hex');
-    this.oauthCodes.set(code, { data, expiresAt: now + 60_000 });
+    await this.oauthCodes.setOnce(code, data, 60_000);
     return code;
   }
 
@@ -184,7 +212,12 @@ export class AuthController {
     };
   }
 
-  private setAuthCookies(res: any, accessToken: string, refreshToken: string) {
+  private setAuthCookies(
+    res: any,
+    accessToken: string,
+    refreshToken: string,
+    remember = true,
+  ) {
     const isProd = process.env.NODE_ENV === 'production';
     const baseOpts = {
       httpOnly: true,
@@ -192,13 +225,18 @@ export class AuthController {
       secure: isProd,
       path: '/',
     };
+    // Omit maxAge when remember=false so cookies behave as browser-session cookies
     res.cookie('access_token', accessToken, {
       ...baseOpts,
-      maxAge: 24 * 60 * 60 * 1000,
+      ...(remember ? { maxAge: 24 * 60 * 60 * 1000 } : {}),
     });
     res.cookie('refresh_token', refreshToken, {
       ...baseOpts,
-      maxAge: 7 * 24 * 60 * 60 * 1000,
+      ...(remember ? { maxAge: 7 * 24 * 60 * 60 * 1000 } : {}),
+    });
+    res.cookie('semay_remember', remember ? '1' : '0', {
+      ...baseOpts,
+      ...(remember ? { maxAge: 7 * 24 * 60 * 60 * 1000 } : {}),
     });
   }
 
@@ -212,17 +250,65 @@ export class AuthController {
     };
     res.clearCookie('access_token', baseOpts);
     res.clearCookie('refresh_token', baseOpts);
+    res.clearCookie('semay_remember', baseOpts);
   }
 
   @UseGuards(AuthRateLimitGuard)
   @HttpCode(HttpStatus.OK)
   @Post('login')
   async login(
+    @Request() req: any,
     @Body() loginDto: LoginDto,
     @Res({ passthrough: true }) res: any,
   ) {
-    const data = await this.authService.login(loginDto);
-    this.setAuthCookies(res, data.access_token, data.refresh_token);
+    const data = await this.authService.login(
+      loginDto,
+      extractRequestMeta(req),
+    );
+    if (!('access_token' in data)) {
+      return {
+        success: true,
+        message: 'Two-factor authentication required',
+        data: {
+          requiresTwoFactor: true,
+          twoFactorToken: data.twoFactorToken,
+        },
+        timestamp: new Date().toISOString(),
+      };
+    }
+    this.setAuthCookies(
+      res,
+      data.access_token,
+      data.refresh_token,
+      loginDto.remember !== false,
+    );
+    return {
+      success: true,
+      message: 'Login successful',
+      data: { user: data.user },
+      timestamp: new Date().toISOString(),
+    };
+  }
+
+  @UseGuards(AuthRateLimitGuard)
+  @HttpCode(HttpStatus.OK)
+  @Post('login/2fa')
+  async verifyTwoFactorLogin(
+    @Request() req: any,
+    @Body() dto: VerifyTwoFactorLoginDto,
+    @Res({ passthrough: true }) res: any,
+  ) {
+    const data = await this.authService.completeTwoFactorLogin(
+      dto.twoFactorToken,
+      dto.code,
+      extractRequestMeta(req),
+    );
+    this.setAuthCookies(
+      res,
+      data.access_token,
+      data.refresh_token,
+      dto.remember !== false,
+    );
     return {
       success: true,
       message: 'Login successful',
@@ -242,8 +328,12 @@ export class AuthController {
     if (!token) {
       throw new BadRequestException('Refresh token is required.');
     }
-    const data = await this.authService.refreshAccessToken(token);
-    this.setAuthCookies(res, data.access_token, data.refresh_token);
+    const data = await this.authService.refreshAccessToken(
+      token,
+      extractRequestMeta(req),
+    );
+    const persist = req?.cookies?.semay_remember !== '0';
+    this.setAuthCookies(res, data.access_token, data.refresh_token, persist);
     return {
       success: true,
       message: 'Token refreshed',
@@ -312,8 +402,11 @@ export class AuthController {
 
   @UseGuards(JwtAuthGuard)
   @Post('2fa/disable')
-  async disableTwoFactor(@Request() req: any) {
-    return this.authService.disableTwoFactor(req.user.id);
+  async disableTwoFactor(
+    @Request() req: any,
+    @Body() dto?: DisableTwoFactorDto,
+  ) {
+    return this.authService.disableTwoFactor(req.user.id, dto);
   }
 
   @UseGuards(JwtAuthGuard)
@@ -444,8 +537,12 @@ export class AuthController {
     }
 
     try {
-      const data = await this.authService.validateOAuthUser(req.user, provider);
-      const code = this.createOAuthCode(data);
+      const data = await this.authService.validateOAuthUser(
+        req.user,
+        provider,
+        extractRequestMeta(req),
+      );
+      const code = await this.createOAuthCode(data);
       return res.redirect(
         `${frontendUrl}/verify-email?code=${code}&oauth=true`,
       );
@@ -484,20 +581,26 @@ export class AuthController {
     @Body() dto: OAuthExchangeDto,
     @Res({ passthrough: true }) res: any,
   ) {
-    const now = Date.now();
-    for (const [k, v] of this.oauthCodes.entries()) {
-      if (v.expiresAt < now) this.oauthCodes.delete(k);
-    }
-    const entry = this.oauthCodes.get(dto.code);
-    this.oauthCodes.delete(dto.code);
-    if (!entry || entry.expiresAt < now) {
+    const data = await this.oauthCodes.takeOnce(dto.code);
+    if (!data) {
       throw new BadRequestException('OAuth login code is invalid or expired.');
     }
-    this.setAuthCookies(res, entry.data.access_token, entry.data.refresh_token);
+    if ('requiresTwoFactor' in data && data.requiresTwoFactor) {
+      return {
+        success: true,
+        message: 'Two-factor authentication required',
+        data: {
+          requiresTwoFactor: true,
+          twoFactorToken: data.twoFactorToken,
+        },
+        timestamp: new Date().toISOString(),
+      };
+    }
+    this.setAuthCookies(res, data.access_token, data.refresh_token);
     return {
       success: true,
       message: 'OAuth login successful',
-      data: { user: entry.data.user },
+      data: { user: data.user },
       timestamp: new Date().toISOString(),
     };
   }

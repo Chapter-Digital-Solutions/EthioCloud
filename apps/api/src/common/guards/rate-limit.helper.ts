@@ -45,7 +45,7 @@ export class SharedRateLimiter {
           })
         : new Redis({
             host: redisHost || 'localhost',
-            port: Number(process.env.REDIS_PORT || 6379),
+            port: Number(process.env.REDIS_PORT || 6381),
             password: process.env.REDIS_PASSWORD || undefined,
             lazyConnect: true,
             maxRetriesPerRequest: 1,
@@ -128,6 +128,138 @@ export class SharedRateLimiter {
 
   async close(): Promise<void> {
     this.hits.clear();
+    if (this.redisClient) {
+      const client = this.redisClient;
+      this.redisClient = null;
+      this.redisDisabled = true;
+      try {
+        await client.quit();
+      } catch {
+        client.disconnect();
+      }
+    }
+  }
+}
+
+export function createOptionalRedisClient(): Redis | null {
+  if (process.env.JEST_WORKER_ID !== undefined) {
+    return null;
+  }
+  const redisUrl = process.env.REDIS_URL;
+  const redisHost = process.env.REDIS_HOST;
+  if (!redisUrl && !redisHost) {
+    return null;
+  }
+  const client = redisUrl
+    ? new Redis(redisUrl, {
+        lazyConnect: true,
+        maxRetriesPerRequest: 1,
+        enableOfflineQueue: false,
+      })
+    : new Redis({
+        host: redisHost || 'localhost',
+        port: Number(process.env.REDIS_PORT || 6381),
+        password: process.env.REDIS_PASSWORD || undefined,
+        lazyConnect: true,
+        maxRetriesPerRequest: 1,
+        enableOfflineQueue: false,
+      });
+  client.on('error', () => {
+    // Callers handle degraded fallback
+  });
+  return client;
+}
+
+/**
+ * Redis-backed ephemeral JSON store (e.g. single-use OAuth exchange codes)
+ * with a bounded in-memory TTL fallback when Redis is unavailable.
+ */
+export class SharedEphemeralStore<T = any> {
+  private readonly fallback = new Map<
+    string,
+    { data: T; expiresAt: number }
+  >();
+  private redisClient: Redis | null = null;
+  private redisDisabled = false;
+
+  constructor(private readonly namespace: string) {}
+
+  private getClient(): Redis | null {
+    if (this.redisDisabled) return null;
+    if (!this.redisClient) {
+      this.redisClient = createOptionalRedisClient();
+    }
+    return this.redisClient;
+  }
+
+  private pruneFallback(now: number) {
+    for (const [k, entry] of this.fallback.entries()) {
+      if (entry.expiresAt <= now) {
+        this.fallback.delete(k);
+      }
+    }
+    while (this.fallback.size >= MAX_IN_MEMORY_KEYS) {
+      const oldest = this.fallback.keys().next().value;
+      if (!oldest) break;
+      this.fallback.delete(oldest);
+    }
+  }
+
+  async setOnce(key: string, data: T, ttlMs: number): Promise<void> {
+    const client = this.getClient();
+    const redisKey = `semay:ephemeral:${this.namespace}:${key}`;
+    if (client) {
+      try {
+        if (client.status === 'wait') {
+          await client.connect();
+        }
+        await client.set(redisKey, JSON.stringify(data), 'PX', ttlMs);
+        return;
+      } catch {
+        // Fallback to bounded in-memory store
+      }
+    }
+
+    const now = Date.now();
+    this.pruneFallback(now);
+    this.fallback.set(key, { data, expiresAt: now + ttlMs });
+  }
+
+  async takeOnce(key: string): Promise<T | null> {
+    const client = this.getClient();
+    const redisKey = `semay:ephemeral:${this.namespace}:${key}`;
+    if (client) {
+      try {
+        if (client.status === 'wait') {
+          await client.connect();
+        }
+        const raw =
+          typeof (client as any).getdel === 'function'
+            ? await (client as any).getdel(redisKey)
+            : await client.get(redisKey).then(async (val) => {
+                if (val !== null) await client.del(redisKey);
+                return val;
+              });
+        if (raw) {
+          return JSON.parse(raw) as T;
+        }
+      } catch {
+        // Check fallback store if Redis errored mid-flight
+      }
+    }
+
+    const now = Date.now();
+    this.pruneFallback(now);
+    const entry = this.fallback.get(key);
+    this.fallback.delete(key);
+    if (!entry || entry.expiresAt <= now) {
+      return null;
+    }
+    return entry.data;
+  }
+
+  async close(): Promise<void> {
+    this.fallback.clear();
     if (this.redisClient) {
       const client = this.redisClient;
       this.redisClient = null;

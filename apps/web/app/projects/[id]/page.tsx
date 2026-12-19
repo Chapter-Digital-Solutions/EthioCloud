@@ -31,7 +31,7 @@ import {
   Scale,
   X,
 } from "lucide-react";
-import { api } from "../../../lib/api";
+import { api, clearClientSessionStorage } from "../../../lib/api";
 import { ConsoleShell } from "../../../components/console/ConsoleShell";
 import { useOrgRole } from "../../../hooks/useOrgRole";
 import { formatRelativeTime } from "../../../lib/format";
@@ -62,6 +62,7 @@ interface EnvVar {
   value?: string;
   environment?: string;
   isSecret?: boolean;
+  masked?: boolean;
 }
 
 interface Project {
@@ -238,7 +239,9 @@ export default function ProjectDashboard({
 
   const [newEnvKey, setNewEnvKey] = useState("");
   const [newEnvVal, setNewEnvVal] = useState("");
-  const [newEnvEnv, setNewEnvEnv] = useState<"ALL" | "PRODUCTION" | "PREVIEW">("ALL");
+  const [newEnvEnv, setNewEnvEnv] = useState<
+    "ALL" | "DEVELOPMENT" | "PRODUCTION" | "PREVIEW"
+  >("ALL");
   const [savingEnv, setSavingEnv] = useState(false);
   const [showWebhookSecret, setShowWebhookSecret] = useState(false);
   const [showEnvValues, setShowEnvValues] = useState<Record<string, boolean>>({});
@@ -273,6 +276,7 @@ export default function ProjectDashboard({
   } | null>(null);
   const [uploadingZip, setUploadingZip] = useState(false);
   const scalingInitializedRef = useRef(false);
+  const settingsDirtyRef = useRef(false);
 
   const webhookUrl = `${API_URL}/github/webhook`;
 
@@ -286,21 +290,23 @@ export default function ProjectDashboard({
       const res = await api.get(`/projects/${resolvedParams.id}`);
       const proj: Project = res.data;
       setProject(proj);
-      setSettingName(proj.name || "");
-      setSettingFramework(proj.framework || "nextjs");
-      setSettingAppType(proj.appType || "BACKEND");
-      setSettingBranch(proj.branch || "main");
-      setSettingRuntimeVersion(proj.runtimeVersion || "node:20");
-      setSettingBuildCmd(proj.buildCommand || "");
-      setSettingInstallCmd(proj.installCommand || "");
-      setSettingStartCmd(proj.startCommand || "");
-      setSettingOutputDir(proj.outputDirectory || "");
-      setSettingRootDir(proj.rootDirectory || "");
-      setSettingCpuLimit(proj.cpuLimit || 0.5);
-      setSettingMemoryLimitMb(proj.memoryLimitMb || 512);
-      setSettingPort(proj.port || 3000);
-      setSettingHealthCheckPath(proj.healthCheckPath || "/");
-      setSettingRestartPolicy(proj.restartPolicy || "unless-stopped");
+      if (!settingsDirtyRef.current) {
+        setSettingName(proj.name || "");
+        setSettingFramework(proj.framework || "nextjs");
+        setSettingAppType(proj.appType || "BACKEND");
+        setSettingBranch(proj.branch || "main");
+        setSettingRuntimeVersion(proj.runtimeVersion || "node:20");
+        setSettingBuildCmd(proj.buildCommand || "");
+        setSettingInstallCmd(proj.installCommand || "");
+        setSettingStartCmd(proj.startCommand || "");
+        setSettingOutputDir(proj.outputDirectory || "");
+        setSettingRootDir(proj.rootDirectory || "");
+        setSettingCpuLimit(proj.cpuLimit || 0.5);
+        setSettingMemoryLimitMb(proj.memoryLimitMb || 512);
+        setSettingPort(proj.port || 3000);
+        setSettingHealthCheckPath(proj.healthCheckPath || "/");
+        setSettingRestartPolicy(proj.restartPolicy || "unless-stopped");
+      }
       if (!scalingInitializedRef.current) {
         scalingInitializedRef.current = true;
         setScalingTarget(proj.replicas ?? 1);
@@ -342,7 +348,7 @@ export default function ProjectDashboard({
     } catch (err: unknown) {
       const e = err as { response?: { status?: number; data?: { message?: string } } };
       if (e.response?.status === 401) {
-        localStorage.clear();
+        clearClientSessionStorage();
         window.location.href = "/login";
         return;
       }
@@ -591,6 +597,7 @@ export default function ProjectDashboard({
         healthCheckPath: settingHealthCheckPath.trim() || "/",
         restartPolicy: settingRestartPolicy,
       });
+      settingsDirtyRef.current = false;
       setActionMsg("Application settings saved successfully.");
       await fetchProject();
     } catch (err: unknown) {
@@ -659,10 +666,16 @@ export default function ProjectDashboard({
     }
   };
 
-  const handleDeleteEnvVar = async (key: string) => {
-    if (!project || !confirm(`Remove environment variable '${key}'?`)) return;
+  const handleDeleteEnvVar = async (key: string, environment?: string) => {
+    const scopeLabel = environment ? ` (${environment})` : "";
+    if (!project || !confirm(`Remove environment variable '${key}'${scopeLabel}?`)) return;
     try {
-      await api.delete(`/projects/${project.id}/env/${encodeURIComponent(key)}`);
+      const qs = environment
+        ? `?environment=${encodeURIComponent(environment)}`
+        : "";
+      await api.delete(
+        `/projects/${project.id}/env/${encodeURIComponent(key)}${qs}`,
+      );
       await fetchProject();
     } catch (err: unknown) {
       const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
@@ -1679,12 +1692,21 @@ export default function ProjectDashboard({
                     />
                     <select
                       value={newEnvEnv}
-                      onChange={(e) => setNewEnvEnv(e.target.value as any)}
+                      onChange={(e) =>
+                        setNewEnvEnv(
+                          e.target.value as
+                            | "ALL"
+                            | "DEVELOPMENT"
+                            | "PRODUCTION"
+                            | "PREVIEW",
+                        )
+                      }
                       className="h-9 px-2.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono text-xs text-[var(--text-primary)] cursor-pointer"
                     >
                       <option value="ALL">All Environments</option>
-                      <option value="PRODUCTION">Production Only</option>
+                      <option value="DEVELOPMENT">Development Only</option>
                       <option value="PREVIEW">Preview Only</option>
+                      <option value="PRODUCTION">Production Only</option>
                     </select>
                     <button
                       type="submit"
@@ -1704,7 +1726,8 @@ export default function ProjectDashboard({
                     </p>
                   ) : (
                     project.envVars.map((ev) => {
-                      const visible = Boolean(showEnvValues[ev.key]);
+                      const isMaskedSecret = Boolean(ev.masked || ev.isSecret);
+                      const visible = !isMaskedSecret && Boolean(showEnvValues[ev.id]);
                       return (
                         <div
                           key={ev.id}
@@ -1716,38 +1739,48 @@ export default function ProjectDashboard({
                               className={`px-1.5 py-0.5 rounded text-[10px] font-mono border ${ev.environment === "PRODUCTION"
                                 ? "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]"
                                 : ev.environment === "PREVIEW"
-                                  ? "border-purple-500/35 bg-[#10B981]/10 text-[#10B981]"
-                                  : "border-zinc-500/35 bg-zinc-500/10 text-zinc-400"
+                                  ? "border-purple-500/35 bg-purple-500/10 text-purple-300"
+                                  : ev.environment === "DEVELOPMENT"
+                                    ? "border-amber-500/35 bg-amber-500/10 text-amber-400"
+                                    : "border-zinc-500/35 bg-zinc-500/10 text-zinc-400"
                                 }`}
                             >
                               {ev.environment || "ALL"}
                             </span>
                             <span className="text-[var(--text-muted)]"> = </span>
                             <span className="text-[var(--text-primary)]">
-                              {visible ? ev.value || "••••••" : "••••••••••••"}
+                              {isMaskedSecret
+                                ? "•••••••••••• (encrypted)"
+                                : visible
+                                  ? ev.value || ""
+                                  : "••••••••••••"}
                             </span>
                           </div>
                           <div className="flex items-center gap-2 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setShowEnvValues((p) => ({
-                                  ...p,
-                                  [ev.key]: !p[ev.key],
-                                }))
-                              }
-                              className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-                            >
-                              {visible ? (
-                                <EyeOff className="w-3.5 h-3.5" />
-                              ) : (
-                                <Eye className="w-3.5 h-3.5" />
-                              )}
-                            </button>
+                            {!isMaskedSecret && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setShowEnvValues((p) => ({
+                                    ...p,
+                                    [ev.id]: !p[ev.id],
+                                  }))
+                                }
+                                className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                              >
+                                {visible ? (
+                                  <EyeOff className="w-3.5 h-3.5" />
+                                ) : (
+                                  <Eye className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            )}
                             {canMutate && (
                               <button
                                 type="button"
-                                onClick={() => handleDeleteEnvVar(ev.key)}
+                                onClick={() =>
+                                  handleDeleteEnvVar(ev.key, ev.environment)
+                                }
                                 className="text-[var(--text-muted)] hover:text-rose-400 cursor-pointer"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
@@ -2103,7 +2136,13 @@ export default function ProjectDashboard({
 
           {/* Tab 4: Application Settings */}
           {activeTab === "settings" && (
-            <form onSubmit={handleSaveSettings} className="space-y-6 max-w-3xl">
+            <form
+              onSubmit={handleSaveSettings}
+              onChange={() => {
+                settingsDirtyRef.current = true;
+              }}
+              className="space-y-6 max-w-3xl"
+            >
               <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-6">
                 <div>
                   <h2 className="font-display text-sm font-semibold text-[var(--text-primary)] inline-flex items-center gap-2">

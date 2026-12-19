@@ -132,8 +132,10 @@ export default function BillingPage() {
       ]);
       setPlans(plansRes.data);
       setSummary(subRes.data);
+      return plansRes.data;
     } catch (err: unknown) {
       setErrorMsg(extractErrorMessage(err, "Failed to load billing details."));
+      return [] as PlanItem[];
     }
   }, []);
 
@@ -171,12 +173,14 @@ export default function BillingPage() {
     } else if (sandboxTx) {
       const prov: "CHAPA" | "TELEBIRR" =
         urlProvider === "TELEBIRR" ? "TELEBIRR" : "CHAPA";
-      loadBilling().then(() => {
+      loadBilling().then((loadedPlans) => {
+        const targetPlanId = urlPlan || "starter";
+        const matchedPlan = loadedPlans.find((p) => p.id === targetPlanId);
         setPendingTx({
           txRef: sandboxTx,
-          planId: urlPlan || "starter",
-          planName: (urlPlan || "starter").toUpperCase(),
-          amountEtb: urlPlan === "pro" ? 1800 : 450,
+          planId: targetPlanId,
+          planName: matchedPlan?.name || targetPlanId.toUpperCase(),
+          amountEtb: matchedPlan?.priceEtb ?? 0,
           provider: prov,
         });
         window.history.replaceState({}, "", "/billing");
@@ -475,6 +479,24 @@ export default function BillingPage() {
               </span>
             </button>
           </div>
+          {selectedProvider === "TELEBIRR" && (
+            <div className="w-full sm:w-auto flex items-center gap-2">
+              <label
+                htmlFor="telebirr-phone-input"
+                className="text-[11px] text-[var(--text-muted)] whitespace-nowrap"
+              >
+                Telebirr MSISDN:
+              </label>
+              <input
+                id="telebirr-phone-input"
+                type="tel"
+                value={telebirrPhone}
+                onChange={(e) => setTelebirrPhone(e.target.value)}
+                placeholder="0911000000"
+                className="h-8 w-36 px-2.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+              />
+            </div>
+          )}
         </section>
 
         <section className="grid grid-cols-1 md:grid-cols-3 border border-[var(--border-hairline)] rounded-md bg-[var(--bg-surface)] divide-y md:divide-y-0 md:divide-x divide-[var(--border-hairline)]">

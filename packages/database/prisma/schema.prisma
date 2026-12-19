@@ -18,7 +18,7 @@ model User {
   twoFactorEnabled      Boolean        @default(false) @map("two_factor_enabled")
   twoFactorSecret       String?        @map("two_factor_secret") @db.Text
   twoFactorBackupCodes  String[]       @default([]) @map("two_factor_backup_codes")
-  role                  String         @db.VarChar(50) // e.g., USER, ADMIN
+  role                  String         @db.VarChar(50) // 'USER' | 'SUPER_ADMIN'
   status         String         @db.VarChar(50) // e.g., ACTIVE, INACTIVE
   emailVerified  Boolean        @default(false) @map("email_verified")
   createdAt      DateTime       @default(now()) @map("created_at")
@@ -250,7 +250,7 @@ model EnvironmentVariable {
   projectId   String   @map("project_id")
   key         String   @db.VarChar(255)
   value       String   @db.Text
-  environment String   @default("ALL") @db.VarChar(50) // 'PRODUCTION', 'PREVIEW', 'ALL'
+  environment String   @default("ALL") @db.VarChar(50) // 'ALL', 'DEVELOPMENT', 'PREVIEW', 'PRODUCTION'
   isSecret    Boolean  @default(false) @map("is_secret")
   
   createdAt   DateTime @default(now()) @map("created_at")
@@ -258,7 +258,7 @@ model EnvironmentVariable {
 
   project     Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
-  @@unique([projectId, key])
+  @@unique([projectId, key, environment])
   @@map("environment_variables")
 }
 
@@ -449,6 +449,8 @@ model AuditLog {
   action         String   @db.VarChar(100)
   title          String   @db.VarChar(255)
   subtitle       String   @db.Text
+  ipAddress      String?  @map("ip_address") @db.VarChar(64)
+  userAgent      String?  @map("user_agent") @db.VarChar(255)
   metadata       Json?
   createdAt      DateTime @default(now()) @map("created_at")
 
@@ -698,8 +700,36 @@ model SupportTicket {
   deploymentId   String?  @map("deployment_id") @db.VarChar(100)
   priority       String   @default("NORMAL") @db.VarChar(20)
   status         String   @default("OPEN") @db.VarChar(30)
+  resolutionNote String?  @map("resolution_note") @db.Text
   createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @default(now()) @updatedAt @map("updated_at")
 
   @@index([organizationId, createdAt])
   @@map("support_tickets")
+}
+
+model PlatformAnnouncement {
+  id          String    @id @default(uuid())
+  title       String    @db.VarChar(200)
+  message     String    @db.Text
+  severity    String    @default("INFO") @db.VarChar(20)
+  active      Boolean   @default(true)
+  startsAt    DateTime? @map("starts_at")
+  endsAt      DateTime? @map("ends_at")
+  createdById String?   @map("created_by_id")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  @@index([active, createdAt])
+  @@map("platform_announcements")
+}
+
+model SystemSetting {
+  key         String   @id @db.VarChar(100)
+  value       Json
+  description String?  @db.VarChar(255)
+  updatedById String?  @map("updated_by_id")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@map("system_settings")
 }

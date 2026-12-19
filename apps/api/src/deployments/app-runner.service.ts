@@ -11,6 +11,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { execFile, spawn } from 'child_process';
 import { ProxyService } from '../domains/proxy.service';
+import { PrismaService } from '../common/prisma/prisma.service';
 import { redactSecrets } from '../common/util/redact.util';
 import { ArchiveService } from './archive.service';
 import {
@@ -54,6 +55,7 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
   constructor(
     private readonly proxy: ProxyService,
     @Optional() archiveService?: ArchiveService,
+    @Optional() private readonly prisma?: PrismaService,
   ) {
     this.archive = archiveService || new ArchiveService();
     const rootDir =
@@ -477,31 +479,41 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
     projectId: string,
     oldName: string,
     newName: string,
-    containerId?: string | null,
+    containerIdOrIds?: string | string[] | null,
+    healthCheckPath?: string | null,
   ): Promise<boolean> {
     const oldHost = this.proxy.getSubdomainHost(oldName);
     const newHost = this.proxy.getSubdomainHost(newName);
     await this.proxy.removeRoute(oldHost).catch(() => {});
 
-    let hostPort = this.runningApps.get(projectId)?.port || null;
-    if (!hostPort && containerId) {
-      try {
-        const portOut = await this.execCapture(
-          `docker port ${containerId}`,
-          this.buildsDir,
-        );
-        const match = portOut.match(/:(\d+)\b/);
-        if (match) hostPort = Number(match[1]);
-      } catch {}
+    let hostPorts = [...(this.runningApps.get(projectId)?.ports || [])].filter(
+      (p) => p > 0,
+    );
+    if (hostPorts.length === 0 && containerIdOrIds) {
+      const ids = Array.isArray(containerIdOrIds)
+        ? containerIdOrIds
+        : [containerIdOrIds];
+      const resolved = await Promise.all(
+        ids.filter(Boolean).map((cid) => this.getContainerHostPort(cid)),
+      );
+      hostPorts = Array.from(
+        new Set(resolved.filter((p): p is number => p !== null && p > 0)),
+      );
     }
-    if (!hostPort) return false;
+    if (hostPorts.length === 0) return false;
 
-    const routed = await this.proxy.registerRoute(newHost, hostPort);
+    const routed = await this.proxy.registerRoute(
+      newHost,
+      hostPorts.length === 1 && !healthCheckPath ? hostPorts[0] : hostPorts,
+      healthCheckPath ? { healthCheckPath } : undefined,
+    );
     const existing = this.runningApps.get(projectId);
     if (existing) {
       existing.projectName = newName;
+      existing.ports = hostPorts;
+      existing.port = hostPorts[0];
       existing.publicUrl = routed
-        ? this.proxy.getPublicUrl(newName, hostPort)
+        ? this.proxy.getPublicUrl(newName, hostPorts[0])
         : existing.publicUrl;
     }
     return routed;
@@ -945,6 +957,32 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
     const envFileFlag = envFilePath ? ` --env-file "${envFilePath}"` : '';
     const userFlag = !hasUserDockerfile && !isStatic ? '--user 1000:1000 ' : '';
 
+    let volumeFlags = '';
+    if (this.prisma) {
+      const attachedVolumes = await this.prisma.persistentVolume
+        .findMany({ where: { attachedTo: `project:${project.id}` } })
+        .catch(() => []);
+      for (const vol of attachedVolumes) {
+        const mountPath = path.posix.normalize(
+          (vol.mountPath || '/data').trim(),
+        );
+        if (
+          !mountPath.startsWith('/') ||
+          mountPath === '/' ||
+          mountPath.includes('..') ||
+          mountPath.includes(':') ||
+          /[\s"'`$\\]/.test(mountPath)
+        ) {
+          continue;
+        }
+        const hostPath =
+          vol.hostPath ||
+          path.resolve(process.cwd(), 'data', 'compute', 'volumes', vol.id);
+        fs.mkdirSync(hostPath, { recursive: true });
+        volumeFlags += ` -v "${hostPath.replace(/\\/g, '/')}:${mountPath}"`;
+      }
+    }
+
     const launchedIds: string[] = [];
     const launchedPorts: number[] = [];
 
@@ -959,8 +997,8 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
         );
 
         const dockerCmd = isStatic
-          ? `docker run -d --name ${containerName} --network ${projectNetwork} --add-host=host.docker.internal:127.0.0.1 --cap-drop=ALL --cap-add=CHOWN --cap-add=SETGID --cap-add=SETUID --cap-add=DAC_OVERRIDE --security-opt=no-new-privileges:true --pids-limit=${pidsLimit} --memory=${memoryMb}m --memory-swap=${memoryMb}m --cpus=${cpuLimit} --read-only --tmpfs /var/cache/nginx:rw,noexec,nosuid --tmpfs /var/run:rw,noexec,nosuid --tmpfs /tmp:rw,noexec,nosuid --restart ${restartPolicy} -p ${hostPort}:${containerPort} ${imageName}`
-          : `docker run -d --name ${containerName} --network ${projectNetwork} --add-host=host.docker.internal:127.0.0.1 ${userFlag}--cap-drop=ALL --security-opt=no-new-privileges:true --pids-limit=${pidsLimit} --memory=${memoryMb}m --memory-swap=${memoryMb}m --cpus=${cpuLimit} --restart ${restartPolicy} -p ${hostPort}:${containerPort}${envFileFlag} ${imageName}`;
+          ? `docker run -d --name ${containerName} --network ${projectNetwork} --add-host=host.docker.internal:127.0.0.1 --cap-drop=ALL --cap-add=CHOWN --cap-add=SETGID --cap-add=SETUID --cap-add=DAC_OVERRIDE --security-opt=no-new-privileges:true --pids-limit=${pidsLimit} --memory=${memoryMb}m --memory-swap=${memoryMb}m --cpus=${cpuLimit} --read-only --tmpfs /var/cache/nginx:rw,noexec,nosuid --tmpfs /var/run:rw,noexec,nosuid --tmpfs /tmp:rw,noexec,nosuid --restart ${restartPolicy} -p ${hostPort}:${containerPort}${volumeFlags} ${imageName}`
+          : `docker run -d --name ${containerName} --network ${projectNetwork} --add-host=host.docker.internal:127.0.0.1 ${userFlag}--cap-drop=ALL --security-opt=no-new-privileges:true --pids-limit=${pidsLimit} --memory=${memoryMb}m --memory-swap=${memoryMb}m --cpus=${cpuLimit} --restart ${restartPolicy} -p ${hostPort}:${containerPort}${envFileFlag}${volumeFlags} ${imageName}`;
 
         let cid: string;
         try {
@@ -1124,9 +1162,11 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
               ? 'npm install --production=false'
               : requestedInstall;
           const buildCmd = project.buildCommand || 'npm run build';
+          const buildEnvLines = [...envLines, `NODE_ENV=production`];
+          fs.writeFileSync(envFilePath, buildEnvLines.join('\n'));
           try {
             await this.execCommand(
-              `docker run --rm --cap-drop=ALL --security-opt=no-new-privileges:true --pids-limit=${pidsLimit} --memory=${memoryMb}m --memory-swap=${memoryMb}m --cpus=${cpuLimit} -v "${projectDir}:/app" -w /app node:20-alpine sh -c "${installCmd} && ${buildCmd}"`,
+              `docker run --rm --cap-drop=ALL --security-opt=no-new-privileges:true --pids-limit=${pidsLimit} --memory=${memoryMb}m --memory-swap=${memoryMb}m --cpus=${cpuLimit} --env-file "${envFilePath}" -v "${projectDir}:/app" -w /app node:20-alpine sh -c "${installCmd} && ${buildCmd}"`,
               projectDir,
               onLog,
               activeSignal,
@@ -1702,7 +1742,11 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
           ['logs', '--tail', String(safeTail), '--timestamps', containerId],
           { timeout: 10_000, maxBuffer: 2 * 1024 * 1024 },
           (err, out, errOut) => {
-            if (err && !out && !errOut) return reject(err);
+            if (err && !out && !errOut) {
+              return reject(
+                err instanceof Error ? err : new Error('docker logs failed'),
+              );
+            }
             resolve({ stdout: out || '', stderr: errOut || '' });
           },
         );

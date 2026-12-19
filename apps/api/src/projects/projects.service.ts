@@ -32,6 +32,8 @@ import { workspaceWhere } from '../common/workspace/workspace-scope';
 export class ProjectsService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(ProjectsService.name);
   private metricsTimer: NodeJS.Timeout | null = null;
+  private isCollectingMetrics = false;
+  private lastMetricsPruneAt = 0;
   private readonly archiveService: ArchiveService;
 
   constructor(
@@ -48,11 +50,19 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
   }
 
   onModuleInit() {
+    if (
+      process.env.NODE_ENV === 'test' ||
+      process.env.JEST_WORKER_ID !== undefined ||
+      process.env.METRICS_COLLECTION_ENABLED === 'false'
+    ) {
+      return;
+    }
     this.metricsTimer = setInterval(() => {
       this.collectAllContainerMetrics().catch((err) =>
         this.logger.warn(`Metrics collection tick failed: ${err.message}`),
       );
     }, 30_000);
+    this.metricsTimer.unref?.();
   }
 
   onModuleDestroy() {
@@ -63,69 +73,98 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
   }
 
   async collectAllContainerMetrics() {
-    const activeProjects = await this.prisma.project.findMany({
-      where: {
-        status: 'ACTIVE',
-        archivedAt: null,
-        containerId: { not: null },
-      },
-      select: {
-        id: true,
-        containerId: true,
-        containerIds: true,
-        memoryLimitMb: true,
-      },
-    });
+    if (this.isCollectingMetrics) {
+      return;
+    }
+    this.isCollectingMetrics = true;
+    try {
+      const activeProjects = await this.prisma.project.findMany({
+        where: {
+          status: 'ACTIVE',
+          archivedAt: null,
+          containerId: { not: null },
+        },
+        select: {
+          id: true,
+          containerId: true,
+          containerIds: true,
+          memoryLimitMb: true,
+        },
+      });
 
-    for (const proj of activeProjects) {
-      const ids = Array.from(
-        new Set(
-          [
-            ...(Array.isArray(proj.containerIds) ? proj.containerIds : []),
-            proj.containerId,
-          ].filter((id): id is string => Boolean(id && id.trim())),
-        ),
-      );
-      if (ids.length === 0) continue;
+      for (const proj of activeProjects) {
+        const ids = Array.from(
+          new Set(
+            [
+              ...(Array.isArray(proj.containerIds) ? proj.containerIds : []),
+              proj.containerId,
+            ].filter((id): id is string => Boolean(id && id.trim())),
+          ),
+        );
+        if (ids.length === 0) continue;
 
-      let worstHealth: 'HEALTHY' | 'RESTARTED' | 'FAILED' = 'HEALTHY';
-      const replicaStats: Array<{
-        cpuPercent: number;
-        memoryMb: number;
-        netRxMb: number;
-        netTxMb: number;
-      }> = [];
+        let worstHealth: 'HEALTHY' | 'RESTARTED' | 'FAILED' = 'HEALTHY';
+        const replicaStats: Array<{
+          cpuPercent: number;
+          memoryMb: number;
+          netRxMb: number;
+          netTxMb: number;
+        }> = [];
 
-      for (const cid of ids) {
-        const health = await this.appRunner.ensureContainerRunning(cid);
-        if (health === 'FAILED') worstHealth = 'FAILED';
-        else if (health === 'RESTARTED' && worstHealth === 'HEALTHY') {
-          worstHealth = 'RESTARTED';
+        for (const cid of ids) {
+          const health = await this.appRunner.ensureContainerRunning(cid);
+          if (health === 'FAILED') worstHealth = 'FAILED';
+          else if (health === 'RESTARTED' && worstHealth === 'HEALTHY') {
+            worstHealth = 'RESTARTED';
+          }
+          const stats = await this.appRunner.getContainerStats(cid);
+          if (stats) replicaStats.push(stats);
         }
-        const stats = await this.appRunner.getContainerStats(cid);
-        if (stats) replicaStats.push(stats);
+
+        if (replicaStats.length > 0) {
+          const avgCpu =
+            replicaStats.reduce((s, r) => s + r.cpuPercent, 0) /
+            replicaStats.length;
+          const totalMem = replicaStats.reduce((s, r) => s + r.memoryMb, 0);
+          const totalRx = replicaStats.reduce(
+            (s, r) => s + (r.netRxMb ?? 0),
+            0,
+          );
+          const totalTx = replicaStats.reduce(
+            (s, r) => s + (r.netTxMb ?? 0),
+            0,
+          );
+          await this.prisma.containerMetric.create({
+            data: {
+              projectId: proj.id,
+              cpuPercent: Math.round(avgCpu * 100) / 100,
+              memoryMb: Math.round(totalMem * 100) / 100,
+              memoryLimitMb:
+                (proj.memoryLimitMb || 512) * Math.max(1, ids.length),
+              netRxMb: Math.round(totalRx * 100) / 100,
+              netTxMb: Math.round(totalTx * 100) / 100,
+              status: worstHealth,
+            },
+          });
+        }
       }
 
-      if (replicaStats.length > 0) {
-        const avgCpu =
-          replicaStats.reduce((s, r) => s + r.cpuPercent, 0) /
-          replicaStats.length;
-        const totalMem = replicaStats.reduce((s, r) => s + r.memoryMb, 0);
-        const totalRx = replicaStats.reduce((s, r) => s + (r.netRxMb ?? 0), 0);
-        const totalTx = replicaStats.reduce((s, r) => s + (r.netTxMb ?? 0), 0);
-        await this.prisma.containerMetric.create({
-          data: {
-            projectId: proj.id,
-            cpuPercent: Math.round(avgCpu * 100) / 100,
-            memoryMb: Math.round(totalMem * 100) / 100,
-            memoryLimitMb:
-              (proj.memoryLimitMb || 512) * Math.max(1, ids.length),
-            netRxMb: Math.round(totalRx * 100) / 100,
-            netTxMb: Math.round(totalTx * 100) / 100,
-            status: worstHealth,
-          },
-        });
+      const nowMs = Date.now();
+      if (nowMs - this.lastMetricsPruneAt >= 60 * 60_000) {
+        this.lastMetricsPruneAt = nowMs;
+        const retentionDays = Math.max(
+          1,
+          Number(process.env.METRICS_RETENTION_DAYS || 30),
+        );
+        const cutoff = new Date(nowMs - retentionDays * 24 * 60 * 60 * 1000);
+        await this.prisma.containerMetric
+          ?.deleteMany?.({
+            where: { createdAt: { lt: cutoff } },
+          })
+          ?.catch(() => {});
       }
+    } finally {
+      this.isCollectingMetrics = false;
     }
   }
 
@@ -178,8 +217,30 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
       dto.minReplicas,
       dto.maxReplicas,
     );
-    const perReplicaMemory = dto.memoryLimitMb ?? 512;
-    const perReplicaCpu = dto.cpuLimit ?? 0.5;
+    let defaultMemory = 512;
+    let defaultCpu = 0.5;
+    if (dto.memoryLimitMb === undefined || dto.cpuLimit === undefined) {
+      const defaults = await (this.prisma as any).systemSetting
+        ?.findMany?.({
+          where: { key: { in: ['defaultCpuLimit', 'defaultMemoryLimitMb'] } },
+        })
+        ?.catch(() => []);
+      if (Array.isArray(defaults)) {
+        for (const row of defaults) {
+          if (row.key === 'defaultCpuLimit' && typeof row.value === 'number') {
+            defaultCpu = row.value;
+          }
+          if (
+            row.key === 'defaultMemoryLimitMb' &&
+            typeof row.value === 'number'
+          ) {
+            defaultMemory = row.value;
+          }
+        }
+      }
+    }
+    const perReplicaMemory = dto.memoryLimitMb ?? defaultMemory;
+    const perReplicaCpu = dto.cpuLimit ?? defaultCpu;
     if (dto.runtimeVersion) {
       try {
         validateRuntimeVersion(dto.runtimeVersion);
@@ -255,6 +316,7 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
               create: dto.envVars.map((v) => ({
                 key: v.key,
                 value: this.encryption.encrypt(v.value),
+                environment: this.normalizeEnvScope(v.environment),
                 isSecret: true,
               })),
             }
@@ -389,10 +451,9 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
           : [];
     const tags = this.normalizeTags(parsedTags);
 
-    const parsedEnvVars = parseJsonField<Array<{ key: string; value: string }>>(
-      body?.envVars,
-      [],
-    );
+    const parsedEnvVars = parseJsonField<
+      Array<{ key: string; value: string; environment?: string }>
+    >(body?.envVars, []);
 
     const perReplicaMemory = Number(body?.memoryLimitMb || 512);
     const perReplicaCpu = Number(body?.cpuLimit || 0.5);
@@ -489,6 +550,7 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
                   .map((v) => ({
                     key: String(v.key).trim(),
                     value: this.encryption.encrypt(String(v.value)),
+                    environment: this.normalizeEnvScope(v?.environment),
                     isSecret: true,
                   })),
               }
@@ -535,7 +597,7 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
   ) {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     const baseScope =
-      user?.role === 'ADMIN' && !organizationId
+      user?.role === 'SUPER_ADMIN' && !organizationId
         ? {}
         : workspaceWhere(userId, organizationId);
 
@@ -594,7 +656,7 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
   async findOne(userId: string, id: string, organizationId?: string) {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     const whereClause =
-      user?.role === 'ADMIN' && !organizationId
+      user?.role === 'SUPER_ADMIN' && !organizationId
         ? { id }
         : { id, ...workspaceWhere(userId, organizationId) };
 
@@ -617,9 +679,19 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
       ...project,
       envVars: project.envVars.map((v) => ({
         ...v,
-        value: this.encryption.decrypt(v.value),
+        value: v.isSecret ? '••••••••' : this.encryption.decrypt(v.value),
+        masked: Boolean(v.isSecret),
       })),
     };
+  }
+
+  private normalizeEnvScope(
+    environment?: string,
+  ): 'ALL' | 'DEVELOPMENT' | 'PREVIEW' | 'PRODUCTION' {
+    const upper = (environment || 'ALL').trim().toUpperCase();
+    return ['ALL', 'DEVELOPMENT', 'PREVIEW', 'PRODUCTION'].includes(upper)
+      ? (upper as 'ALL' | 'DEVELOPMENT' | 'PREVIEW' | 'PRODUCTION')
+      : 'ALL';
   }
 
   async update(
@@ -734,12 +806,19 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
       },
     });
 
-    if (dto.name && dto.name !== project.name && updated.containerId) {
+    if (
+      dto.name &&
+      dto.name !== project.name &&
+      (updated.containerId || (updated.containerIds?.length || 0) > 0)
+    ) {
       await this.appRunner.renameProjectProxyRoute(
         id,
         project.name,
         updated.name,
-        updated.containerId,
+        updated.containerIds?.length
+          ? updated.containerIds
+          : updated.containerId,
+        updated.healthCheckPath,
       );
     }
 
@@ -1209,19 +1288,16 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
       throw new BadRequestException('Environment variable key is required');
     }
 
-    const validEnv = ['ALL', 'PRODUCTION', 'PREVIEW'].includes(
-      environment?.toUpperCase(),
-    )
-      ? environment.toUpperCase()
-      : 'ALL';
+    const validEnv = this.normalizeEnvScope(environment);
 
     const encryptedValue = isSecret ? this.encryption.encrypt(value) : value;
 
     const saved = await this.prisma.environmentVariable.upsert({
       where: {
-        projectId_key: {
+        projectId_key_environment: {
           projectId,
           key: trimmedKey,
+          environment: validEnv,
         },
       },
       create: {
@@ -1247,13 +1323,18 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
       subtitle: `Project ${project.name} (${validEnv})`,
     });
 
-    return saved;
+    return {
+      ...saved,
+      value: saved.isSecret ? '••••••••' : saved.value,
+      masked: Boolean(saved.isSecret),
+    };
   }
 
   async removeEnvVar(
     userId: string,
     projectId: string,
     key: string,
+    environment?: string,
     organizationId?: string,
   ) {
     const project = await this.prisma.project.findFirst({
@@ -1263,23 +1344,43 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
       throw new NotFoundException('Project not found');
     }
 
-    const envVar = await this.prisma.environmentVariable.findUnique({
-      where: {
-        projectId_key: {
-          projectId,
-          key,
+    let targetEnv: string;
+    if (environment) {
+      targetEnv = this.normalizeEnvScope(environment);
+      const envVar = await this.prisma.environmentVariable.findUnique({
+        where: {
+          projectId_key_environment: {
+            projectId,
+            key,
+            environment: targetEnv,
+          },
         },
-      },
-    });
-    if (!envVar) {
-      throw new NotFoundException('Environment variable not found');
+      });
+      if (!envVar) {
+        throw new NotFoundException('Environment variable not found');
+      }
+    } else {
+      const matches = await this.prisma.environmentVariable.findMany({
+        where: { projectId, key },
+        select: { environment: true },
+      });
+      if (matches.length === 0) {
+        throw new NotFoundException('Environment variable not found');
+      }
+      if (matches.length > 1) {
+        throw new BadRequestException(
+          `Multiple entries exist for '${key}' across environments. Specify the ?environment= query parameter.`,
+        );
+      }
+      targetEnv = matches[0].environment;
     }
 
     await this.prisma.environmentVariable.delete({
       where: {
-        projectId_key: {
+        projectId_key_environment: {
           projectId,
           key,
+          environment: targetEnv,
         },
       },
     });
@@ -1290,12 +1391,12 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
       category: 'deploy',
       action: 'ENV_VAR_REMOVED',
       title: `Removed environment variable ${key}`,
-      subtitle: `Project ${project.name}`,
+      subtitle: `Project ${project.name} (${targetEnv})`,
     });
 
     return {
       success: true,
-      message: `Environment variable '${key}' removed successfully.`,
+      message: `Environment variable '${key}' (${targetEnv}) removed successfully.`,
     };
   }
 
@@ -1409,7 +1510,9 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
             status: true,
             archivedAt: true,
             containerId: true,
+            containerIds: true,
             cpuLimit: true,
+            replicas: true,
             deployments: {
               select: { id: true, status: true, url: true, createdAt: true },
               orderBy: { createdAt: 'desc' },
@@ -1456,7 +1559,7 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
           orderBy: { createdAt: 'desc' },
         }),
         this.prisma.deployment.findMany({
-          where: { project: scopeFilter },
+          where: { project: scopeFilter, createdAt: { gte: since } },
           select: {
             id: true,
             status: true,
@@ -1464,7 +1567,7 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
             project: { select: { name: true } },
           },
           orderBy: { createdAt: 'desc' },
-          take: 100,
+          take: 250,
         }),
       ]);
 
@@ -1518,7 +1621,9 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
       0,
     );
     const totalVcpuLimit = runningProjects.reduce(
-      (acc, p) => acc + (p.cpuLimit || 0.5),
+      (acc, p) =>
+        acc +
+        (p.cpuLimit || 0.5) * Math.max(1, Number((p as any).replicas) || 1),
       0,
     );
     const latestMetrics = projectMetrics;
@@ -1690,7 +1795,7 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
     organizationId?: string,
   ) {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
-    const isAdmin = user?.role === 'ADMIN' && !organizationId;
+    const isAdmin = user?.role === 'SUPER_ADMIN' && !organizationId;
     const projectWhere = isAdmin ? {} : workspaceWhere(userId, organizationId);
 
     const projects = await this.prisma.project.findMany({
@@ -1963,7 +2068,7 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
     organizationId?: string,
   ) {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
-    const isAdmin = user?.role === 'ADMIN' && !organizationId;
+    const isAdmin = user?.role === 'SUPER_ADMIN' && !organizationId;
     const projectWhere = isAdmin ? {} : workspaceWhere(userId, organizationId);
 
     const projects = await this.prisma.project.findMany({
@@ -1972,6 +2077,7 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
         id: true,
         name: true,
         containerId: true,
+        containerIds: true,
         status: true,
       },
       orderBy: { name: 'asc' },
@@ -1992,7 +2098,12 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
     const since = new Date(Date.now() - hours * 60 * 60 * 1000);
 
     const activeContainers = targetProjects
-      .filter((p) => p.status === 'ACTIVE' && Boolean(p.containerId))
+      .filter(
+        (p) =>
+          p.status === 'ACTIVE' &&
+          (Boolean(p.containerId) ||
+            ((p as any).containerIds?.length || 0) > 0),
+      )
       .slice(0, 5);
 
     const [deployments, containerLogs] = await Promise.all([
@@ -2013,12 +2124,31 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
           })
         : Promise.resolve([]),
       Promise.all(
-        activeContainers.map(async (p) => ({
-          projectId: p.id,
-          projectName: p.name,
-          containerId: p.containerId!,
-          lines: await this.appRunner.getContainerLogs(p.containerId!, 60),
-        })),
+        activeContainers.map(async (p) => {
+          const cids = Array.from(
+            new Set(
+              [
+                ...(((p as any).containerIds as string[]) || []),
+                ...(p.containerId ? [p.containerId] : []),
+              ].filter(Boolean),
+            ),
+          );
+          const perReplica = await Promise.all(
+            cids.map(async (cid, idx) => {
+              const lines = await this.appRunner.getContainerLogs(cid, 60);
+              return cids.length > 1
+                ? lines.map((l) => `[r${idx + 1}] ${l}`)
+                : lines;
+            }),
+          );
+          return {
+            projectId: p.id,
+            projectName: p.name,
+            containerId: p.containerId || cids[0],
+            containerIds: cids,
+            lines: perReplica.flat().slice(-80),
+          };
+        }),
       ),
     ]);
 

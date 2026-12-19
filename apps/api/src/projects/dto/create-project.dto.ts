@@ -20,6 +20,11 @@ class EnvVarDto {
   @IsString()
   @IsNotEmpty()
   value: string;
+
+  @IsString()
+  @IsOptional()
+  @IsIn(['ALL', 'DEVELOPMENT', 'PREVIEW', 'PRODUCTION'])
+  environment?: string;
 }
 
 export class CreateProjectDto {

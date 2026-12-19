@@ -116,28 +116,28 @@ export function Navbar() {
       {mobileOpen && (
         <div className="md:hidden semay-glass-overlay mx-4 mt-2 rounded-md p-4 space-y-2">
           <Link
-            href="/#pipeline"
+            href="/#ch-simulator"
             onClick={() => setMobileOpen(false)}
             className="block py-2 text-xs font-mono uppercase tracking-wider text-[var(--text-muted)]"
           >
-            Pipeline
+            Simulator
           </Link>
           <Link
-            href="/#canvas"
+            href="/#ch-tour"
             onClick={() => setMobileOpen(false)}
             className="block py-2 text-xs font-mono uppercase tracking-wider text-[var(--text-muted)]"
           >
             Platform
           </Link>
           <Link
-            href="/#edge"
+            href="/#ch-edge"
             onClick={() => setMobileOpen(false)}
             className="block py-2 text-xs font-mono uppercase tracking-wider text-[var(--text-muted)]"
           >
             Addis Edge
           </Link>
           <Link
-            href="/#pricing"
+            href="/#ch-pricing"
             onClick={() => setMobileOpen(false)}
             className="block py-2 text-xs font-mono uppercase tracking-wider text-[var(--text-muted)]"
           >

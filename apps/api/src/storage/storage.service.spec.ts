@@ -93,4 +93,26 @@ describe('StorageService Credentials & Endpoint Hardening', () => {
     );
     expect(viewerView).not.toHaveProperty('secretKey');
   });
+
+  it('falls back to minio/mc helper container when docker exec fails on distroless/Chainguard MinIO', async () => {
+    delete (service as any).provisionBucketCredentials;
+    const execSpy = jest
+      .spyOn(service as any, 'runMinioMc')
+      .mockRejectedValue(new Error('executable file `tee` not found'));
+    const fallbackSpy = jest
+      .spyOn(service as any, 'runMcFallbackContainer')
+      .mockResolvedValue('Added user `ak_test`');
+
+    await (service as any).provisionBucketCredentials(
+      'media-bkt',
+      'ak_test',
+      'sec_test',
+    );
+
+    expect(execSpy).toHaveBeenCalled();
+    expect(fallbackSpy).toHaveBeenCalledWith(
+      [expect.stringContaining('mc --config-dir /tmp/semay-mc admin user add')],
+      expect.stringContaining('arn:aws:s3:::media-bkt/*'),
+    );
+  });
 });

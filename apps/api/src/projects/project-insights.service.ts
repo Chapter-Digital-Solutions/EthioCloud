@@ -314,21 +314,36 @@ export class ProjectInsightsService {
     organizationId?: string,
   ) {
     const project = await this.assertProject(userId, projectId, organizationId);
-    if (!project.containerId) {
+    const containerIds = Array.from(
+      new Set(
+        [
+          ...(project.containerIds || []),
+          ...(project.containerId ? [project.containerId] : []),
+        ].filter(Boolean),
+      ),
+    );
+    if (containerIds.length === 0) {
       return {
         containerId: null,
+        containerIds: [],
         status: project.status,
         lines: [],
         fetchedAt: new Date().toISOString(),
       };
     }
 
-    const lines = await this.appRunner.getRuntimeLogs(
-      project.containerId,
-      tail,
+    const perReplica = await Promise.all(
+      containerIds.map(async (cid, idx) => {
+        const replicaLines = await this.appRunner.getRuntimeLogs(cid, tail);
+        return containerIds.length > 1
+          ? replicaLines.map((l) => `[r${idx + 1}] ${l}`)
+          : replicaLines;
+      }),
     );
+    const lines = perReplica.flat().slice(-tail);
     return {
-      containerId: project.containerId,
+      containerId: project.containerId || containerIds[0],
+      containerIds,
       status: project.status,
       lines,
       fetchedAt: new Date().toISOString(),
@@ -370,7 +385,13 @@ export class ProjectInsightsService {
         ? this.encryption.encrypt(item.value)
         : item.value;
       await this.prisma.environmentVariable.upsert({
-        where: { projectId_key: { projectId, key: item.key } },
+        where: {
+          projectId_key_environment: {
+            projectId,
+            key: item.key,
+            environment: 'ALL',
+          },
+        },
         create: {
           projectId,
           key: item.key,
@@ -472,6 +493,7 @@ export class ProjectInsightsService {
       project.domains.map((d) => d.domain),
       updated.blockedIps,
       updated.enabled,
+      { blockBots: updated.blockBots },
     );
 
     void this.activity?.recordAudit({

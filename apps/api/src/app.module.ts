@@ -1,4 +1,5 @@
-import { Module } from '@nestjs/common';
+import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
+import { APP_INTERCEPTOR } from '@nestjs/core';
 import { ConfigModule } from '@nestjs/config';
 import { BullModule } from '@nestjs/bullmq';
 import { AppController } from './app.controller';
@@ -19,6 +20,11 @@ import { OrganizationsModule } from './organizations/organizations.module';
 import { AdminModule } from './admin/admin.module';
 import { ActivityModule } from './activity/activity.module';
 import { PlatformModule } from './platform/platform.module';
+import {
+  extractRequestMeta,
+  runWithRequestMeta,
+} from './common/util/request-meta.util';
+import { MaintenanceInterceptor } from './common/interceptors/maintenance.interceptor';
 
 @Module({
   imports: [
@@ -47,6 +53,20 @@ import { PlatformModule } from './platform/platform.module';
     PlatformModule,
   ],
   controllers: [AppController],
-  providers: [AppService],
+  providers: [
+    AppService,
+    {
+      provide: APP_INTERCEPTOR,
+      useClass: MaintenanceInterceptor,
+    },
+  ],
 })
-export class AppModule {}
+export class AppModule implements NestModule {
+  configure(consumer: MiddlewareConsumer) {
+    consumer
+      .apply((req: any, _res: any, next: () => void) => {
+        runWithRequestMeta(extractRequestMeta(req), next);
+      })
+      .forRoutes('*');
+  }
+}

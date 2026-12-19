@@ -7,6 +7,7 @@ import {
   Param,
   Patch,
   Post,
+  Query,
   Request,
   UseGuards,
 } from '@nestjs/common';
@@ -15,6 +16,7 @@ import { OrgRoleGuard, RequireRole } from '../auth/guards/org-role.guard';
 import { PlatformService } from './platform.service';
 import {
   AddMediaDomainDto,
+  AttachVolumeDto,
   CreatePipelineDto,
   CreatePodDto,
   CreateSupportTicketDto,
@@ -79,6 +81,21 @@ export class PlatformController {
   @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
   listToggles(@Request() req: any) {
     return this.platform.listToggles(req.user.id, req.organizationId);
+  }
+
+  @Get('toggles/evaluate')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  evaluateToggle(
+    @Request() req: any,
+    @Query('projectId') projectId: string,
+    @Query('key') key?: string,
+    @Query('email') email?: string,
+  ) {
+    return this.platform.evaluateToggles(req.user.id, req.organizationId, {
+      projectId,
+      key,
+      email,
+    });
   }
 
   @Post('toggles')
@@ -163,6 +180,22 @@ export class PlatformController {
   @RequireRole('OWNER', 'DEVELOPER')
   createVolume(@Request() req: any, @Body() dto: CreateVolumeDto) {
     return this.platform.createVolume(req.organizationId, dto);
+  }
+
+  @Post('compute/volumes/:id/attach')
+  @RequireRole('OWNER', 'DEVELOPER')
+  attachVolume(
+    @Request() req: any,
+    @Param('id') id: string,
+    @Body() dto: AttachVolumeDto,
+  ) {
+    return this.platform.attachVolume(req.user.id, req.organizationId, id, dto);
+  }
+
+  @Post('compute/volumes/:id/detach')
+  @RequireRole('OWNER', 'DEVELOPER')
+  detachVolume(@Request() req: any, @Param('id') id: string) {
+    return this.platform.detachVolume(req.organizationId, id);
   }
 
   @Post('compute/workers')

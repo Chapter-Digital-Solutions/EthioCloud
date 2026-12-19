@@ -12,6 +12,8 @@ interface AuditLogEvent {
   title: string;
   subtitle: string;
   actorEmail: string | null;
+  ipAddress?: string | null;
+  userAgent?: string | null;
   createdAt: string;
 }
 
@@ -135,6 +137,8 @@ export function SettingsAuditLogsTab() {
                   <p className="text-[var(--text-muted)] truncate">
                     {ev.subtitle}
                     {ev.actorEmail ? ` · Actor: ${ev.actorEmail}` : ""}
+                    {ev.ipAddress ? ` · IP: ${ev.ipAddress}` : ""}
+                    {ev.userAgent ? ` · ${ev.userAgent.slice(0, 48)}` : ""}
                   </p>
                 </div>
                 <span

@@ -9,7 +9,6 @@ export function AuthShell({
   children,
 }: {
   children: React.ReactNode;
-  rightPane?: React.ReactNode;
 }) {
   const { theme, toggleTheme } = useTheme();
 

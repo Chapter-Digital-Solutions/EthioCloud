@@ -4,7 +4,7 @@ import { useState, FormEvent, Suspense } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import axios from "axios";
-import { ArrowRight, Eye, EyeOff, CheckCircle2, AlertCircle } from "lucide-react";
+import { ArrowRight, Eye, EyeOff, CheckCircle2, AlertCircle, ShieldCheck } from "lucide-react";
 import { AuthShell } from "../../components/auth/AuthShell";
 import { OAuthButtons } from "../../components/auth/AuthPrimitives";
 import { useAuthStore } from "../../store/useAuthStore";
@@ -28,6 +28,7 @@ function LoginContent() {
   const searchParams = useSearchParams();
   const isVerified = searchParams.get("verified") === "true";
   const oauthErrParam = searchParams.get("oauth_error") || "";
+  const twoFactorTokenParam = searchParams.get("twoFactorToken") || "";
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -38,6 +39,31 @@ function LoginContent() {
   const [resendMsg, setResendMsg] = useState("");
   const [error, setError] = useState(oauthErrParam);
   const [needsVerification, setNeedsVerification] = useState(false);
+  const [twoFactorToken, setTwoFactorToken] = useState(twoFactorTokenParam);
+  const [twoFactorCode, setTwoFactorCode] = useState("");
+
+  const completeSessionRedirect = (user: any) => {
+    localStorage.removeItem("semay_org_id");
+    localStorage.removeItem("semay_org_role");
+    sessionStorage.removeItem("semay_shell_cache");
+    useAuthStore.getState().setAuth(user);
+    if (!remember) {
+      localStorage.setItem("semay_session_only", "1");
+      sessionStorage.setItem("semay_session_only", "1");
+    } else {
+      localStorage.removeItem("semay_session_only");
+      sessionStorage.removeItem("semay_session_only");
+    }
+    const nextPath = searchParams.get("next");
+    const isSuperAdmin = user?.role === "SUPER_ADMIN";
+    const safeNext =
+      nextPath && nextPath.startsWith("/") && !nextPath.startsWith("//")
+        ? nextPath
+        : isSuperAdmin
+          ? "/admin"
+          : "/dashboard";
+    router.push(safeNext);
+  };
 
   const handleLogin = async (e: FormEvent) => {
     e.preventDefault();
@@ -48,33 +74,50 @@ function LoginContent() {
     try {
       const response = await axios.post(
         `${API_URL}/auth/login`,
-        { email, password },
+        { email, password, remember },
         { withCredentials: true },
       );
       const payload = response.data?.data ?? response.data;
+      if (payload?.requiresTwoFactor && payload?.twoFactorToken) {
+        setTwoFactorToken(payload.twoFactorToken);
+        setTwoFactorCode("");
+        return;
+      }
       const user = payload?.user ?? payload;
       if (!user) {
         throw new Error("Missing user profile in login response.");
       }
-      localStorage.removeItem("semay_org_id");
-      localStorage.removeItem("semay_org_role");
-      sessionStorage.removeItem("semay_shell_cache");
-      useAuthStore.getState().setAuth(user);
-      if (!remember) {
-        sessionStorage.setItem("semay_session_only", "1");
-      }
-      const nextPath = searchParams.get("next");
-      const safeNext =
-        nextPath && nextPath.startsWith("/") && !nextPath.startsWith("//")
-          ? nextPath
-          : "/dashboard";
-      router.push(safeNext);
+      completeSessionRedirect(user);
     } catch (err: unknown) {
       const text = getErrorMessage(err, "Invalid email or password. Please try again.");
       setError(text);
       if (axios.isAxiosError(err) && err.response?.status === 403) {
         setNeedsVerification(true);
       }
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleVerifyTwoFactor = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!twoFactorToken || !twoFactorCode.trim()) return;
+    setError("");
+    setLoading(true);
+    try {
+      const response = await axios.post(
+        `${API_URL}/auth/login/2fa`,
+        { twoFactorToken, code: twoFactorCode.trim(), remember },
+        { withCredentials: true },
+      );
+      const payload = response.data?.data ?? response.data;
+      const user = payload?.user ?? payload;
+      if (!user) {
+        throw new Error("Missing user profile in 2FA response.");
+      }
+      completeSessionRedirect(user);
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, "Invalid 2FA verification or backup code."));
     } finally {
       setLoading(false);
     }
@@ -151,74 +194,124 @@ function LoginContent() {
           </div>
         )}
 
-        <OAuthButtons onOAuth={handleOAuth} />
-
-        <form onSubmit={handleLogin} className="space-y-4">
-          <div className="space-y-1.5">
-            <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
-              Work Email
-            </label>
-            <input
-              type="email"
-              placeholder="abebe@company.et"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              required
-              className="w-full h-11 px-3.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)]/60 focus:outline-none focus:border-[var(--border-strong)] transition-colors"
-            />
-          </div>
-
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between">
-              <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
-                Password
-              </label>
-              <Link
-                href="/forgot-password"
-                className="font-mono text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
-              >
-                Forgot password?
-              </Link>
+        {twoFactorToken ? (
+          <form onSubmit={handleVerifyTwoFactor} className="space-y-4">
+            <div className="rounded-md border border-[#10B981]/30 bg-[#10B981]/10 px-4 py-3 text-xs text-[var(--text-primary)] flex items-start gap-2.5">
+              <ShieldCheck className="w-4 h-4 text-[#10B981] shrink-0 mt-0.5" />
+              <span>
+                Two-Factor Authentication is enabled on your account. Enter the 6-digit code from your authenticator app or a recovery backup code.
+              </span>
             </div>
-            <div className="relative">
+
+            <div className="space-y-1.5">
+              <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                Verification or Backup Code
+              </label>
               <input
-                type={showPass ? "text" : "password"}
-                placeholder="Enter your password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
+                type="text"
+                placeholder="123456 or ABCD-EF12"
+                value={twoFactorCode}
+                onChange={(e) => setTwoFactorCode(e.target.value)}
+                autoFocus
                 required
-                className="w-full h-11 px-3.5 pr-11 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)]/60 focus:outline-none focus:border-[var(--border-strong)] transition-colors"
+                className="w-full h-11 px-3.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono text-sm tracking-widest text-[var(--text-primary)] placeholder:text-[var(--text-muted)]/60 focus:outline-none focus:border-[var(--border-strong)] transition-colors"
               />
+            </div>
+
+            <div className="flex items-center gap-3">
+              <button
+                type="submit"
+                disabled={loading}
+                className="flex-1 h-11 rounded-md semay-btn-primary inline-flex items-center justify-center gap-2 text-sm font-semibold cursor-pointer disabled:opacity-50"
+              >
+                <span>{loading ? "Verifying..." : "Verify & Sign in"}</span>
+                {!loading && <ArrowRight className="w-4 h-4" />}
+              </button>
               <button
                 type="button"
-                onClick={() => setShowPass(!showPass)}
-                aria-label={showPass ? "Hide password" : "Show password"}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                onClick={() => {
+                  setTwoFactorToken("");
+                  setTwoFactorCode("");
+                  setError("");
+                }}
+                className="h-11 px-4 rounded-md semay-btn-secondary text-xs font-mono cursor-pointer"
               >
-                {showPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                Back
               </button>
             </div>
-          </div>
+          </form>
+        ) : (
+          <>
+            <OAuthButtons onOAuth={handleOAuth} />
 
-          <label className="inline-flex items-center gap-2.5 text-xs text-[var(--text-muted)] cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={remember}
-              onChange={(e) => setRemember(e.target.checked)}
-              className="w-3.5 h-3.5 rounded-sm accent-[#10B981]"
-            />
-            <span>Remember me on this device</span>
-          </label>
+            <form onSubmit={handleLogin} className="space-y-4">
+              <div className="space-y-1.5">
+                <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                  Work Email
+                </label>
+                <input
+                  type="email"
+                  placeholder="abebe@company.et"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  required
+                  className="w-full h-11 px-3.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)]/60 focus:outline-none focus:border-[var(--border-strong)] transition-colors"
+                />
+              </div>
 
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full h-11 rounded-md semay-btn-primary inline-flex items-center justify-center gap-2 text-sm font-semibold cursor-pointer disabled:opacity-50"
-          >
-            <span>{loading ? "Authenticating..." : "Sign in"}</span>
-            {!loading && <ArrowRight className="w-4 h-4" />}
-          </button>
-        </form>
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                    Password
+                  </label>
+                  <Link
+                    href="/forgot-password"
+                    className="font-mono text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
+                  >
+                    Forgot password?
+                  </Link>
+                </div>
+                <div className="relative">
+                  <input
+                    type={showPass ? "text" : "password"}
+                    placeholder="Enter your password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    required
+                    className="w-full h-11 px-3.5 pr-11 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)]/60 focus:outline-none focus:border-[var(--border-strong)] transition-colors"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPass(!showPass)}
+                    aria-label={showPass ? "Hide password" : "Show password"}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                  >
+                    {showPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <label className="inline-flex items-center gap-2.5 text-xs text-[var(--text-muted)] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={remember}
+                  onChange={(e) => setRemember(e.target.checked)}
+                  className="w-3.5 h-3.5 rounded-sm accent-[#10B981]"
+                />
+                <span>Remember me on this device</span>
+              </label>
+
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full h-11 rounded-md semay-btn-primary inline-flex items-center justify-center gap-2 text-sm font-semibold cursor-pointer disabled:opacity-50"
+              >
+                <span>{loading ? "Authenticating..." : "Sign in"}</span>
+                {!loading && <ArrowRight className="w-4 h-4" />}
+              </button>
+            </form>
+          </>
+        )}
 
         <p className="text-xs text-[var(--text-muted)] font-mono pt-2">
           New to Semay?{" "}

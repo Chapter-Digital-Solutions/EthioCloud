@@ -7,6 +7,7 @@ import { PageContainer } from "../../components/console/PageContainer";
 import { PageHeader } from "../../components/console/PageHeader";
 import { api, getApiErrorMessage } from "../../lib/api";
 import { formatRelativeTime } from "../../lib/format";
+import { useOrgRole } from "../../hooks/useOrgRole";
 
 interface FailedDeploy {
   id: string;
@@ -16,12 +17,18 @@ interface FailedDeploy {
 }
 
 export default function SemayCopilotPage() {
+  const { canMutate } = useOrgRole();
   const [failed, setFailed] = useState<FailedDeploy[]>([]);
   const [diagnosis, setDiagnosis] = useState<{
     deploymentId: string;
     projectName: string;
     rootCause: string;
     suggestedFix: string;
+    provider?: string;
+    model?: string;
+    tokensUsed?: number;
+    latencyMs?: number;
+    note?: string;
   } | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -64,10 +71,22 @@ export default function SemayCopilotPage() {
 
         {diagnosis && (
           <div className="rounded-md border border-[#0EA5E9]/40 bg-[#0EA5E9]/10 p-5 space-y-2 text-xs">
-            <p className="font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
-              <Bot className="w-4 h-4 text-[#0EA5E9]" />
-              <span>Diagnosis for {diagnosis.projectName}</span>
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
+                <Bot className="w-4 h-4 text-[#0EA5E9]" />
+                <span>Diagnosis for {diagnosis.projectName}</span>
+              </p>
+              {diagnosis.provider && (
+                <span className="px-2 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-hairline)] font-mono text-[10px] text-[var(--text-muted)]">
+                  {diagnosis.provider} · {diagnosis.model}
+                  {diagnosis.tokensUsed ? ` · ${diagnosis.tokensUsed} tok` : ""}
+                  {diagnosis.latencyMs ? ` · ${diagnosis.latencyMs}ms` : ""}
+                </span>
+              )}
+            </div>
+            {diagnosis.note && (
+              <p className="text-amber-400 text-[11px]">{diagnosis.note}</p>
+            )}
             <p className="text-[var(--text-secondary)]">
               <strong>Root Cause:</strong> {diagnosis.rootCause}
             </p>
@@ -97,17 +116,19 @@ export default function SemayCopilotPage() {
                     {formatRelativeTime(d.createdAt)}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  disabled={busyId === d.id}
-                  onClick={() => handleInvestigate(d.id)}
-                  className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md semay-btn-primary text-xs font-semibold shrink-0"
-                >
-                  <Wrench className="w-3.5 h-3.5" />
-                  <span>
-                    {busyId === d.id ? "Analyzing..." : "Investigate & Suggest Fix"}
-                  </span>
-                </button>
+                {canMutate && (
+                  <button
+                    type="button"
+                    disabled={busyId === d.id}
+                    onClick={() => handleInvestigate(d.id)}
+                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md semay-btn-primary text-xs font-semibold shrink-0"
+                  >
+                    <Wrench className="w-3.5 h-3.5" />
+                    <span>
+                      {busyId === d.id ? "Analyzing..." : "Investigate & Suggest Fix"}
+                    </span>
+                  </button>
+                )}
               </div>
             ))
           )}

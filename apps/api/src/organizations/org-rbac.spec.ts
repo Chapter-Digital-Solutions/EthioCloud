@@ -307,4 +307,36 @@ describe('Organization RBAC (OWNER, DEVELOPER, VIEWER)', () => {
     const ownerResult = await orgsService.getMembers('org-1', 'OWNER');
     expect(ownerResult.invitations[0]).toHaveProperty('token');
   });
+
+  it('enforces organization require2fa policy in OrgRoleGuard for users without 2FA enabled', async () => {
+    prismaMock.organization.findUnique.mockResolvedValueOnce({
+      id: 'org-1',
+      require2fa: true,
+    });
+    prismaMock.user.findUnique.mockResolvedValueOnce({
+      id: 'dev-1',
+      twoFactorEnabled: false,
+    });
+
+    await expect(
+      guard.canActivate(
+        mockContext(ProjectsController, 'findAll', 'dev-1', 'org-1'),
+      ),
+    ).rejects.toThrow(ForbiddenException);
+
+    prismaMock.organization.findUnique.mockResolvedValueOnce({
+      id: 'org-1',
+      require2fa: true,
+    });
+    prismaMock.user.findUnique.mockResolvedValueOnce({
+      id: 'dev-1',
+      twoFactorEnabled: true,
+    });
+
+    await expect(
+      guard.canActivate(
+        mockContext(ProjectsController, 'findAll', 'dev-1', 'org-1'),
+      ),
+    ).resolves.toBe(true);
+  });
 });

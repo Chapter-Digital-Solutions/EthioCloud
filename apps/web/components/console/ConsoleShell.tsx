@@ -55,6 +55,25 @@ export interface ConsoleUser {
   role?: string;
 }
 
+const ADMIN_NAV_GROUPS = [
+  {
+    label: "Platform Operations",
+    items: [
+      { label: "Health & Resources", href: "/admin?tab=overview", icon: Activity, match: "/admin", tab: "overview" },
+      { label: "Users & Projects", href: "/admin?tab=users", icon: Shield, match: "/admin", tab: "users" },
+      { label: "Plans & Subscriptions", href: "/admin?tab=billing", icon: CreditCard, match: "/admin", tab: "billing" },
+    ],
+  },
+  {
+    label: "Governance & Support",
+    items: [
+      { label: "Support & Announcements", href: "/admin?tab=support", icon: LifeBuoy, match: "/admin", tab: "support" },
+      { label: "Audit Logs, Config & DR", href: "/admin?tab=audit", icon: Sliders, match: "/admin", tab: "audit" },
+      { label: "Reports & Analytics", href: "/admin?tab=reports", icon: FileText, match: "/admin", tab: "reports" },
+    ],
+  },
+] as const;
+
 const NAV_GROUPS = [
   {
     label: "Core",
@@ -133,21 +152,67 @@ export function ConsoleShell({
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [systemHealthy, setSystemHealthy] = useState<boolean | null>(null);
   const [unreadCount, setUnreadCount] = useState(0);
+  const [announcements, setAnnouncements] = useState<
+    Array<{ id: string; title: string; message: string; severity: string }>
+  >([]);
+  const [maintenanceMode, setMaintenanceMode] = useState(false);
+  const [adminTab, setAdminTab] = useState<string>("overview");
+
+  useEffect(() => {
+    const syncTab = () => {
+      if (typeof window === "undefined") return;
+      const params = new URLSearchParams(window.location.search);
+      setAdminTab(params.get("tab") || "overview");
+    };
+    syncTab();
+    window.addEventListener("semay-admin-tab-change", syncTab);
+    window.addEventListener("popstate", syncTab);
+    return () => {
+      window.removeEventListener("semay-admin-tab-change", syncTab);
+      window.removeEventListener("popstate", syncTab);
+    };
+  }, [pathname]);
 
   useEffect(() => {
     setSidebarCollapsed(localStorage.getItem("semay_sidebar_collapsed") === "true");
     const savedOrg = localStorage.getItem("semay_org_id") || "";
     setActiveOrgId(savedOrg);
 
+    axios
+      .get(`${API_URL}/announcements/active`, { timeout: 3000 })
+      .then((res) => {
+        if (Array.isArray(res.data?.announcements)) {
+          setAnnouncements(res.data.announcements);
+        }
+        if (typeof res.data?.maintenanceMode === "boolean") {
+          setMaintenanceMode(res.data.maintenanceMode);
+        }
+      })
+      .catch(() => {});
+
+    const onNotifChange = () => {
+      api
+        .get(`/notifications?unread=true`, { timeout: 4000 })
+        .then((res) => {
+          if (typeof res.data?.unreadCount === "number") {
+            setUnreadCount(res.data.unreadCount);
+          }
+        })
+        .catch(() => {});
+    };
+    window.addEventListener("semay-notifications-change", onNotifChange);
+
+    const isSessionOnly = localStorage.getItem("semay_session_only") === "1";
+
     try {
       const cachedRaw = sessionStorage.getItem("semay_shell_cache");
-      if (cachedRaw) {
+      if (cachedRaw && !isSessionOnly) {
         const cached = JSON.parse(cachedRaw);
         if (cached.expiresAt > Date.now()) {
           if (typeof cached.systemHealthy === "boolean") setSystemHealthy(cached.systemHealthy);
           if (Array.isArray(cached.orgs)) setOrgs(cached.orgs);
           if (typeof cached.unreadCount === "number") setUnreadCount(cached.unreadCount);
-          return;
+          return () => window.removeEventListener("semay-notifications-change", onNotifChange);
         }
       }
     } catch {}
@@ -194,17 +259,6 @@ export function ConsoleShell({
         }
       } catch {}
     });
-    const onNotifChange = () => {
-      api
-        .get(`/notifications?unread=true`, { timeout: 4000 })
-        .then((res) => {
-          if (typeof res.data?.unreadCount === "number") {
-            setUnreadCount(res.data.unreadCount);
-          }
-        })
-        .catch(() => {});
-    };
-    window.addEventListener("semay-notifications-change", onNotifChange);
     return () => window.removeEventListener("semay-notifications-change", onNotifChange);
   }, []);
 
@@ -215,6 +269,7 @@ export function ConsoleShell({
   }, [propUser]);
 
   const activeUser = propUser ?? storedUser;
+  const isSuperAdmin = activeUser?.role === "SUPER_ADMIN";
   const displayName =
     activeUser?.firstName || activeUser?.lastName
       ? `${activeUser.firstName ?? ""} ${activeUser.lastName ?? ""}`.trim()
@@ -287,8 +342,8 @@ export function ConsoleShell({
           </button>
         </div>
 
-        {/* Prominent + New project CTA */}
-        {canMutate && (
+        {/* Prominent + New project CTA (developer workspaces only) */}
+        {!isSuperAdmin && canMutate && (
           <Link
             href="/new"
             title="New project"
@@ -302,8 +357,19 @@ export function ConsoleShell({
           </Link>
         )}
 
-        {/* Workspace / Org Switcher */}
-        {orgs.length > 0 && !sidebarCollapsed && (
+        {/* Super Admin Role Badge */}
+        {isSuperAdmin && !sidebarCollapsed && (
+          <div className="px-2.5 py-2 rounded-md border border-[#10B981]/35 bg-[#10B981]/10 flex items-center justify-between">
+            <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#10B981]">
+              <Shield className="w-3.5 h-3.5" />
+              Super Admin
+            </span>
+            <span className="w-1.5 h-1.5 rounded-full bg-[#10B981]" />
+          </div>
+        )}
+
+        {/* Workspace / Org Switcher (developer workspaces only) */}
+        {!isSuperAdmin && orgs.length > 0 && !sidebarCollapsed && (
           <div>
             <select
               aria-label="Workspace Switcher"
@@ -377,6 +443,55 @@ export function ConsoleShell({
               })}
             </div>
           </nav>
+        ) : isSuperAdmin ? (
+        <nav aria-label="Super Admin Navigation" className="space-y-3 pt-1">
+          {ADMIN_NAV_GROUPS.map((group) => (
+            <div key={group.label} className="space-y-0.5">
+              {!sidebarCollapsed && (
+                <p className="px-2.5 text-[10px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+                  {group.label}
+                </p>
+              )}
+              {group.items.map((item) => {
+                const active = pathname === "/admin" && adminTab === item.tab;
+                const Icon = item.icon;
+                return (
+                  <Link
+                    key={item.label}
+                    href={item.href}
+                    title={item.label}
+                    onClick={() => {
+                      setMobileOpen(false);
+                      setAdminTab(item.tab);
+                      window.dispatchEvent(
+                        new CustomEvent("semay-admin-tab-change", { detail: item.tab }),
+                      );
+                    }}
+                    className={`flex items-center ${
+                      sidebarCollapsed ? "justify-center px-2" : "justify-between px-2.5"
+                    } py-2 rounded-md text-xs font-medium transition-colors border ${
+                      active
+                        ? "border-[#10B981]/40 bg-[#10B981]/10 text-[var(--text-primary)]"
+                        : "border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface)]"
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-2.5">
+                      <Icon
+                        className={`w-4 h-4 shrink-0 ${
+                          active ? "text-[#10B981]" : "text-[var(--text-muted)]"
+                        }`}
+                      />
+                      {!sidebarCollapsed && <span>{item.label}</span>}
+                    </span>
+                    {active && !sidebarCollapsed && (
+                      <span className="w-1.5 h-1.5 rounded-full bg-[#10B981]" />
+                    )}
+                  </Link>
+                );
+              })}
+            </div>
+          ))}
+        </nav>
         ) : (
         <nav aria-label="Console Navigation" className="space-y-2">
           {NAV_GROUPS.map((group) => (
@@ -424,13 +539,13 @@ export function ConsoleShell({
 
       {/* Bottom Footer Links */}
       <div className="mt-auto space-y-0.5 pt-2 border-t border-[var(--border-hairline)]">
-        {[
-          { label: "Billing", href: "/billing", icon: CreditCard, match: "/billing" },
-          { label: "Settings", href: "/settings", icon: Settings, match: "/settings" },
-          ...(activeUser?.role === "ADMIN" || activeUser?.role === "SUPER_ADMIN"
-            ? [{ label: "Admin", href: "/admin", icon: Shield, match: "/admin" }]
-            : []),
-        ].map((item) => {
+        {(isSuperAdmin
+          ? [{ label: "Account Settings", href: "/settings", icon: Settings, match: "/settings" }]
+          : [
+              { label: "Billing", href: "/billing", icon: CreditCard, match: "/billing" },
+              { label: "Settings", href: "/settings", icon: Settings, match: "/settings" },
+            ]
+        ).map((item) => {
           const active = isRouteActive(pathname, item.match);
           const Icon = item.icon;
           return (
@@ -511,10 +626,10 @@ export function ConsoleShell({
 
             <div className="flex items-center gap-2 text-xs truncate">
               <Link
-                href="/dashboard"
+                href={isSuperAdmin ? "/admin" : "/dashboard"}
                 className="text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
               >
-                Workspace
+                {isSuperAdmin ? "Platform" : "Workspace"}
               </Link>
               <span className="text-[var(--text-muted)]">/</span>
               <span className="text-[var(--text-primary)] font-medium truncate">
@@ -614,12 +729,12 @@ export function ConsoleShell({
                       <span>Profile &amp; Settings</span>
                     </Link>
                     <Link
-                      href="/billing"
+                      href={isSuperAdmin ? "/admin?tab=billing" : "/billing"}
                       onClick={() => setShowProfileMenu(false)}
                       className="w-full px-4 py-2 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-surface)] flex items-center gap-2.5 transition-colors"
                     >
                       <Crown className="w-3.5 h-3.5 text-[#0EA5E9]" />
-                      <span>Billing &amp; Plans</span>
+                      <span>{isSuperAdmin ? "Plans & Subscriptions" : "Billing & Plans"}</span>
                     </Link>
                   </div>
 
@@ -642,6 +757,29 @@ export function ConsoleShell({
 
         {/* Page Body */}
         <main className="flex-1 min-w-0">
+          {(maintenanceMode || announcements.length > 0) && (
+            <div className="px-4 sm:px-8 pt-3 space-y-2">
+              {maintenanceMode && (
+                <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-4 py-2 text-xs text-amber-300">
+                  <strong className="font-semibold">Maintenance Mode Active:</strong> Platform maintenance is in progress. Non-essential changes may be restricted.
+                </div>
+              )}
+              {announcements.map((a) => (
+                <div
+                  key={a.id}
+                  className={`rounded-md border px-4 py-2 text-xs ${
+                    a.severity === "CRITICAL"
+                      ? "border-rose-500/40 bg-rose-500/10 text-rose-300"
+                      : a.severity === "WARNING" || a.severity === "MAINTENANCE"
+                        ? "border-amber-500/40 bg-amber-500/10 text-amber-300"
+                        : "border-[#0EA5E9]/40 bg-[#0EA5E9]/10 text-sky-300"
+                  }`}
+                >
+                  <strong className="font-semibold">{a.title}:</strong> {a.message}
+                </div>
+              ))}
+            </div>
+          )}
           {children}
         </main>
       </div>

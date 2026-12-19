@@ -105,6 +105,7 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
           ),
         );
       }, intervalMs);
+      this.reconcileTimer.unref?.();
       // Initial non-blocking reconciliation pass shortly after boot
       void this.reconcileExpiredSubscriptions().catch(() => {});
     }
@@ -237,16 +238,8 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
     for (const plan of DEFAULT_PLANS) {
       await this.prisma.plan.upsert({
         where: { id: plan.id },
-        update: {
-          name: plan.name,
-          priceEtb: plan.priceEtb,
-          maxProjects: plan.maxProjects,
-          maxMemoryMb: plan.maxMemoryMb,
-          maxCpu: plan.maxCpu,
-          maxStorageMb: plan.maxStorageMb,
-          maxDatabases: plan.maxDatabases,
-          description: plan.description,
-        },
+        // Preserve Super Admin modifications to prices and quotas across restarts.
+        update: {},
         create: plan,
       });
     }
@@ -1133,7 +1126,13 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
     signatureHeader?: string,
   ): boolean {
     const cfg = this.getTelebirrConfig();
-    if (this.isTelebirrLiveConfigured() && cfg.publicKey) {
+    if (this.isTelebirrLiveConfigured()) {
+      if (!cfg.publicKey) {
+        this.logger.error(
+          'Telebirr live mode is configured without TELEBIRR_PUBLIC_KEY; rejecting webhook.',
+        );
+        return false;
+      }
       const sig = signatureHeader || body?.sign;
       if (!sig || typeof sig !== 'string') return false;
       const canonical = Object.keys(body || {})

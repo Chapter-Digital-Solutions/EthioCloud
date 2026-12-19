@@ -1,6 +1,7 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Resend } from 'resend';
 import * as nodemailer from 'nodemailer';
+import { PrismaService } from '../prisma/prisma.service';
 
 @Injectable()
 export class EmailService {
@@ -8,7 +9,7 @@ export class EmailService {
   private resend: Resend | null = null;
   private transporter: nodemailer.Transporter | null = null;
 
-  constructor() {
+  constructor(@Optional() private readonly prisma?: PrismaService) {
     const smtpUser = process.env.SMTP_USER;
     const smtpPass = process.env.SMTP_PASS;
     if (smtpUser && smtpPass) {
@@ -143,7 +144,16 @@ export class EmailService {
     subject: string;
     message: string;
   }) {
+    const configuredSupport = await this.prisma?.systemSetting
+      ?.findUnique?.({ where: { key: 'supportEmail' } })
+      ?.catch(() => null);
+    const dynamicSupportEmail =
+      typeof configuredSupport?.value === 'string' &&
+      configuredSupport.value.trim().includes('@')
+        ? configuredSupport.value.trim()
+        : null;
     const supportEmail =
+      dynamicSupportEmail ||
       process.env.SUPPORT_EMAIL ||
       process.env.EMAIL_FROM ||
       process.env.SMTP_USER ||

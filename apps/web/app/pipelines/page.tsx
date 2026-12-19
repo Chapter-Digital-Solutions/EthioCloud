@@ -6,6 +6,7 @@ import { ConsoleShell } from "../../components/console/ConsoleShell";
 import { PageContainer } from "../../components/console/PageContainer";
 import { PageHeader } from "../../components/console/PageHeader";
 import { api, getApiErrorMessage } from "../../lib/api";
+import { useOrgRole } from "../../hooks/useOrgRole";
 
 interface PipelineStep {
   name: string;
@@ -22,6 +23,7 @@ interface PipelineRun {
 }
 
 export default function DurablePipelinesPage() {
+  const { canMutate } = useOrgRole();
   const [runs, setRuns] = useState<PipelineRun[]>([]);
   const [name, setName] = useState("");
   const [simulateFail, setSimulateFail] = useState(false);
@@ -81,33 +83,35 @@ export default function DurablePipelinesPage() {
           </div>
         )}
 
-        <form
-          onSubmit={handleCreate}
-          className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 flex flex-wrap items-center gap-3"
-        >
-          <input
-            type="text"
-            required
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="Generate Invoice PDF -> Email"
-            className="flex-1 min-w-[220px] h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)]"
-          />
-          <label className="inline-flex items-center gap-2 text-xs text-[var(--text-secondary)]">
-            <input
-              type="checkbox"
-              checked={simulateFail}
-              onChange={(e) => setSimulateFail(e.target.checked)}
-            />
-            <span>Simulate Step 3 failure</span>
-          </label>
-          <button
-            type="submit"
-            className="h-9 px-4 rounded-md semay-btn-primary text-xs font-semibold"
+        {canMutate && (
+          <form
+            onSubmit={handleCreate}
+            className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 flex flex-wrap items-center gap-3"
           >
-            Run Pipeline
-          </button>
-        </form>
+            <input
+              type="text"
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Generate Invoice PDF -> Email"
+              className="flex-1 min-w-[220px] h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)]"
+            />
+            <label className="inline-flex items-center gap-2 text-xs text-[var(--text-secondary)]">
+              <input
+                type="checkbox"
+                checked={simulateFail}
+                onChange={(e) => setSimulateFail(e.target.checked)}
+              />
+              <span>Simulate Step 3 failure</span>
+            </label>
+            <button
+              type="submit"
+              className="h-9 px-4 rounded-md semay-btn-primary text-xs font-semibold"
+            >
+              Run Pipeline
+            </button>
+          </form>
+        )}
 
         <div className="space-y-4">
           {runs.length === 0 ? (
@@ -135,7 +139,7 @@ export default function DurablePipelinesPage() {
                     >
                       {r.status}
                     </span>
-                    {r.status === "FAILED" && (
+                    {canMutate && r.status === "FAILED" && (
                       <button
                         type="button"
                         onClick={() => handleRetry(r.id)}

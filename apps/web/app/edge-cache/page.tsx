@@ -6,11 +6,13 @@ import { ConsoleShell } from "../../components/console/ConsoleShell";
 import { PageContainer } from "../../components/console/PageContainer";
 import { PageHeader } from "../../components/console/PageHeader";
 import { api, getApiErrorMessage } from "../../lib/api";
+import { useOrgRole } from "../../hooks/useOrgRole";
 
 interface EdgeCacheStats {
   hitRatioPercent: number;
   cacheHits: number;
   cacheMisses: number;
+  note?: string;
   regions: Array<{
     code: string;
     city: string;
@@ -20,6 +22,7 @@ interface EdgeCacheStats {
 }
 
 export default function EdgeCachePage() {
+  const { canMutate } = useOrgRole();
   const [stats, setStats] = useState<EdgeCacheStats | null>(null);
   const [purging, setPurging] = useState(false);
   const [msg, setMsg] = useState("");
@@ -55,15 +58,17 @@ export default function EdgeCachePage() {
           title="Edge Cache & Delivery"
           description="Global static asset caching, regional edge latency, and instant cache invalidation."
           action={
-            <button
-              type="button"
-              disabled={purging}
-              onClick={handlePurge}
-              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-md semay-btn-primary text-xs font-semibold disabled:opacity-50"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${purging ? "animate-spin" : ""}`} />
-              <span>{purging ? "Purging..." : "Purge Cache"}</span>
-            </button>
+            canMutate ? (
+              <button
+                type="button"
+                disabled={purging}
+                onClick={handlePurge}
+                className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-md semay-btn-primary text-xs font-semibold disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${purging ? "animate-spin" : ""}`} />
+                <span>{purging ? "Purging..." : "Purge Cache"}</span>
+              </button>
+            ) : undefined
           }
         />
 
@@ -83,7 +88,7 @@ export default function EdgeCachePage() {
           <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5">
             <p className="text-xs text-[var(--text-muted)]">Cache Hit Ratio</p>
             <p className="mt-1 font-mono text-2xl font-semibold text-emerald-400">
-              {stats?.hitRatioPercent ?? 100}%
+              {stats?.hitRatioPercent ?? 0}%
             </p>
           </div>
           <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5">

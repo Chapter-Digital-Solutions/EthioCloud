@@ -7,6 +7,7 @@ import { PageContainer } from "../../components/console/PageContainer";
 import { PageHeader } from "../../components/console/PageHeader";
 import { api, getApiErrorMessage } from "../../lib/api";
 import { formatRelativeTime } from "../../lib/format";
+import { useOrgRole } from "../../hooks/useOrgRole";
 
 interface AuditFinding {
   id: string;
@@ -19,6 +20,7 @@ interface AuditFinding {
 }
 
 export default function SecurityCenterPage() {
+  const { canMutate } = useOrgRole();
   const [projects, setProjects] = useState<Array<{ id: string; name: string }>>([]);
   const [reports, setReports] = useState<AuditFinding[]>([]);
   const [projectId, setProjectId] = useState("");
@@ -63,28 +65,30 @@ export default function SecurityCenterPage() {
           title="Security Audits & Dependency CVEs"
           description="Configuration security audits, HTTPS/firewall posture checks, and runtime dependency CVE scans."
           action={
-            <div className="flex items-center gap-2">
-              <select
-                value={projectId}
-                onChange={(e) => setProjectId(e.target.value)}
-                className="h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)]"
-              >
-                {projects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                disabled={scanning || !projectId}
-                onClick={handleScan}
-                className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-md semay-btn-primary text-xs font-semibold disabled:opacity-50"
-              >
-                <ScanLine className="w-3.5 h-3.5" />
-                <span>{scanning ? "Scanning..." : "Run Security Scan"}</span>
-              </button>
-            </div>
+            canMutate ? (
+              <div className="flex items-center gap-2">
+                <select
+                  value={projectId}
+                  onChange={(e) => setProjectId(e.target.value)}
+                  className="h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)]"
+                >
+                  {projects.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={scanning || !projectId}
+                  onClick={handleScan}
+                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-md semay-btn-primary text-xs font-semibold disabled:opacity-50"
+                >
+                  <ScanLine className="w-3.5 h-3.5" />
+                  <span>{scanning ? "Scanning..." : "Run Security Scan"}</span>
+                </button>
+              </div>
+            ) : undefined
           }
         />
 
@@ -105,17 +109,35 @@ export default function SecurityCenterPage() {
                 key={r.id}
                 className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-5 py-3.5 text-xs"
               >
-                <div className="space-y-0.5">
-                  <div className="flex items-center gap-2">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
                     {r.severity === "PASS" ? (
-                      <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                      <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
                     ) : (
-                      <ShieldAlert className="w-4 h-4 text-amber-400" />
+                      <ShieldAlert
+                        className={`w-4 h-4 shrink-0 ${
+                          r.severity === "CRITICAL" || r.severity === "HIGH"
+                            ? "text-rose-400"
+                            : r.severity === "MEDIUM"
+                              ? "text-amber-400"
+                              : "text-sky-400"
+                        }`}
+                      />
                     )}
                     <span className="font-semibold text-[var(--text-primary)]">
                       {r.title}
                     </span>
-                    <span className="px-2 py-0.5 rounded bg-[var(--bg-canvas)] font-mono text-[10px] text-[var(--text-muted)]">
+                    <span
+                      className={`px-2 py-0.5 rounded font-mono text-[10px] border ${
+                        r.severity === "PASS"
+                          ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/30"
+                          : r.severity === "CRITICAL" || r.severity === "HIGH"
+                            ? "bg-rose-500/10 text-rose-400 border-rose-500/30"
+                            : r.severity === "MEDIUM"
+                              ? "bg-amber-500/10 text-amber-400 border-amber-500/30"
+                              : "bg-[var(--bg-canvas)] text-[var(--text-muted)] border-[var(--border-hairline)]"
+                      }`}
+                    >
                       {r.scanKind} · {r.severity}
                     </span>
                   </div>

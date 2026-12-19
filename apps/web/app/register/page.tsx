@@ -9,6 +9,7 @@ import { AuthShell } from "../../components/auth/AuthShell";
 import {
   OAuthButtons,
   OtpCodeInput,
+  PasswordChecklist,
 } from "../../components/auth/AuthPrimitives";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001/api/v1";
@@ -112,28 +113,8 @@ export default function Register() {
     window.location.href = `${API_URL}/auth/${provider}`;
   };
 
-  const blueprintPane = (
-    <>
-      <div className="flex items-center justify-between font-mono text-xs">
-        <span className="inline-flex items-center gap-2 text-[#10B981]">
-          <span className="w-2 h-2 rounded-full bg-[#10B981] animate-pulse" />
-          LIVE WORKSPACE BLUEPRINT
-        </span>
-        <span className="text-[var(--text-muted)]">ADDIS-POP-01</span>
-      </div>
-
-      <div className="pt-6 border-t border-[var(--border-hairline)] flex items-center justify-between font-mono text-xs text-[var(--text-muted)]">
-        <span className="inline-flex items-center gap-2 text-[#10B981]">
-          <span className="w-1.5 h-1.5 rounded-full bg-[#10B981] animate-pulse" />
-          Auth Gateway Ready • TLS 1.3
-        </span>
-        <span>{step === 1 ? "AWAITING OTP" : "STEP 01 / 02"}</span>
-      </div>
-    </>
-  );
-
   return (
-    <AuthShell rightPane={blueprintPane}>
+    <AuthShell>
       <AnimatePresence mode="wait">
         {step === 0 ? (
           <motion.div
@@ -233,6 +214,7 @@ export default function Register() {
                     {showPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
+                <PasswordChecklist password={password} />
               </div>
 
               <button

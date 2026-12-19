@@ -388,6 +388,7 @@ describe('BillingService (Plan Limits & Chapa Sandbox Webhook)', () => {
     const origSubFindMany = prismaAny.subscription.findMany;
     const origSubUpdate = prismaAny.subscription.update;
     const origSubFindFirst = prismaAny.subscription.findFirst;
+    const origSubFindUnique = prismaAny.subscription.findUnique;
 
     const activeExpiredRow = {
       id: 'sub-past-due-1',
@@ -454,11 +455,13 @@ describe('BillingService (Plan Limits & Chapa Sandbox Webhook)', () => {
         },
       });
 
-      // During active grace period (before Dec 17), Starter quotas remain active
-      prismaAny.subscription.findFirst = jest.fn(async () => ({
+      // During active grace period (2 days remaining from today), Starter quotas remain active
+      const graceRow = {
         ...activeExpiredRow,
         gracePeriodEndsAt: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000),
-      }));
+      };
+      prismaAny.subscription.findUnique = jest.fn(async () => graceRow);
+      prismaAny.subscription.findFirst = jest.fn(async () => graceRow);
       await expect(
         service.assertCanCreateProject('user-grace', 2048, 1.0, 'org-grace'),
       ).resolves.toBeUndefined();
@@ -466,6 +469,7 @@ describe('BillingService (Plan Limits & Chapa Sandbox Webhook)', () => {
       prismaAny.subscription.findMany = origSubFindMany;
       prismaAny.subscription.update = origSubUpdate;
       prismaAny.subscription.findFirst = origSubFindFirst;
+      prismaAny.subscription.findUnique = origSubFindUnique;
     }
   });
 

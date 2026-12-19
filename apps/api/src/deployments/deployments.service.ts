@@ -554,15 +554,23 @@ export class DeploymentsService implements OnModuleInit {
 
   private resolveProjectWithDecryptedEnv(project: any, targetEnv: string) {
     const normalizedEnv = (targetEnv || 'PRODUCTION').toUpperCase();
-    const applicableEnvVars = (project.envVars || []).filter((v: any) => {
-      const vEnv = (v.environment || 'ALL').toUpperCase();
-      return vEnv === 'ALL' || vEnv === normalizedEnv;
+    const mergedByKey = new Map<string, string>();
+    const orderedVars = [...(project.envVars || [])].sort((a: any, b: any) => {
+      const aAll = (a.environment || 'ALL').toUpperCase() === 'ALL' ? 0 : 1;
+      const bAll = (b.environment || 'ALL').toUpperCase() === 'ALL' ? 0 : 1;
+      return aAll - bAll;
     });
+    for (const v of orderedVars) {
+      const vEnv = (v.environment || 'ALL').toUpperCase();
+      if (vEnv === 'ALL' || vEnv === normalizedEnv) {
+        mergedByKey.set(v.key, this.encryption.decrypt(v.value));
+      }
+    }
     return {
       ...project,
-      envVars: applicableEnvVars.map((v: any) => ({
-        key: v.key,
-        value: this.encryption.decrypt(v.value),
+      envVars: Array.from(mergedByKey.entries()).map(([key, value]) => ({
+        key,
+        value,
       })),
     };
   }
@@ -592,6 +600,15 @@ export class DeploymentsService implements OnModuleInit {
       !this.hasProjectAccess(targetDeployment.project, userId, organizationId)
     ) {
       throw new ForbiddenException('Not authorized to rollback this project');
+    }
+
+    if (
+      targetDeployment.project.archivedAt ||
+      targetDeployment.project.status === 'ARCHIVED'
+    ) {
+      throw new BadRequestException(
+        'This project is archived and cannot receive deployments or rollbacks. Unarchive it first.',
+      );
     }
 
     if (targetDeployment.imageName) {
@@ -937,14 +954,21 @@ export class DeploymentsService implements OnModuleInit {
       );
     }
 
+    let flushingLogs = false;
     const flushInterval = setInterval(async () => {
+      if (flushingLogs) return;
+      flushingLogs = true;
       try {
         await this.prisma.deployment.update({
           where: { id: deploymentId },
           data: { buildLogs: accumulatedLogs },
         });
-      } catch {}
+      } catch {
+      } finally {
+        flushingLogs = false;
+      }
     }, 1500);
+    flushInterval.unref?.();
 
     try {
       // Check cancellation right before triggering container build

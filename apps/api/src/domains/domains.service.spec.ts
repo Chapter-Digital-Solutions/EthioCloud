@@ -341,4 +341,53 @@ describe('DomainsService & ProxyService (Domains, SSL Modes, Redirects)', () => 
     ).rejects.toThrow(BadRequestException);
     expect(proxy.registerRedirect).not.toHaveBeenCalled();
   });
+
+  it('preserves all replica ports and healthCheckPath when syncing custom domain routes', async () => {
+    const proxy = {
+      getSubdomainHost: jest.fn((n: string) => `${n}.localhost`),
+      isLocalDomain: jest.fn(() => true),
+      registerRoute: jest.fn().mockResolvedValue(true),
+      getTlsConfig: jest.fn().mockReturnValue({
+        httpPort: 8080,
+        httpsPort: 8443,
+      }),
+    } as any;
+
+    const mockPrisma = {
+      customDomain: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 'dom-rep-1',
+          projectId: 'proj-rep',
+          domain: 'scale.localhost',
+          verified: true,
+          redirectTo: null,
+          project: {
+            id: 'proj-rep',
+            name: 'scale-app',
+            healthCheckPath: '/health',
+            containerId: 'ctr-1',
+            containerIds: ['ctr-1', 'ctr-2'],
+            deployments: [],
+          },
+        }),
+      },
+    } as any;
+
+    const svc = new DomainsService(mockPrisma, proxy);
+    jest
+      .spyOn(svc as any, 'getDockerContainerHostPort')
+      .mockImplementation(async (cid: string) => {
+        if (cid === 'ctr-1') return 4010;
+        if (cid === 'ctr-2') return 4011;
+        return null;
+      });
+
+    const res = await svc.syncDomainRoute('u1', 'dom-rep-1');
+    expect(res.proxySynced).toBe(true);
+    expect(proxy.registerRoute).toHaveBeenCalledWith(
+      'scale.localhost',
+      [4010, 4011],
+      { healthCheckPath: '/health' },
+    );
+  });
 });

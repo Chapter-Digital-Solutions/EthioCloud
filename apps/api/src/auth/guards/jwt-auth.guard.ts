@@ -33,10 +33,10 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
       return upperMethod === 'GET' ? 'projects:read' : 'projects:deploy';
     }
     if (matchesPrefix('/databases')) {
-      return 'databases:read';
+      return upperMethod === 'GET' ? 'databases:read' : 'databases:write';
     }
     if (matchesPrefix('/storage')) {
-      return 'storage:write';
+      return upperMethod === 'GET' ? 'storage:read' : 'storage:write';
     }
     return null;
   }
@@ -65,6 +65,9 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
       if (!apiKey || apiKey.revokedAt || apiKey.createdBy.status !== 'ACTIVE') {
         throw new UnauthorizedException('API key is invalid or revoked.');
       }
+      if (apiKey.expiresAt && apiKey.expiresAt <= new Date()) {
+        throw new UnauthorizedException('API key has expired.');
+      }
 
       const requiredScope = this.resolveRequiredScope(
         req.method,
@@ -75,7 +78,11 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
           'API keys are not permitted to access this endpoint.',
         );
       }
-      if (!apiKey.scopes.includes(requiredScope)) {
+      const hasRequiredScope =
+        apiKey.scopes.includes(requiredScope) ||
+        (requiredScope === 'storage:read' &&
+          apiKey.scopes.includes('storage:write'));
+      if (!hasRequiredScope) {
         throw new ForbiddenException(
           `API key lacks required scope '${requiredScope}'.`,
         );

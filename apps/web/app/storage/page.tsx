@@ -117,7 +117,7 @@ export default function StorageList() {
 
   if (loading) {
     return (
-      <div className="min-h-screen flex flex-col justify-center items-center bg-[var(--bg-canvas)] text-white">
+      <div className="min-h-screen flex flex-col justify-center items-center bg-[var(--bg-canvas)] text-[var(--text-primary)]">
         <div className="w-10 h-10 rounded-full border-2 border-blue-500/20 border-t-blue-500 animate-spin" />
         <p className="mt-4 text-xs font-semibold text-[var(--text-muted)] tracking-wider">
           Loading cloud storage buckets...
@@ -357,7 +357,7 @@ export default function StorageList() {
                     >
                       <p className="font-semibold text-xs text-[var(--text-primary)]">Pro</p>
                       <p className="text-[11px] text-[var(--text-muted)] font-medium">20 GB</p>
-                      <p className="text-[10px] text-[var(--text-muted)]">500 ETB / mo</p>
+                      <p className="text-[10px] text-[var(--text-muted)]">Starter+ quota</p>
                     </button>
 
                     <button
@@ -371,7 +371,7 @@ export default function StorageList() {
                     >
                       <p className="font-semibold text-xs text-[var(--text-primary)]">Scale</p>
                       <p className="text-[11px] text-[var(--text-muted)] font-medium">100 GB</p>
-                      <p className="text-[10px] text-[var(--text-muted)]">2,000 ETB / mo</p>
+                      <p className="text-[10px] text-[var(--text-muted)]">Pro quota</p>
                     </button>
                   </div>
                 </div>
@@ -426,7 +426,7 @@ export default function StorageList() {
                   <button
                     type="submit"
                     disabled={creating || !bucketName}
-                    className="semay-btn-primary cursor-pointer rounded-md px-5 py-2 text-xs font-semibold text-white transition disabled:opacity-50"
+                    className="semay-btn-primary cursor-pointer rounded-md px-5 py-2 text-xs font-semibold transition disabled:opacity-50"
                   >
                     {creating ? "Provisioning..." : "Provision Bucket"}
                   </button>
