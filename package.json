@@ -3,6 +3,7 @@
   "private": true,
   "packageManager": "npm@11.19.1",
   "scripts": {
+    "postinstall": "node -e \"if(require('fs').existsSync('packages/database/generate.js')) require('./packages/database/generate.js')\"",
     "build": "turbo run build",
     "dev": "turbo run dev",
     "lint": "turbo run lint",
