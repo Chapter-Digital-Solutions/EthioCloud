@@ -1,3 +1,4 @@
+import { inspect } from 'node:util';
 import {
   BadRequestException,
   ConflictException,
@@ -1067,7 +1068,21 @@ export class AdminService {
 
   // 11. Administrative Reports & Export (FR-ADM-008)
   private escapeCsvCell(value: unknown): string {
-    const raw = String(value ?? '');
+    let raw: string;
+    if (typeof value === 'string') {
+      raw = value;
+    } else if (value === null || value === undefined) {
+      raw = '';
+    } else if (typeof value === 'object') {
+      try {
+        raw = JSON.stringify(value) ?? '';
+      } catch {
+        raw = Object.prototype.toString.call(value);
+      }
+    } else {
+      raw = inspect(value);
+    }
+
     if (/[",\r\n]/.test(raw) || raw.trim() !== raw) {
       return `"${raw.replace(/"/g, '""')}"`;
     }

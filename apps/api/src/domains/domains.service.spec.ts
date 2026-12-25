@@ -1,4 +1,5 @@
 import { BadRequestException, ConflictException } from '@nestjs/common';
+import * as dns from 'node:dns';
 import { DomainsService } from './domains.service';
 import { ProxyService } from './proxy.service';
 
@@ -271,7 +272,6 @@ describe('DomainsService & ProxyService (Domains, SSL Modes, Redirects)', () => 
       },
     } as any;
 
-    const dns = require('dns');
     jest
       .spyOn(dns.promises, 'resolveCname')
       .mockResolvedValue(['shop.semay.et']);
@@ -317,7 +317,6 @@ describe('DomainsService & ProxyService (Domains, SSL Modes, Redirects)', () => 
       },
     } as any;
 
-    const dns = require('dns');
     jest
       .spyOn(dns.promises, 'resolveCname')
       .mockResolvedValue(['evil-semay-phish.com']);
