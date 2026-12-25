@@ -219,4 +219,15 @@ describe('Super Admin (SRS 3.16)', () => {
       where: { status: { in: ['FAILED', 'ERROR'] } },
     });
   });
+
+  it('serializes object values when escaping CSV cells', () => {
+    const { service } = buildAdminService();
+
+    const csvService = service as unknown as {
+      escapeCsvCell(value: unknown): string;
+    };
+    expect(csvService.escapeCsvCell({ key: 'value' })).toBe(
+      '"{""key"":""value""}"',
+    );
+  });
 });
