@@ -26,14 +26,54 @@ import {
 } from './common/util/request-meta.util';
 import { MaintenanceInterceptor } from './common/interceptors/maintenance.interceptor';
 
+function resolveBullConnection() {
+  const rawUrl = process.env.REDIS_URL?.trim();
+  const rawHost = process.env.REDIS_HOST?.trim();
+  const urlCandidate =
+    rawUrl ||
+    (rawHost && /^rediss?:\/\//i.test(rawHost) ? rawHost : undefined);
+
+  if (urlCandidate) {
+    try {
+      const parsed = new URL(urlCandidate);
+      const isTls = parsed.protocol === 'rediss:';
+      return {
+        host: parsed.hostname || 'localhost',
+        port: Number(
+          parsed.port || process.env.REDIS_PORT || (isTls ? 6379 : 6379),
+        ),
+        ...(parsed.username
+          ? { username: decodeURIComponent(parsed.username) }
+          : {}),
+        ...(parsed.password
+          ? { password: decodeURIComponent(parsed.password) }
+          : process.env.REDIS_PASSWORD
+            ? { password: process.env.REDIS_PASSWORD }
+            : {}),
+        ...(isTls ? { tls: {} } : {}),
+      };
+    } catch {
+      // Fall back to explicit host/port parsing below
+    }
+  }
+
+  return {
+    host: (rawHost || 'localhost').replace(/^rediss?:\/\//i, '').split(':')[0],
+    port: Number(process.env.REDIS_PORT || 6381),
+    ...(process.env.REDIS_PASSWORD
+      ? { password: process.env.REDIS_PASSWORD }
+      : {}),
+  };
+}
+
 @Module({
   imports: [
-    ConfigModule.forRoot({ isGlobal: true }),
+    ConfigModule.forRoot({
+      isGlobal: true,
+      envFilePath: ['.env', '../../.env', '/etc/secrets/.env'],
+    }),
     BullModule.forRoot({
-      connection: {
-        host: process.env.REDIS_HOST || 'localhost',
-        port: Number(process.env.REDIS_PORT || 6381),
-      },
+      connection: resolveBullConnection(),
     }),
     PrismaModule,
     EncryptionModule,
