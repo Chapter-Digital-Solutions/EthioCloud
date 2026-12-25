@@ -1,7 +1,31 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import axios from "axios";
+import Link from "next/link";
+import {
+  ArrowRight,
+  ChevronDown,
+  ChevronUp,
+  GitBranch,
+  Plus,
+  Trash2,
+  AlertCircle,
+  Search,
+  Sparkles,
+  Cpu,
+  Server,
+  Layers,
+  Database,
+  GitFork,
+  Link2,
+  Upload,
+  FileArchive,
+  Tag,
+} from "lucide-react";
+import { api, clearClientSessionStorage } from "../../lib/api";
+import { ConsoleShell } from "../../components/console/ConsoleShell";
+import { PageContainer } from "../../components/console/PageContainer";
+import { PageHeader } from "../../components/console/PageHeader";
 
 interface Repository {
   id: string;
@@ -21,79 +45,348 @@ interface EnvVar {
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001/api/v1";
 
+const APP_TYPES = [
+  { id: "BACKEND", label: "BACKEND", desc: "Node, NestJS, APIs, Python" },
+  { id: "FRONTEND_STATIC", label: "FRONTEND_STATIC", desc: "Vite, React, Vue, Angular SPA" },
+  { id: "FULLSTACK_SSR", label: "FULLSTACK_SSR", desc: "Next.js SSR" },
+  { id: "DOCKER", label: "DOCKER", desc: "Custom Dockerfile" },
+] as const;
+
+const FRAMEWORKS = [
+  { id: "nextjs", label: "Next.js", defaultAppType: "FULLSTACK_SSR", install: "npm install", build: "npm run build", start: "npm start", out: ".next", runtime: "node:20", port: "3000" },
+  { id: "react", label: "React (Vite/CRA)", defaultAppType: "FRONTEND_STATIC", install: "npm install", build: "npm run build", start: "", out: "dist", runtime: "node:20", port: "3000" },
+  { id: "vue", label: "Vue.js", defaultAppType: "FRONTEND_STATIC", install: "npm install", build: "npm run build", start: "", out: "dist", runtime: "node:20", port: "3000" },
+  { id: "angular", label: "Angular", defaultAppType: "FRONTEND_STATIC", install: "npm install", build: "npm run build", start: "", out: "dist", runtime: "node:20", port: "3000" },
+  { id: "nodejs", label: "Node.js (Generic)", defaultAppType: "BACKEND", install: "npm install", build: "npm run build", start: "npm start", out: "dist", runtime: "node:20", port: "3000" },
+  { id: "express", label: "Express.js", defaultAppType: "BACKEND", install: "npm install", build: "", start: "node index.js", out: "", runtime: "node:20", port: "3000" },
+  { id: "nestjs", label: "NestJS", defaultAppType: "BACKEND", install: "npm install", build: "npm run build", start: "npm run start:prod", out: "dist", runtime: "node:20", port: "3000" },
+  { id: "fastapi", label: "FastAPI (Python)", defaultAppType: "BACKEND", install: "pip install -r requirements.txt", build: "", start: "uvicorn main:app --host 0.0.0.0 --port 3000", out: "", runtime: "python:3.11", port: "3000" },
+  { id: "django", label: "Django (Python)", defaultAppType: "BACKEND", install: "pip install -r requirements.txt", build: "", start: "python manage.py runserver 0.0.0.0:3000", out: "", runtime: "python:3.11", port: "3000" },
+  { id: "python", label: "Python (Script)", defaultAppType: "BACKEND", install: "pip install -r requirements.txt", build: "", start: "python main.py", out: "", runtime: "python:3.11", port: "3000" },
+  { id: "laravel", label: "Laravel (PHP)", defaultAppType: "BACKEND", install: "composer install --no-dev --optimize-autoloader --no-interaction", build: "", start: "", out: "public", runtime: "php:8.3", port: "8080" },
+  { id: "php", label: "PHP (Apache)", defaultAppType: "BACKEND", install: "composer install --no-dev --optimize-autoloader --no-interaction", build: "", start: "", out: ".", runtime: "php:8.3", port: "8080" },
+  { id: "springboot", label: "Java (Spring Boot)", defaultAppType: "BACKEND", install: "", build: "./mvnw -B -DskipTests clean package", start: "", out: "", runtime: "java:21", port: "8080" },
+  { id: "java", label: "Java (Maven/Gradle)", defaultAppType: "BACKEND", install: "", build: "mvn -B -DskipTests clean package", start: "", out: "", runtime: "java:21", port: "8080" },
+  { id: "go", label: "Go (Golang)", defaultAppType: "BACKEND", install: "go mod download", build: "CGO_ENABLED=0 GOOS=linux go build -ldflags=\"-s -w\" -o /out/server .", start: "/app/server", out: "", runtime: "go:1.23", port: "8080" },
+  { id: "dotnet", label: ".NET / ASP.NET Core", defaultAppType: "BACKEND", install: "dotnet restore", build: "dotnet publish -c Release -o /app/publish --no-restore", start: "", out: "", runtime: "dotnet:8.0", port: "8080" },
+  { id: "static", label: "Static Website (HTML/CSS)", defaultAppType: "FRONTEND_STATIC", install: "", build: "", start: "", out: ".", runtime: "node:20", port: "80" },
+  { id: "docker", label: "Custom Dockerfile", defaultAppType: "DOCKER", install: "", build: "", start: "", out: "", runtime: "node:20", port: "3000" },
+] as const;
+
+const STARTER_TEMPLATES = [
+  {
+    id: "tpl-nextjs",
+    slug: "semay-nextjs",
+    title: "Next.js Fullstack",
+    badge: "FULLSTACK_SSR",
+    desc: "App Router starter with server rendering and automatic Caddy TLS.",
+    framework: "nextjs",
+    appType: "FULLSTACK_SSR",
+    installCommand: "npm install",
+    buildCommand: "npm run build",
+    startCommand: "npm start",
+    outputDirectory: ".next",
+    runtimeVersion: "node:20",
+  },
+  {
+    id: "tpl-node",
+    slug: "semay-node-api",
+    title: "Node.js REST API",
+    badge: "BACKEND",
+    desc: "Lightweight Express HTTP service with /health probe & JSON endpoints.",
+    framework: "express",
+    appType: "BACKEND",
+    installCommand: "npm install",
+    buildCommand: "",
+    startCommand: "node index.js",
+    outputDirectory: "",
+    runtimeVersion: "node:20",
+  },
+  {
+    id: "tpl-static",
+    slug: "semay-static-site",
+    title: "Static Landing Site",
+    badge: "FRONTEND_STATIC",
+    desc: "Zero-config HTML/CSS/JS bundle served on hardened Nginx edge.",
+    framework: "static",
+    appType: "FRONTEND_STATIC",
+    installCommand: "",
+    buildCommand: "",
+    startCommand: "",
+    outputDirectory: ".",
+    runtimeVersion: "node:20",
+  },
+] as const;
+
 export default function NewProject() {
   const [repos, setRepos] = useState<Repository[]>([]);
   const [isConnected, setIsConnected] = useState(false);
+  const [needsReconnect, setNeedsReconnect] = useState(false);
   const [loadingRepos, setLoadingRepos] = useState(true);
+  const [reposError, setReposError] = useState("");
+  const [repoSearch, setRepoSearch] = useState("");
   const [selectedRepo, setSelectedRepo] = useState<Repository | null>(null);
-  
-  // Project Config Form
+  const [sourceMode, setSourceMode] = useState<"github" | "manual" | "archive">("github");
+  const [manualRepoUrl, setManualRepoUrl] = useState("");
+  const [archiveFile, setArchiveFile] = useState<File | null>(null);
+  const [archiveDetectNote, setArchiveDetectNote] = useState("");
+
   const [projectName, setProjectName] = useState("");
   const [framework, setFramework] = useState("nextjs");
-  const [buildCommand, setBuildCommand] = useState("");
-  const [installCommand, setInstallCommand] = useState("");
-  const [outputDir, setOutputDir] = useState("");
+  const [appType, setAppType] = useState("FULLSTACK_SSR");
+  const [branch, setBranch] = useState("main");
+  const [branches, setBranches] = useState<string[]>([]);
+  const [loadingBranches, setLoadingBranches] = useState(false);
+  const [detecting, setDetecting] = useState(false);
+
+  const [showBuildOverrides, setShowBuildOverrides] = useState(false);
+  const [buildCommand, setBuildCommand] = useState("npm run build");
+  const [installCommand, setInstallCommand] = useState("npm install");
+  const [startCommand, setStartCommand] = useState("npm start");
+  const [outputDir, setOutputDir] = useState(".next");
   const [rootDir, setRootDir] = useState("");
+  const [runtimeVersion, setRuntimeVersion] = useState("node:20");
+  const [port, setPort] = useState("3000");
+
+  const [cpuLimit, setCpuLimit] = useState(0.5);
+  const [memoryLimitMb, setMemoryLimitMb] = useState(512);
+  const [replicas, setReplicas] = useState(1);
+  const [tagsInput, setTagsInput] = useState("");
+
   const [envVars, setEnvVars] = useState<EnvVar[]>([]);
   const [newKey, setNewKey] = useState("");
   const [newValue, setNewValue] = useState("");
 
+  const [dbMode, setDbMode] = useState<"none" | "existing" | "new">("none");
+  const [existingDatabases, setExistingDatabases] = useState<
+    Array<{ id: string; name: string; type: string }>
+  >([]);
+  const [selectedDbId, setSelectedDbId] = useState("");
+  const [newDbName, setNewDbName] = useState("");
+  const [newDbType, setNewDbType] = useState<"POSTGRES" | "REDIS" | "MYSQL" | "MONGODB">("POSTGRES");
+
   const [submitting, setSubmitting] = useState(false);
+  const [deployingTemplate, setDeployingTemplate] = useState<string | null>(null);
   const [error, setError] = useState("");
 
-  useEffect(() => {
-    const fetchRepos = async () => {
-      const token = localStorage.getItem("token");
-      if (!token) {
+  const loadRepos = async () => {
+    const token = localStorage.getItem("user");
+    if (!token) {
+      window.location.href = "/login";
+      return;
+    }
+    setLoadingRepos(true);
+    setReposError("");
+    try {
+      const res = await api.get("/github/repositories");
+      if (res.data && Array.isArray(res.data.repositories)) {
+        setRepos(res.data.repositories);
+        setIsConnected(Boolean(res.data.connected));
+        setNeedsReconnect(Boolean(res.data.needsReconnect));
+      } else if (Array.isArray(res.data)) {
+        setRepos(res.data);
+        setIsConnected(true);
+      }
+    } catch (err: unknown) {
+      const status = (err as { response?: { status?: number } })?.response?.status;
+      if (status === 401) {
+        clearClientSessionStorage();
         window.location.href = "/login";
         return;
       }
-      try {
-        const res = await axios.get(`${API_URL}/github/repositories`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        if (res.data && Array.isArray(res.data.repositories)) {
-          setRepos(res.data.repositories);
-          setIsConnected(res.data.connected);
-        } else if (Array.isArray(res.data)) {
-          setRepos(res.data);
-        }
-      } catch (err) {
-        console.error("Failed to fetch repos", err);
-      } finally {
-        setLoadingRepos(false);
-      }
-    };
-    fetchRepos();
-  }, []);
-
-  const handleConnectGitHub = () => {
-    window.location.href = `${API_URL}/auth/github`;
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message;
+      setReposError(msg || "Could not load your GitHub repositories. Check your connection and try again.");
+    } finally {
+      setLoadingRepos(false);
+    }
   };
 
-  const handleSelectRepo = (repo: Repository) => {
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const tplName = params.get("name");
+    const tplFramework = params.get("framework") || params.get("template");
+    const tplAppType = params.get("appType");
+    const tplInstall = params.get("installCommand");
+    const tplBuild = params.get("buildCommand");
+    const tplStart = params.get("startCommand");
+    const tplOutput = params.get("outputDirectory");
+    const tplRuntime = params.get("runtimeVersion");
+    const tplPort = params.get("port");
+
+    if (tplName) setProjectName(tplName);
+    if (tplFramework) setFramework(tplFramework);
+    if (tplAppType) setAppType(tplAppType);
+    if (tplInstall !== null) setInstallCommand(tplInstall);
+    if (tplBuild !== null) setBuildCommand(tplBuild);
+    if (tplStart !== null) setStartCommand(tplStart);
+    if (tplOutput !== null) setOutputDir(tplOutput);
+    if (tplRuntime) setRuntimeVersion(tplRuntime);
+    if (tplPort) setPort(tplPort);
+    if (tplName || tplFramework || tplAppType) {
+      setShowBuildOverrides(true);
+    }
+
+    const oauthErrParam = params.get("oauth_error");
+    const oauthLinkedParam = params.get("oauth_linked");
+    if (oauthErrParam) {
+      setError(oauthErrParam);
+    }
+    if (oauthErrParam || oauthLinkedParam) {
+      window.history.replaceState({}, "", "/new");
+    }
+
+    void loadRepos();
+    api
+      .get("/databases")
+      .then((dbRes) => {
+        if (Array.isArray(dbRes.data)) {
+          setExistingDatabases(dbRes.data);
+          if (dbRes.data.length > 0) {
+            setSelectedDbId(dbRes.data[0].id);
+          }
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleConnectGitHub = async () => {
+    try {
+      await api.get("/auth/profile");
+    } catch {}
+    window.location.href = `${API_URL}/auth/github?mode=link&next=/new`;
+  };
+
+  const handleSelectRepo = async (repo: Repository) => {
+    setSourceMode("github");
     setSelectedRepo(repo);
     setProjectName(repo.name);
-    // Presets
-    setBuildCommand("npm run build");
-    setInstallCommand("npm install");
-    setOutputDir(".next");
+    setBranch(repo.defaultBranch || "main");
+
+    // Fetch branches
+    setLoadingBranches(true);
+    try {
+      const res = await api.get(`/github/branches?repo=${encodeURIComponent(repo.fullName)}`);
+      if (Array.isArray(res.data) && res.data.length > 0) {
+        setBranches(res.data);
+      } else {
+        setBranches([repo.defaultBranch || "main"]);
+      }
+    } catch {
+      setBranches([repo.defaultBranch || "main"]);
+    } finally {
+      setLoadingBranches(false);
+    }
+
+    // Auto-detect framework
+    setDetecting(true);
+    try {
+      const res = await api.get(`/github/detect-framework?repo=${encodeURIComponent(repo.fullName)}`);
+      if (res.data && res.data.framework) {
+        setFramework(res.data.framework);
+        if (res.data.appType) setAppType(res.data.appType);
+        if (res.data.buildCommand !== undefined) setBuildCommand(res.data.buildCommand);
+        if (res.data.installCommand !== undefined) setInstallCommand(res.data.installCommand);
+        if (res.data.startCommand !== undefined) setStartCommand(res.data.startCommand);
+        if (res.data.outputDirectory !== undefined) setOutputDir(res.data.outputDirectory);
+        if (res.data.runtimeVersion) setRuntimeVersion(res.data.runtimeVersion);
+      }
+    } catch {
+      // fallback to manual framework selector
+    } finally {
+      setDetecting(false);
+    }
+  };
+
+  const cleanRepoPath = (raw: string) =>
+    raw
+      .trim()
+      .replace(/^https?:\/\//, "")
+      .replace(/^github\.com\//i, "")
+      .replace(/^\.?\/+/, "")
+      .replace(/\/+$/, "")
+      .replace(/\.git$/, "");
+
+  const handleManualDetect = async () => {
+    if (!manualRepoUrl.trim()) return;
+    setDetecting(true);
+    try {
+      const clean = cleanRepoPath(manualRepoUrl);
+      const branchRes = await api.get(`/github/branches?repo=${encodeURIComponent(clean)}`);
+      if (Array.isArray(branchRes.data) && branchRes.data.length > 0) {
+        setBranches(branchRes.data);
+      }
+
+      const res = await api.get(`/github/detect-framework?repo=${encodeURIComponent(clean)}`);
+      if (res.data && res.data.framework) {
+        setFramework(res.data.framework);
+        if (res.data.appType) setAppType(res.data.appType);
+        if (res.data.buildCommand !== undefined) setBuildCommand(res.data.buildCommand);
+        if (res.data.installCommand !== undefined) setInstallCommand(res.data.installCommand);
+        if (res.data.startCommand !== undefined) setStartCommand(res.data.startCommand);
+        if (res.data.outputDirectory !== undefined) setOutputDir(res.data.outputDirectory);
+        if (res.data.runtimeVersion) setRuntimeVersion(res.data.runtimeVersion);
+      }
+    } catch {
+      // ignore
+    } finally {
+      setDetecting(false);
+    }
   };
 
   const handleFrameworkChange = (val: string) => {
     setFramework(val);
-    if (val === "nextjs") {
-      setBuildCommand("npm run build");
-      setInstallCommand("npm install");
-      setOutputDir(".next");
-    } else if (val === "vite" || val === "react") {
-      setBuildCommand("npm run build");
-      setInstallCommand("npm install");
-      setOutputDir("dist");
-    } else {
-      setBuildCommand("");
-      setInstallCommand("");
-      setOutputDir("");
+    const preset = FRAMEWORKS.find((f) => f.id === val);
+    if (preset) {
+      setAppType(preset.defaultAppType);
+      setBuildCommand(preset.build);
+      setInstallCommand(preset.install);
+      setStartCommand(preset.start);
+      setOutputDir(preset.out);
+      setRuntimeVersion(preset.runtime);
+      if (preset.port) setPort(preset.port);
+    }
+  };
+
+  const handleArchiveSelected = async (file: File | null) => {
+    setArchiveFile(file);
+    setArchiveDetectNote("");
+    if (!file) return;
+    if (!projectName.trim()) {
+      const stem = file.name
+        .replace(/\.zip$/i, "")
+        .toLowerCase()
+        .replace(/[^a-z0-9-]+/g, "-")
+        .replace(/^-+|-+$/g, "");
+      if (stem) setProjectName(stem);
+    }
+    setDetecting(true);
+    setError("");
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const res = await api.post("/projects/detect-archive", form, {
+        headers: { "Content-Type": "multipart/form-data" },
+      });
+      const d = res.data;
+      if (d?.framework) {
+        setFramework(d.framework);
+        if (d.appType) setAppType(d.appType);
+        if (d.runtimeVersion) setRuntimeVersion(d.runtimeVersion);
+        if (d.installCommand !== undefined) setInstallCommand(d.installCommand);
+        if (d.buildCommand !== undefined) setBuildCommand(d.buildCommand);
+        if (d.startCommand !== undefined) setStartCommand(d.startCommand);
+        if (d.outputDirectory !== undefined) setOutputDir(d.outputDirectory);
+        if (d.port) setPort(String(d.port));
+        setArchiveDetectNote(
+          `Detected ${d.framework} (${d.runtimeVersion}) across ${d.fileCount || 0} files.`,
+        );
+      }
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      setError(msg || "ZIP archive validation failed.");
+    } finally {
+      setDetecting(false);
     }
   };
 
@@ -111,278 +404,852 @@ export default function NewProject() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!projectName.trim()) {
-      setError("Project name is required");
+      setError("Project name is required.");
+      return;
+    }
+    if (sourceMode === "archive" && !archiveFile) {
+      setError("Please select a .zip archive file to deploy.");
       return;
     }
     setSubmitting(true);
     setError("");
 
-    const token = localStorage.getItem("token");
+    const manualClean = cleanRepoPath(manualRepoUrl);
+    const repositoryUrl =
+      sourceMode === "manual"
+        ? manualClean
+          ? `https://github.com/${manualClean}`
+          : undefined
+        : sourceMode === "github"
+          ? selectedRepo?.url
+          : undefined;
+
+    const parsedTags = tagsInput
+      .split(",")
+      .map((t) => t.trim().toLowerCase())
+      .filter(Boolean);
+
     try {
-      const res = await axios.post(
-        `${API_URL}/projects`,
-        {
-          name: projectName,
+      let attachDbId = dbMode === "existing" ? selectedDbId : "";
+      if (dbMode === "new") {
+        const dbRes = await api.post("/databases", {
+          name: (newDbName.trim() || `${projectName.trim()}-db`).replace(/[^a-zA-Z0-9_-]/g, "_"),
+          type: newDbType,
+          engineVersion: newDbType === "POSTGRES" ? "16" : undefined,
+          publicAccess: false,
+          ipWhitelist: "",
+        });
+        attachDbId = dbRes.data?.id ?? dbRes.data?.data?.id ?? "";
+      }
+
+      let res;
+      if (sourceMode === "archive" && archiveFile) {
+        const form = new FormData();
+        form.append("file", archiveFile);
+        form.append("name", projectName.trim());
+        form.append("framework", framework);
+        form.append("appType", appType);
+        form.append("runtimeVersion", runtimeVersion);
+        form.append("buildCommand", buildCommand);
+        form.append("installCommand", installCommand);
+        form.append("startCommand", startCommand);
+        form.append("outputDirectory", outputDir);
+        form.append("rootDirectory", rootDir);
+        form.append("port", String(Number(port) || 3000));
+        form.append("cpuLimit", String(Number(cpuLimit)));
+        form.append("memoryLimitMb", String(Number(memoryLimitMb)));
+        form.append("replicas", String(Number(replicas) || 1));
+        if (parsedTags.length > 0) form.append("tags", JSON.stringify(parsedTags));
+        if (attachDbId) form.append("databaseId", attachDbId);
+        if (envVars.length > 0) form.append("envVars", JSON.stringify(envVars));
+
+        res = await api.post("/projects/deploy-archive", form, {
+          headers: { "Content-Type": "multipart/form-data" },
+        });
+      } else {
+        res = await api.post("/projects", {
+          name: projectName.trim(),
           framework,
-          repositoryUrl: selectedRepo?.url,
-          repositoryId: selectedRepo?.id,
+          appType,
+          branch: branch.trim() || "main",
+          repositoryUrl,
+          repositoryId: sourceMode === "github" ? selectedRepo?.id : undefined,
           buildCommand,
           installCommand,
+          startCommand,
           outputDirectory: outputDir,
           rootDirectory: rootDir,
+          runtimeVersion,
+          port: Number(port) || 3000,
+          cpuLimit: Number(cpuLimit),
+          memoryLimitMb: Number(memoryLimitMb),
+          replicas: Number(replicas) || 1,
+          tags: parsedTags,
+          databaseId: attachDbId || undefined,
           envVars,
-        },
-        {
-          headers: { Authorization: `Bearer ${token}` },
-        }
-      );
-      // Redirect to newly created project dashboard
-      window.location.href = `/projects/${res.data.id}`;
-    } catch (err: any) {
-      setError(err.response?.data?.message || "Failed to create project");
+        });
+      }
+      const projectId = res.data?.id ?? res.data?.data?.id;
+      window.location.href = `/projects/${projectId}`;
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      setError(msg || "Failed to create project.");
     } finally {
       setSubmitting(false);
     }
   };
 
+  const handleDeployTemplate = async (tpl: (typeof STARTER_TEMPLATES)[number]) => {
+    setDeployingTemplate(tpl.id);
+    setError("");
+    const uniqueName = `${tpl.slug}-${Math.random().toString(36).slice(2, 6)}`;
+    try {
+      const res = await api.post("/projects", {
+        name: uniqueName,
+        framework: tpl.framework,
+        appType: tpl.appType,
+        branch: "main",
+        installCommand: tpl.installCommand,
+        buildCommand: tpl.buildCommand,
+        startCommand: tpl.startCommand,
+        outputDirectory: tpl.outputDirectory,
+        runtimeVersion: tpl.runtimeVersion,
+        cpuLimit: 0.5,
+        memoryLimitMb: 512,
+      });
+      const projectId = res.data?.id ?? res.data?.data?.id;
+      window.location.href = `/projects/${projectId}`;
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      setError(msg || `Failed to deploy ${tpl.title} template.`);
+    } finally {
+      setDeployingTemplate(null);
+    }
+  };
+
+  const filteredRepos = repos.filter((r) =>
+    r.fullName.toLowerCase().includes(repoSearch.trim().toLowerCase()),
+  );
+
   return (
-    <div className="min-h-[calc(100vh-4rem)] bg-[#0B0F19] text-slate-100 py-12 px-4 sm:px-6 lg:px-8 font-sans">
-      <div className="max-w-6xl mx-auto">
-        <div className="mb-8">
-          <h1 className="text-3xl font-extrabold text-white tracking-tight">Create a New Project</h1>
-          <p className="text-slate-400 mt-2">Link your GitHub repository and deploy it to the cloud instantly.</p>
-        </div>
+    <ConsoleShell breadcrumb="New Deployment">
+      <PageContainer>
+        <div className="space-y-6">
+          <PageHeader
+            title="New project"
+            description="Import a GitHub repository or specify a Git URL to build and deploy."
+          />
 
-        <div className="grid lg:grid-cols-12 gap-8">
-          {/* Left: Repositories List */}
-          <div className="lg:col-span-5 bg-[#161B26] border border-[#232936] rounded-2xl p-6 shadow-xl space-y-4">
-            <div className="flex justify-between items-center pb-2 border-b border-[#232936]">
-              <h2 className="text-lg font-bold text-white flex items-center gap-2">
-                <svg className="w-5 h-5 text-purple-400" fill="currentColor" viewBox="0 0 24 24"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></svg>
-                Import GitHub Repository
-              </h2>
+          {/* One-Click Starter Templates */}
+          <section className="space-y-3">
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-medium text-[var(--text-muted)]">
+                Starter templates
+              </p>
             </div>
-
-            {/* Connect GitHub Banner if not connected */}
-            {!isConnected && (
-              <div className="bg-purple-950/30 border border-purple-500/40 p-4 rounded-xl space-y-3">
-                <div className="flex items-center gap-2 text-purple-300 font-semibold text-xs">
-                  <span>✨</span>
-                  <span>Connect your GitHub account to access your live repositories</span>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            {STARTER_TEMPLATES.map((tpl) => (
+              <div
+                key={tpl.id}
+                className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 flex flex-col justify-between gap-4"
+              >
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="font-display text-sm font-bold text-[var(--text-primary)]">
+                      {tpl.title}
+                    </h3>
+                    <span className="font-mono text-[9px] px-1.5 py-0.5 rounded border border-[#10B981]/30 bg-[#10B981]/10 text-[#10B981]">
+                      {tpl.badge}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[var(--text-muted)]">{tpl.desc}</p>
                 </div>
                 <button
                   type="button"
-                  onClick={handleConnectGitHub}
-                  className="w-full bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs py-2.5 rounded-lg transition-all shadow-md flex items-center justify-center gap-2"
+                  disabled={deployingTemplate !== null}
+                  onClick={() => handleDeployTemplate(tpl)}
+                  className="w-full h-9 rounded-md semay-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-50"
                 >
-                  <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24"><path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0024 12c0-6.63-5.37-12-12-12z"/></svg>
-                  Connect GitHub Account
+                  {deployingTemplate === tpl.id
+                    ? "Provisioning..."
+                    : "Deploy Template →"}
                 </button>
               </div>
-            )}
+            ))}
+          </div>
+        </section>
 
-            {loadingRepos ? (
-              <div className="flex flex-col items-center justify-center py-12">
-                <svg className="animate-spin h-8 w-8 text-purple-500 mb-3" viewBox="0 0 24 24" fill="none">
-                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"/>
-                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z"/>
-                </svg>
-                <p className="text-slate-400 text-sm">Fetching your repositories...</p>
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+          {/* Left: GitHub Repository Picker / Manual Toggle */}
+          <section className="lg:col-span-5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2 pb-3 border-b border-[var(--border-hairline)]">
+              <h2 className="font-display text-sm font-semibold text-[var(--text-primary)] inline-flex items-center gap-2">
+                <span>Source Repository</span>
+                {detecting && (
+                  <span className="inline-flex items-center gap-1 text-[10px] font-mono text-[#10B981] animate-pulse">
+                    <Sparkles className="w-3 h-3" /> Detecting...
+                  </span>
+                )}
+              </h2>
+            </div>
+
+            {/* Source selector: GitHub account picker, manual URL, or ZIP upload */}
+            <div className="grid grid-cols-3 gap-1.5 p-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
+              <button
+                type="button"
+                onClick={() => setSourceMode("github")}
+                className={`h-9 rounded font-mono text-[11px] inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                  sourceMode === "github"
+                    ? "bg-[#10B981]/15 text-[#10B981] border border-[#10B981]/50"
+                    : "text-[var(--text-muted)] border border-transparent hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <GitFork className="w-3.5 h-3.5" />
+                <span>GitHub</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSourceMode("manual")}
+                className={`h-9 rounded font-mono text-[11px] inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                  sourceMode === "manual"
+                    ? "bg-[#10B981]/15 text-[#10B981] border border-[#10B981]/50"
+                    : "text-[var(--text-muted)] border border-transparent hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <Link2 className="w-3.5 h-3.5" />
+                <span>Git URL</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSourceMode("archive")}
+                className={`h-9 rounded font-mono text-[11px] inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                  sourceMode === "archive"
+                    ? "bg-[#10B981]/15 text-[#10B981] border border-[#10B981]/50"
+                    : "text-[var(--text-muted)] border border-transparent hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>ZIP Upload</span>
+              </button>
+            </div>
+
+            {sourceMode === "archive" ? (
+              <div className="space-y-3">
+                <label className="block rounded-md border border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)] p-6 text-center cursor-pointer hover:border-[#10B981] transition-colors">
+                  <input
+                    type="file"
+                    accept=".zip,application/zip"
+                    className="hidden"
+                    onChange={(e) => void handleArchiveSelected(e.target.files?.[0] || null)}
+                  />
+                  <FileArchive className="w-7 h-7 text-[#10B981] mx-auto mb-2" />
+                  <p className="font-mono text-xs font-semibold text-[var(--text-primary)]">
+                    {archiveFile ? archiveFile.name : "Choose a .zip project archive"}
+                  </p>
+                  <p className="text-[11px] text-[var(--text-muted)] mt-1">
+                    {archiveFile
+                      ? `${(archiveFile.size / (1024 * 1024)).toFixed(2)} MB selected`
+                      : "Max 100 MB · Validates entries, blocks path traversal & symlinks"}
+                  </p>
+                </label>
+                {archiveDetectNote && (
+                  <p className="font-mono text-[11px] text-[#10B981]">
+                    {archiveDetectNote}
+                  </p>
+                )}
+              </div>
+            ) : sourceMode === "manual" ? (
+              <div className="space-y-3">
+                <div className="space-y-1.5">
+                  <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                    Git Repository URL
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      autoComplete="off"
+                      spellCheck={false}
+                      value={manualRepoUrl}
+                      onChange={(e) => setManualRepoUrl(e.target.value)}
+                      placeholder="owner/repository or https://github.com/owner/repository"
+                      className="flex-1 h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)]/60 focus:outline-none focus:border-[var(--border-strong)]"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleManualDetect}
+                      disabled={detecting || !manualRepoUrl.trim()}
+                      className="px-3 h-10 rounded-md semay-btn-secondary text-xs font-mono inline-flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50"
+                      title="Inspect repo files & autodetect framework"
+                    >
+                      <Sparkles className="w-3.5 h-3.5 text-[#10B981]" />
+                      <span>Detect</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : loadingRepos ? (
+              <div className="py-8 flex items-center justify-center gap-2 font-mono text-xs text-[var(--text-muted)]">
+                <span className="w-3.5 h-3.5 rounded-full border-2 border-[#10B981]/30 border-t-[#10B981] animate-spin" />
+                <span>Loading your repositories...</span>
+              </div>
+            ) : reposError ? (
+              <div className="py-6 space-y-4">
+                <p className="text-xs text-rose-400 leading-relaxed">{reposError}</p>
+                <button
+                  type="button"
+                  onClick={() => void loadRepos()}
+                  className="w-full h-10 rounded-md semay-btn-secondary inline-flex items-center justify-center gap-2 text-xs font-semibold cursor-pointer"
+                >
+                  <span>Try again</span>
+                </button>
+              </div>
+            ) : needsReconnect ? (
+              <div className="py-6 space-y-4">
+                <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+                  Your GitHub link is no longer valid, so we cannot list your
+                  repositories. Reconnect GitHub to pick a repository from the
+                  list. Or use the Manual Git URL tab.
+                </p>
+                <button
+                  type="button"
+                  onClick={handleConnectGitHub}
+                  className="w-full h-10 rounded-md semay-btn-primary inline-flex items-center justify-center gap-2 text-xs font-semibold cursor-pointer"
+                >
+                  <span>Reconnect GitHub</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ) : !isConnected && repos.length === 0 ? (
+              <div className="py-6 space-y-4">
+                <p className="font-mono text-[11px] uppercase tracking-wider text-amber-400">
+                  GitHub is not connected for this account
+                </p>
+                <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+                  This Semay account has no GitHub link yet, so there are no
+                  repositories to list. Connect GitHub once and your repositories
+                  appear here. You can also use the Manual Git URL tab.
+                </p>
+                <button
+                  type="button"
+                  onClick={handleConnectGitHub}
+                  className="w-full h-10 rounded-md semay-btn-primary inline-flex items-center justify-center gap-2 text-xs font-semibold cursor-pointer"
+                >
+                  <GitFork className="w-3.5 h-3.5" />
+                  <span>Connect GitHub Account</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSourceMode("manual")}
+                  className="w-full h-10 rounded-md semay-btn-secondary inline-flex items-center justify-center gap-2 text-xs font-semibold cursor-pointer"
+                >
+                  <Link2 className="w-3.5 h-3.5" />
+                  <span>Use a manual Git URL instead</span>
+                </button>
               </div>
             ) : (
               <div className="space-y-3">
-                {repos.map((repo) => (
-                  <div
-                    key={repo.id}
-                    onClick={() => handleSelectRepo(repo)}
-                    className={`p-4 border rounded-xl cursor-pointer transition-all ${
-                      selectedRepo?.id === repo.id
-                        ? "border-purple-500 bg-purple-950/20"
-                        : "border-[#232936] hover:border-slate-500 hover:bg-[#1C2230]"
-                    }`}
-                  >
-                    <div className="flex justify-between items-center">
-                      <div className="flex items-center gap-2">
-                        <span className="font-semibold text-white">{repo.name}</span>
-                        {repo.isPrivate && (
-                          <span className="bg-slate-800 text-slate-400 text-[10px] uppercase font-bold px-1.5 py-0.5 rounded">Private</span>
-                        )}
-                      </div>
-                      <button className="text-xs font-semibold bg-purple-600 hover:bg-purple-700 text-white px-3 py-1.5 rounded-lg transition-colors">
-                        Import
-                      </button>
-                    </div>
-                    {repo.description && (
-                      <p className="text-xs text-slate-400 mt-1 line-clamp-1">{repo.description}</p>
-                    )}
-                    <p className="text-[10px] text-slate-500 mt-2">
-                      Updated {new Date(repo.updatedAt).toLocaleDateString()}
-                    </p>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* Right: Configure Settings */}
-          <div className="lg:col-span-7">
-            {selectedRepo ? (
-              <form onSubmit={handleSubmit} className="bg-[#161B26] border border-[#232936] rounded-2xl p-8 shadow-xl space-y-6">
-                <div>
-                  <h2 className="text-xl font-bold text-white mb-1">Configure Project</h2>
-                  <p className="text-slate-400 text-sm">Setup framework and deployment parameters for <span className="text-purple-400 font-semibold">{selectedRepo.name}</span>.</p>
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={repoSearch}
+                    onChange={(e) => setRepoSearch(e.target.value)}
+                    placeholder="Filter repositories..."
+                    className="w-full h-9 pl-8 pr-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)]/60 focus:outline-none focus:border-[var(--border-strong)]"
+                  />
                 </div>
 
-                {error && (
-                  <div className="bg-red-950/30 border border-red-500/50 text-red-300 p-4 rounded-xl text-sm">
-                    ⚠️ {error}
-                  </div>
-                )}
-
-                <div className="grid md:grid-cols-2 gap-6">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">Project Name</label>
-                    <input
-                      type="text"
-                      value={projectName}
-                      onChange={(e) => setProjectName(e.target.value)}
-                      className="w-full bg-[#0B0F19] border border-[#232936] rounded-xl px-4 py-3 text-white text-sm focus:outline-none focus:border-purple-500"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">Framework Preset</label>
-                    <select
-                      value={framework}
-                      onChange={(e) => handleFrameworkChange(e.target.value)}
-                      className="w-full bg-[#0B0F19] border border-[#232936] rounded-xl px-4 py-3 text-white text-sm focus:outline-none focus:border-purple-500 appearance-none"
-                    >
-                      <option value="nextjs">Next.js</option>
-                      <option value="vite">Vite</option>
-                      <option value="react">React</option>
-                      <option value="other">Other / Custom</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="border-t border-[#232936] pt-6 space-y-4">
-                  <h3 className="font-bold text-white text-base">Build and Output Settings</h3>
-                  
-                  <div className="grid md:grid-cols-2 gap-6">
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">Build Command</label>
-                      <input
-                        type="text"
-                        placeholder="e.g. npm run build"
-                        value={buildCommand}
-                        onChange={(e) => setBuildCommand(e.target.value)}
-                        className="w-full bg-[#0B0F19] border border-[#232936] rounded-xl px-4 py-3 text-white text-sm focus:outline-none focus:border-purple-500"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">Install Command</label>
-                      <input
-                        type="text"
-                        placeholder="e.g. npm install"
-                        value={installCommand}
-                        onChange={(e) => setInstallCommand(e.target.value)}
-                        className="w-full bg-[#0B0F19] border border-[#232936] rounded-xl px-4 py-3 text-white text-sm focus:outline-none focus:border-purple-500"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="grid md:grid-cols-2 gap-6">
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">Output Directory</label>
-                      <input
-                        type="text"
-                        placeholder="e.g. .next"
-                        value={outputDir}
-                        onChange={(e) => setOutputDir(e.target.value)}
-                        className="w-full bg-[#0B0F19] border border-[#232936] rounded-xl px-4 py-3 text-white text-sm focus:outline-none focus:border-purple-500"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">Root Directory</label>
-                      <input
-                        type="text"
-                        placeholder="./"
-                        value={rootDir}
-                        onChange={(e) => setRootDir(e.target.value)}
-                        className="w-full bg-[#0B0F19] border border-[#232936] rounded-xl px-4 py-3 text-white text-sm focus:outline-none focus:border-purple-500"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                <div className="border-t border-[#232936] pt-6 space-y-4">
-                  <h3 className="font-bold text-white text-base">Environment Variables (Optional)</h3>
-                  
-                  <div className="space-y-3">
-                    {envVars.map((v, i) => (
-                      <div key={i} className="flex justify-between items-center bg-[#0B0F19] border border-[#232936] p-3 rounded-xl">
-                        <span className="text-sm font-semibold font-mono text-purple-400">{v.key}</span>
-                        <div className="flex items-center gap-3">
-                          <span className="text-sm text-slate-400 font-mono">••••••••</span>
-                          <button
-                            type="button"
-                            onClick={() => removeEnvVar(i)}
-                            className="text-xs text-red-400 hover:text-red-300 font-bold"
-                          >
-                            Remove
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-
-                    <div className="grid grid-cols-5 gap-3">
-                      <input
-                        type="text"
-                        placeholder="KEY"
-                        value={newKey}
-                        onChange={(e) => setNewKey(e.target.value)}
-                        className="col-span-2 bg-[#0B0F19] border border-[#232936] rounded-xl px-3 py-2 text-white text-xs focus:outline-none focus:border-purple-500"
-                      />
-                      <input
-                        type="text"
-                        placeholder="VALUE"
-                        value={newValue}
-                        onChange={(e) => setNewValue(e.target.value)}
-                        className="col-span-2 bg-[#0B0F19] border border-[#232936] rounded-xl px-3 py-2 text-white text-xs focus:outline-none focus:border-purple-500"
-                      />
+                <div className="max-h-96 overflow-y-auto divide-y divide-[var(--border-hairline)] border border-[var(--border-hairline)] rounded-md">
+                  {filteredRepos.length === 0 ? (
+                    <p className="p-4 text-center font-mono text-xs text-[var(--text-muted)]">
+                      {repos.length === 0
+                        ? "No repositories found on your GitHub account."
+                        : "No matching repositories."}
                       <button
                         type="button"
-                        onClick={addEnvVar}
-                        className="bg-purple-600/30 border border-purple-500/50 hover:bg-purple-600 text-purple-200 hover:text-white px-3 py-2 rounded-xl text-xs font-bold transition-all"
+                        onClick={() => void loadRepos()}
+                        className="mt-2 block mx-auto text-[#10B981] hover:underline cursor-pointer"
                       >
-                        Add
+                        Reload list
                       </button>
-                    </div>
-                  </div>
+                    </p>
+                  ) : (
+                    filteredRepos.map((repo) => {
+                      const active = selectedRepo?.id === repo.id;
+                      return (
+                        <button
+                          key={repo.id}
+                          type="button"
+                          onClick={() => handleSelectRepo(repo)}
+                          className={`w-full text-left px-3.5 py-3 transition-colors cursor-pointer flex items-center justify-between gap-3 ${
+                            active
+                              ? "bg-[var(--bg-elevated)]"
+                              : "hover:bg-[var(--bg-elevated)]/60"
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <p className="font-mono text-xs font-medium text-[var(--text-primary)] truncate">
+                              {repo.fullName}
+                            </p>
+                            <p className="font-mono text-[10px] text-[var(--text-muted)] inline-flex items-center gap-1 mt-0.5">
+                              <GitBranch className="w-3 h-3" />
+                              <span>{repo.defaultBranch || "main"}</span>
+                            </p>
+                          </div>
+                          {active && (
+                            <span className="font-mono text-[10px] text-[#10B981] shrink-0">
+                              SELECTED
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })
+                  )}
                 </div>
-
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="w-full bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white font-bold py-4 rounded-xl text-sm transition-all shadow-lg shadow-purple-900/20 disabled:opacity-50"
-                >
-                  {submitting ? "Deploying Project..." : "Deploy to EthioCloud"}
-                </button>
-              </form>
-            ) : (
-              <div className="bg-[#161B26] border border-[#232936] rounded-2xl p-12 text-center text-slate-400 shadow-xl min-h-[400px] flex flex-col justify-center items-center">
-                <svg className="w-16 h-16 text-slate-600 mb-4 animate-bounce" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 100-6 3 3 0 000 6z"/>
-                </svg>
-                <h3 className="font-bold text-white text-lg mb-2">Select a Repository</h3>
-                <p className="max-w-xs text-sm">Choose a GitHub repository from the left panel to begin setting up your deployment environment.</p>
               </div>
             )}
-          </div>
+          </section>
+
+          {/* Right: Configuration Form */}
+          <form
+            onSubmit={handleSubmit}
+            className="lg:col-span-7 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-6"
+          >
+            {error && (
+              <div className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-400 flex items-center gap-2.5">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{error}</span>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                  Service Name
+                </label>
+                <input
+                  type="text"
+                  value={projectName}
+                  onChange={(e) => setProjectName(e.target.value)}
+                  placeholder="my-awesome-app"
+                  required
+                  className="w-full h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)]/60 focus:outline-none focus:border-[var(--border-strong)]"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                  Deployment Branch
+                </label>
+                {branches.length > 0 ? (
+                  <select
+                    value={branch}
+                    onChange={(e) => setBranch(e.target.value)}
+                    className="w-full h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+                  >
+                    {branches.map((b) => (
+                      <option key={b} value={b}>
+                        {b}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    type="text"
+                    value={branch}
+                    onChange={(e) => setBranch(e.target.value)}
+                    placeholder="main"
+                    className="w-full h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+                  />
+                )}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                  Framework Preset
+                </label>
+                <select
+                  value={framework}
+                  onChange={(e) => handleFrameworkChange(e.target.value)}
+                  className="w-full h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+                >
+                  {FRAMEWORKS.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                  Runtime Version
+                </label>
+                <select
+                  value={runtimeVersion}
+                  onChange={(e) => setRuntimeVersion(e.target.value)}
+                  className="w-full h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+                >
+                  <option value="node:20">Node.js 20 (LTS)</option>
+                  <option value="node:22">Node.js 22 (Current)</option>
+                  <option value="node:18">Node.js 18</option>
+                  <option value="python:3.11">Python 3.11</option>
+                  <option value="python:3.12">Python 3.12</option>
+                  <option value="python:3.10">Python 3.10</option>
+                  <option value="php:8.3">PHP 8.3 (Apache + Composer)</option>
+                  <option value="php:8.2">PHP 8.2 (Apache + Composer)</option>
+                  <option value="php:8.4">PHP 8.4 (Apache + Composer)</option>
+                  <option value="java:21">Java 21 LTS (Eclipse Temurin)</option>
+                  <option value="java:17">Java 17 LTS (Eclipse Temurin)</option>
+                  <option value="java:23">Java 23 (Eclipse Temurin)</option>
+                  <option value="go:1.23">Go 1.23 (Alpine)</option>
+                  <option value="go:1.22">Go 1.22 (Alpine)</option>
+                  <option value="go:1.24">Go 1.24 (Alpine)</option>
+                  <option value="dotnet:8.0">.NET 8.0 LTS (ASP.NET Core)</option>
+                  <option value="dotnet:9.0">.NET 9.0 (ASP.NET Core)</option>
+                </select>
+              </div>
+            </div>
+
+            {/* AppType Selector */}
+            <div className="space-y-2">
+              <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                Runtime Architecture
+              </label>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                {APP_TYPES.map((t) => {
+                  const active = appType === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setAppType(t.id)}
+                      className={`p-3 rounded-md border text-left transition-colors cursor-pointer ${
+                        active
+                          ? "border-[#10B981] bg-[#10B981]/10"
+                          : "border-[var(--border-hairline)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)]"
+                      }`}
+                    >
+                      <p className="font-mono text-[11px] font-semibold text-[var(--text-primary)] truncate">
+                        {t.label}
+                      </p>
+                      <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                        {t.desc}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Application Resources (CPU & RAM) */}
+            <div className="space-y-2 pt-2 border-t border-[var(--border-hairline)]">
+              <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)] inline-flex items-center gap-1.5">
+                <Cpu className="w-3.5 h-3.5 text-[#10B981]" />
+                <span>Compute &amp; Memory Allocation</span>
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-1">
+                  <span className="text-[11px] font-mono text-[var(--text-muted)]">vCPU Limit:</span>
+                  <select
+                    value={cpuLimit}
+                    onChange={(e) => setCpuLimit(parseFloat(e.target.value))}
+                    className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                  >
+                    <option value={0.25}>0.25 vCPU (Economy)</option>
+                    <option value={0.5}>0.5 vCPU (Standard)</option>
+                    <option value={1.0}>1.0 vCPU (Pro)</option>
+                    <option value={2.0}>2.0 vCPU (High Performance)</option>
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <span className="text-[11px] font-mono text-[var(--text-muted)]">RAM Limit:</span>
+                  <select
+                    value={memoryLimitMb}
+                    onChange={(e) => setMemoryLimitMb(parseInt(e.target.value, 10))}
+                    className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                  >
+                    <option value={256}>256 MB RAM</option>
+                    <option value={512}>512 MB RAM (Standard)</option>
+                    <option value={1024}>1024 MB (1 GB) RAM</option>
+                    <option value={2048}>2048 MB (2 GB) RAM</option>
+                    <option value={4096}>4096 MB (4 GB) RAM</option>
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <span className="text-[11px] font-mono text-[var(--text-muted)]">Replicas (Horizontal Scaling):</span>
+                  <select
+                    value={replicas}
+                    onChange={(e) => setReplicas(parseInt(e.target.value, 10))}
+                    className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                  >
+                    <option value={1}>1 Replica (Single Container)</option>
+                    <option value={2}>2 Replicas (Caddy Round-Robin)</option>
+                    <option value={3}>3 Replicas (Caddy Round-Robin)</option>
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <span className="text-[11px] font-mono text-[var(--text-muted)] inline-flex items-center gap-1">
+                    <Tag className="w-3 h-3" />
+                    Project Tags (comma-separated):
+                  </span>
+                  <input
+                    type="text"
+                    value={tagsInput}
+                    onChange={(e) => setTagsInput(e.target.value)}
+                    placeholder="production, payments, api"
+                    className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Collapsible Build & Start Overrides */}
+            <div className="border-t border-[var(--border-hairline)] pt-4">
+              <button
+                type="button"
+                onClick={() => setShowBuildOverrides(!showBuildOverrides)}
+                className="flex items-center justify-between w-full text-left font-mono text-xs text-[var(--text-primary)] cursor-pointer"
+              >
+                <span>Build, Start &amp; Output Overrides</span>
+                {showBuildOverrides ? (
+                  <ChevronUp className="w-4 h-4 text-[var(--text-muted)]" />
+                ) : (
+                  <ChevronDown className="w-4 h-4 text-[var(--text-muted)]" />
+                )}
+              </button>
+
+              {showBuildOverrides && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-4">
+                  <div className="space-y-1">
+                    <label className="block font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                      Install Command
+                    </label>
+                    <input
+                      type="text"
+                      value={installCommand}
+                      onChange={(e) => setInstallCommand(e.target.value)}
+                      placeholder="npm install"
+                      className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                      Build Command
+                    </label>
+                    <input
+                      type="text"
+                      value={buildCommand}
+                      onChange={(e) => setBuildCommand(e.target.value)}
+                      placeholder="npm run build"
+                      className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                      Start Command
+                    </label>
+                    <input
+                      type="text"
+                      value={startCommand}
+                      onChange={(e) => setStartCommand(e.target.value)}
+                      placeholder="npm start or uvicorn main:app"
+                      className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                      Output Directory
+                    </label>
+                    <input
+                      type="text"
+                      value={outputDir}
+                      onChange={(e) => setOutputDir(e.target.value)}
+                      placeholder="dist or .next"
+                      className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                      Root Directory (Monorepo subfolder)
+                    </label>
+                    <input
+                      type="text"
+                      value={rootDir}
+                      onChange={(e) => setRootDir(e.target.value)}
+                      placeholder="./ or apps/web"
+                      className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                      App Listening Port
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={65535}
+                      value={port}
+                      onChange={(e) => setPort(e.target.value)}
+                      placeholder="3000"
+                      className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Database Connection (Optional) */}
+            <div className="border-t border-[var(--border-hairline)] pt-4 space-y-3">
+              <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                Connect Database (Private Network)
+              </label>
+              <div className="grid grid-cols-3 gap-2 font-mono text-xs">
+                {(
+                  [
+                    { id: "none", label: "None" },
+                    { id: "existing", label: "Connect Existing" },
+                    { id: "new", label: "Create New DB" },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setDbMode(opt.id)}
+                    className={`h-9 px-3 rounded-md border text-xs cursor-pointer transition-colors inline-flex items-center justify-center gap-1.5 ${
+                      dbMode === opt.id
+                        ? "border-[#10B981] bg-[#10B981]/10 text-[#10B981]"
+                        : "border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-muted)]"
+                    }`}
+                  >
+                    {opt.id !== "none" && <Database className="w-3.5 h-3.5" />}
+                    <span>{opt.label}</span>
+                  </button>
+                ))}
+              </div>
+
+              {dbMode === "existing" && (
+                <div>
+                  {existingDatabases.length === 0 ? (
+                    <p className="font-mono text-[11px] text-[var(--text-muted)]">
+                      No databases provisioned yet. Switch to &quot;Create New DB&quot; to provision one automatically.
+                    </p>
+                  ) : (
+                    <select
+                      value={selectedDbId}
+                      onChange={(e) => setSelectedDbId(e.target.value)}
+                      className="w-full h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                    >
+                      {existingDatabases.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.name} ({d.type})
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+              )}
+
+              {dbMode === "new" && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <input
+                    type="text"
+                    value={newDbName}
+                    onChange={(e) => setNewDbName(e.target.value)}
+                    placeholder={`${projectName || "online_shop"}_db`}
+                    className="h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                  />
+                  <select
+                    value={newDbType}
+                    onChange={(e) =>
+                      setNewDbType(e.target.value as "POSTGRES" | "REDIS" | "MYSQL" | "MONGODB")
+                    }
+                    className="h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                  >
+                    <option value="POSTGRES">PostgreSQL 16 (Private)</option>
+                    <option value="REDIS">Redis 7 (Private)</option>
+                    <option value="MYSQL">MySQL 8 (Private)</option>
+                    <option value="MONGODB">MongoDB 7 (Private)</option>
+                  </select>
+                </div>
+              )}
+            </div>
+
+            {/* Environment Variables */}
+            <div className="border-t border-[var(--border-hairline)] pt-4 space-y-3">
+              <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                Environment Variables
+              </label>
+
+              {envVars.length > 0 && (
+                <div className="rounded-md border border-[var(--border-hairline)] divide-y divide-[var(--border-hairline)]">
+                  {envVars.map((env, idx) => (
+                    <div
+                      key={`${env.key}-${idx}`}
+                      className="flex items-center justify-between px-3 py-2 font-mono text-xs"
+                    >
+                      <div className="truncate">
+                        <span className="text-[#10B981]">{env.key}</span>
+                        <span className="text-[var(--text-muted)]"> = </span>
+                        <span className="text-[var(--text-primary)]">{env.value}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => removeEnvVar(idx)}
+                        className="text-[var(--text-muted)] hover:text-rose-400 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={newKey}
+                  onChange={(e) => setNewKey(e.target.value)}
+                  placeholder="KEY"
+                  className="sm:w-1/3 h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                />
+                <input
+                  type="text"
+                  value={newValue}
+                  onChange={(e) => setNewValue(e.target.value)}
+                  placeholder="VALUE"
+                  className="flex-1 h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                />
+                <button
+                  type="button"
+                  onClick={addEnvVar}
+                  className="h-9 px-3 rounded-md semay-btn-secondary inline-flex items-center justify-center gap-1.5 text-xs font-mono cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="pt-2">
+              <button
+                type="submit"
+                disabled={submitting}
+                className="w-full h-11 rounded-md semay-btn-primary inline-flex items-center justify-center gap-2 text-xs font-semibold cursor-pointer disabled:opacity-50"
+              >
+                <span>{submitting ? "Provisioning Service..." : "Deploy Service"}</span>
+                {!submitting && <ArrowRight className="w-4 h-4" />}
+              </button>
+            </div>
+          </form>
         </div>
-      </div>
-    </div>
+        </div>
+      </PageContainer>
+    </ConsoleShell>
   );
 }

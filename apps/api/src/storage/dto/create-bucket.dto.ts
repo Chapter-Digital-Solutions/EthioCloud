@@ -4,7 +4,8 @@ export class CreateBucketDto {
   @IsString()
   @IsNotEmpty()
   @Matches(/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/, {
-    message: 'Bucket name must be 3-63 characters, lowercase letters, numbers, hyphens or dots',
+    message:
+      'Bucket name must be 3-63 characters, lowercase letters, numbers, hyphens or dots',
   })
   name: string;
 

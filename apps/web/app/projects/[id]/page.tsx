@@ -1,30 +1,45 @@
 "use client";
 
-import { useEffect, useState, use } from "react";
-import axios from "axios";
+import { useEffect, useState, use, useCallback, useRef } from "react";
 import Link from "next/link";
+import { io } from "socket.io-client";
 import {
-  ArrowLeft,
   RotateCw,
   History,
   GitBranch,
-  GitCommit,
   ExternalLink,
-  Shield,
-  Layers,
-  Clock,
-  CheckCircle2,
-  AlertCircle,
   Copy,
   Check,
   Terminal,
-  Webhook,
   Trash2,
   Plus,
-  Key,
   Eye,
-  EyeOff
+  EyeOff,
+  Globe,
+  Database,
+  AlertCircle,
+  Power,
+  Settings,
+  Cpu,
+  Server,
+  Save,
+  XCircle,
+  Sparkles,
+  Archive,
+  Tag,
+  Upload,
+  Scale,
+  X,
 } from "lucide-react";
+import { api, clearClientSessionStorage } from "../../../lib/api";
+import { ConsoleShell } from "../../../components/console/ConsoleShell";
+import { useOrgRole } from "../../../hooks/useOrgRole";
+import { formatRelativeTime } from "../../../lib/format";
+import { ProjectAnalyticsTab } from "../../../components/projects/ProjectAnalyticsTab";
+import { ProjectSpeedInsightsTab } from "../../../components/projects/ProjectSpeedInsightsTab";
+import { ProjectRuntimeLogsTab } from "../../../components/projects/ProjectRuntimeLogsTab";
+import { ProjectStorageTab } from "../../../components/projects/ProjectStorageTab";
+import { ProjectFirewallTab } from "../../../components/projects/ProjectFirewallTab";
 
 interface Deployment {
   id: string;
@@ -32,8 +47,11 @@ interface Deployment {
   commitHash: string | null;
   commitMessage: string | null;
   branch: string | null;
+  environment?: string | null;
+  prNumber?: number | null;
   url: string | null;
   buildLogs: string | null;
+  failureReason?: string | null;
   duration: number | null;
   createdAt: string;
 }
@@ -42,13 +60,47 @@ interface EnvVar {
   id: string;
   key: string;
   value?: string;
+  environment?: string;
   isSecret?: boolean;
+  masked?: boolean;
 }
 
 interface Project {
   id: string;
   name: string;
   framework: string;
+  gitRepoUrl?: string | null;
+  appType?: string;
+  branch?: string | null;
+  buildCommand?: string | null;
+  installCommand?: string | null;
+  startCommand?: string | null;
+  outputDirectory?: string | null;
+  rootDirectory?: string | null;
+  runtimeVersion?: string | null;
+  cpuLimit?: number;
+  memoryLimitMb?: number;
+  port?: number | null;
+  healthCheckPath?: string | null;
+  restartPolicy?: string | null;
+  webhookSecret?: string | null;
+  containerId?: string | null;
+  containerIds?: string[];
+  sourceType?: string | null;
+  archivedAt?: string | null;
+  tags?: string[];
+  replicas?: number;
+  minReplicas?: number;
+  maxReplicas?: number;
+  domains?: Array<{
+    id: string;
+    domain: string;
+    verified: boolean;
+    sslStatus: string;
+    verificationToken: string;
+    redirectTo?: string | null;
+    redirectStatusCode?: number | null;
+  }>;
   status: string;
   repositoryUrl: string | null;
   createdAt: string;
@@ -56,545 +108,2354 @@ interface Project {
   envVars: EnvVar[];
 }
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001/api/v1";
+interface DatabaseOption {
+  id: string;
+  name: string;
+  type: string;
+}
 
-export default function ProjectDashboard({ params }: { params: Promise<{ id: string }> }) {
+const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001/api/v1";
+const WS_URL = API_URL.replace(/\/api\/v1\/?$/, "");
+
+type TabKey =
+  | "overview"
+  | "deployments"
+  | "logs"
+  | "analytics"
+  | "speed"
+  | "storage"
+  | "firewall"
+  | "env"
+  | "domains"
+  | "settings";
+
+const PROJECT_SECTIONS: Array<{ id: TabKey; label: string }> = [
+  { id: "overview", label: "Overview" },
+  { id: "deployments", label: "Deployments" },
+  { id: "logs", label: "Runtime Logs" },
+  { id: "analytics", label: "Analytics" },
+  { id: "speed", label: "Speed Insights" },
+  { id: "storage", label: "Storage" },
+  { id: "firewall", label: "Firewall" },
+  { id: "env", label: "Env & Linking" },
+  { id: "domains", label: "Domains & SSL" },
+  { id: "settings", label: "Settings" },
+];
+
+function statusMeta(raw?: string) {
+  const s = (raw ?? "").toUpperCase();
+  if (s === "READY" || s === "LIVE" || s === "ACTIVE") {
+    return {
+      label: "LIVE",
+      dot: "bg-[#10B981]",
+      badge: "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]",
+    };
+  }
+  if (s === "BUILDING" || s === "PROVISIONING" || s === "DEPLOYING") {
+    return {
+      label: "BUILDING",
+      dot: "bg-[#F59E0B] animate-pulse",
+      badge: "border-[#F59E0B]/35 bg-[#F59E0B]/10 text-[#F59E0B]",
+    };
+  }
+  if (s === "QUEUED") {
+    return {
+      label: "QUEUED",
+      dot: "bg-[#F59E0B] animate-pulse",
+      badge: "border-[#F59E0B]/35 bg-[#F59E0B]/10 text-[#F59E0B]",
+    };
+  }
+  if (s === "CANCELLED") {
+    return {
+      label: "CANCELLED",
+      dot: "bg-zinc-400",
+      badge: "border-zinc-500/35 bg-zinc-500/10 text-zinc-400",
+    };
+  }
+  if (s === "STOPPED") {
+    return {
+      label: "STOPPED",
+      dot: "bg-zinc-500",
+      badge: "border-zinc-500/35 bg-zinc-500/10 text-zinc-400",
+    };
+  }
+  if (s === "ERROR" || s === "FAILED") {
+    return {
+      label: "FAILED",
+      dot: "bg-[#EF4444]",
+      badge: "border-[#EF4444]/35 bg-[#EF4444]/10 text-[#EF4444]",
+    };
+  }
+  return {
+    label: s || "IDLE",
+    dot: "bg-[var(--text-muted)]",
+    badge: "border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-muted)]",
+  };
+}
+
+export default function ProjectDashboard({
+  params,
+}: {
+  params: Promise<{ id: string }>;
+}) {
   const resolvedParams = use(params);
+  const { canMutate } = useOrgRole();
   const [project, setProject] = useState<Project | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [activeTab, setActiveTab] = useState<TabKey>("overview");
+
   const [redeploying, setRedeploying] = useState(false);
+  const [redeployingVersionId, setRedeployingVersionId] = useState<string | null>(null);
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
+  const [selectedDeploymentId, setSelectedDeploymentId] = useState<string | null>(null);
+  const selectedDeploymentIdRef = useRef<string | null>(null);
+  const [restarting, setRestarting] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [starting, setStarting] = useState(false);
   const [rollingBackId, setRollingBackId] = useState<string | null>(null);
-  const [copiedWebhook, setCopiedWebhook] = useState(false);
+  const [deletingProject, setDeletingProject] = useState(false);
+
+  // Settings states
+  const [settingName, setSettingName] = useState("");
+  const [settingFramework, setSettingFramework] = useState("nextjs");
+  const [settingAppType, setSettingAppType] = useState("BACKEND");
+  const [settingBranch, setSettingBranch] = useState("main");
+  const [settingRuntimeVersion, setSettingRuntimeVersion] = useState("node:20");
+  const [settingBuildCmd, setSettingBuildCmd] = useState("");
+  const [settingInstallCmd, setSettingInstallCmd] = useState("");
+  const [settingStartCmd, setSettingStartCmd] = useState("");
+  const [settingOutputDir, setSettingOutputDir] = useState("");
+  const [settingRootDir, setSettingRootDir] = useState("");
+  const [settingCpuLimit, setSettingCpuLimit] = useState(0.5);
+  const [settingMemoryLimitMb, setSettingMemoryLimitMb] = useState(512);
+  const [settingPort, setSettingPort] = useState(3000);
+  const [settingHealthCheckPath, setSettingHealthCheckPath] = useState("/");
+  const [settingRestartPolicy, setSettingRestartPolicy] = useState("unless-stopped");
+  const [savingSettings, setSavingSettings] = useState(false);
+
+  const [liveLogs, setLiveLogs] = useState<string>("");
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
   const [newEnvKey, setNewEnvKey] = useState("");
   const [newEnvVal, setNewEnvVal] = useState("");
+  const [newEnvEnv, setNewEnvEnv] = useState<
+    "ALL" | "DEVELOPMENT" | "PRODUCTION" | "PREVIEW"
+  >("ALL");
   const [savingEnv, setSavingEnv] = useState(false);
+  const [showWebhookSecret, setShowWebhookSecret] = useState(false);
   const [showEnvValues, setShowEnvValues] = useState<Record<string, boolean>>({});
-  const [deletingProject, setDeletingProject] = useState(false);
+
+  const [allProjects, setAllProjects] = useState<Array<{ id: string; name: string }>>([]);
+  const [linkTargetId, setLinkTargetId] = useState("");
+  const [linkingService, setLinkingService] = useState(false);
+
+  const [databases, setDatabases] = useState<DatabaseOption[]>([]);
+  const [selectedDbId, setSelectedDbId] = useState("");
+  const [attachingDb, setAttachingDb] = useState(false);
+
+  const [newDomain, setNewDomain] = useState("");
+  const [addingDomain, setAddingDomain] = useState(false);
+  const [editingRedirectDomainId, setEditingRedirectDomainId] = useState<string | null>(null);
+  const [redirectTargetInput, setRedirectTargetInput] = useState("");
+  const [redirectStatusInput, setRedirectStatusInput] = useState<301 | 302>(301);
+  const [savingRedirect, setSavingRedirect] = useState(false);
+  const [actionMsg, setActionMsg] = useState("");
+  const [newTagInput, setNewTagInput] = useState("");
+  const [savingTag, setSavingTag] = useState(false);
+  const [archiving, setArchiving] = useState(false);
+  const [scalingTarget, setScalingTarget] = useState(1);
+  const [scalingMin, setScalingMin] = useState(1);
+  const [scalingMax, setScalingMax] = useState(5);
+  const [scalingBusy, setScalingBusy] = useState(false);
+  const [scalingInfo, setScalingInfo] = useState<{
+    healthyReplicas: number;
+    loadBalancer?: { provider: string; policy: string; activeHealthChecks: boolean };
+    instances?: Array<{ containerId: string; running: boolean; port: number | null }>;
+    architectureNotes?: string[];
+  } | null>(null);
+  const [uploadingZip, setUploadingZip] = useState(false);
+  const scalingInitializedRef = useRef(false);
+  const settingsDirtyRef = useRef(false);
 
   const webhookUrl = `${API_URL}/github/webhook`;
 
-  const fetchProject = async () => {
-    const token = localStorage.getItem("token");
-    if (!token) {
+  const fetchProject = useCallback(async () => {
+    const user = localStorage.getItem("user");
+    if (!user) {
       window.location.href = "/login";
       return;
     }
     try {
-      const res = await axios.get(`${API_URL}/projects/${resolvedParams.id}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      setProject(res.data);
-    } catch (err: any) {
-      setError(err.response?.data?.message || "Failed to load project details");
+      const res = await api.get(`/projects/${resolvedParams.id}`);
+      const proj: Project = res.data;
+      setProject(proj);
+      if (!settingsDirtyRef.current) {
+        setSettingName(proj.name || "");
+        setSettingFramework(proj.framework || "nextjs");
+        setSettingAppType(proj.appType || "BACKEND");
+        setSettingBranch(proj.branch || "main");
+        setSettingRuntimeVersion(proj.runtimeVersion || "node:20");
+        setSettingBuildCmd(proj.buildCommand || "");
+        setSettingInstallCmd(proj.installCommand || "");
+        setSettingStartCmd(proj.startCommand || "");
+        setSettingOutputDir(proj.outputDirectory || "");
+        setSettingRootDir(proj.rootDirectory || "");
+        setSettingCpuLimit(proj.cpuLimit || 0.5);
+        setSettingMemoryLimitMb(proj.memoryLimitMb || 512);
+        setSettingPort(proj.port || 3000);
+        setSettingHealthCheckPath(proj.healthCheckPath || "/");
+        setSettingRestartPolicy(proj.restartPolicy || "unless-stopped");
+      }
+      if (!scalingInitializedRef.current) {
+        scalingInitializedRef.current = true;
+        setScalingTarget(proj.replicas ?? 1);
+        setScalingMin(proj.minReplicas ?? 1);
+        setScalingMax(proj.maxReplicas ?? 5);
+      }
+      api
+        .get(`/projects/${resolvedParams.id}/scaling`)
+        .then((sRes) => {
+          if (sRes.data) setScalingInfo(sRes.data);
+        })
+        .catch(() => {});
+      const targetDep = selectedDeploymentIdRef.current
+        ? proj?.deployments?.find((d) => d.id === selectedDeploymentIdRef.current)
+        : proj?.deployments?.[0];
+      if (targetDep?.buildLogs) {
+        setLiveLogs((prev) =>
+          targetDep.buildLogs &&
+          (selectedDeploymentIdRef.current
+            ? targetDep.buildLogs !== prev
+            : targetDep.buildLogs.length >= prev.length)
+            ? targetDep.buildLogs
+            : prev,
+        );
+      } else if (targetDep?.id && !selectedDeploymentIdRef.current) {
+        api
+          .get(`/deployments/${targetDep.id}/logs`)
+          .then((logRes) => {
+            if (
+              !selectedDeploymentIdRef.current &&
+              typeof logRes.data?.logs === "string" &&
+              logRes.data.logs.length > 0
+            ) {
+              setLiveLogs(logRes.data.logs);
+            }
+          })
+          .catch(() => { });
+      }
+    } catch (err: unknown) {
+      const e = err as { response?: { status?: number; data?: { message?: string } } };
+      if (e.response?.status === 401) {
+        clearClientSessionStorage();
+        window.location.href = "/login";
+        return;
+      }
+      setError(e.response?.data?.message || "Failed to load project details.");
     } finally {
       setLoading(false);
     }
-  };
+  }, [resolvedParams.id]);
 
   useEffect(() => {
     fetchProject();
-    const interval = setInterval(fetchProject, 3000);
-    return () => clearInterval(interval);
-  }, [resolvedParams.id]);
+    api
+      .get("/projects")
+      .then((res) => {
+        if (Array.isArray(res.data)) {
+          const others = res.data.filter(
+            (p: { id: string }) => p.id !== resolvedParams.id,
+          );
+          setAllProjects(others);
+          if (others.length > 0) setLinkTargetId(others[0].id);
+        }
+      })
+      .catch(() => { });
 
-  const handleRedeploy = async () => {
-    if (!project || redeploying) return;
-    const token = localStorage.getItem("token");
-    setRedeploying(true);
+    api
+      .get("/databases")
+      .then((res) => {
+        if (Array.isArray(res.data)) {
+          setDatabases(res.data);
+          if (res.data.length > 0) setSelectedDbId(res.data[0].id);
+        }
+      })
+      .catch(() => { });
+
+    const interval = setInterval(fetchProject, 5000);
+    return () => clearInterval(interval);
+  }, [resolvedParams.id, fetchProject]);
+
+  const latestDeploymentId = project?.deployments?.[0]?.id;
+  const activeDeploymentId = selectedDeploymentId || latestDeploymentId;
+  const activeDeployment =
+    project?.deployments?.find((d) => d.id === activeDeploymentId) ||
+    project?.deployments?.[0];
+
+  useEffect(() => {
+    if (!activeDeploymentId) return;
+    const socket = io(`${WS_URL}/deployments`, { withCredentials: true });
+    socket.emit("join", { deploymentId: activeDeploymentId });
+
+    socket.on(
+      "deployment:log",
+      (payload: { deploymentId: string; line: string }) => {
+        if (payload.deploymentId === activeDeploymentId) {
+          setLiveLogs((prev) => (prev ? `${prev}\n${payload.line}` : payload.line));
+        }
+      },
+    );
+
+    socket.on("deployment:status", () => {
+      fetchProject();
+    });
+
+    return () => {
+      socket.disconnect();
+    };
+  }, [activeDeploymentId, fetchProject]);
+
+  const copyValue = (text: string, id: string) => {
+    navigator.clipboard.writeText(text);
+    setCopiedKey(id);
+    setTimeout(() => setCopiedKey(null), 2000);
+  };
+
+  const handleSelectDeploymentLogs = async (dep: Deployment) => {
+    selectedDeploymentIdRef.current = dep.id;
+    setSelectedDeploymentId(dep.id);
+    if (dep.buildLogs) {
+      setLiveLogs(dep.buildLogs);
+    } else {
+      try {
+        const res = await api.get(`/deployments/${dep.id}/logs`);
+        if (typeof res.data?.logs === "string") {
+          setLiveLogs(res.data.logs);
+        }
+      } catch { }
+    }
+  };
+
+  const handleSwitchToLatest = () => {
+    selectedDeploymentIdRef.current = null;
+    setSelectedDeploymentId(null);
+    const latest = project?.deployments?.[0];
+    if (latest?.buildLogs) {
+      setLiveLogs(latest.buildLogs);
+    }
+  };
+
+  const handleCancelDeployment = async (depId: string) => {
+    if (cancellingId) return;
+    setCancellingId(depId);
+    setActionMsg("");
     try {
-      await axios.post(
-        `${API_URL}/deployments/project/${project.id}`,
-        {
-          branch: project.deployments?.[0]?.branch || "main",
-          commitMessage: "Manual Redeploy from Dashboard",
-        },
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
+      await api.post(`/deployments/${depId}/cancel`);
+      setActionMsg("Deployment cancellation requested.");
       await fetchProject();
-    } catch (err: any) {
-      alert(err.response?.data?.message || "Failed to trigger deployment");
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      setError(msg || "Failed to cancel deployment.");
+    } finally {
+      setCancellingId(null);
+    }
+  };
+
+  const handleRedeployVersion = async (depId: string) => {
+    if (redeployingVersionId) return;
+    setRedeployingVersionId(depId);
+    setActionMsg("");
+    try {
+      await api.post(`/deployments/${depId}/redeploy`);
+      setActionMsg("Redeployment queued.");
+      await fetchProject();
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      setError(msg || "Failed to redeploy version.");
+    } finally {
+      setRedeployingVersionId(null);
+    }
+  };
+
+  const handleDeployEnvironment = async (env: "PRODUCTION" | "PREVIEW") => {
+    if (!project || redeploying) return;
+    setRedeploying(true);
+    setActionMsg("");
+    try {
+      await api.post(`/deployments/project/${project.id}`, {
+        branch: project.branch || "main",
+        environment: env,
+        commitMessage: `Manual ${env} deployment from Console`,
+      });
+      setActionMsg(`${env} deployment queued.`);
+      await fetchProject();
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      setError(msg || "Failed to trigger deployment.");
     } finally {
       setRedeploying(false);
     }
   };
 
+  const handleRedeploy = async () => {
+    if (!project || redeploying) return;
+    setRedeploying(true);
+    setActionMsg("");
+    try {
+      await api.post(`/deployments/project/${project.id}`, {
+        branch: project.deployments?.[0]?.branch || project.branch || "main",
+        commitMessage: "Manual Redeploy from Console",
+        environment: "PRODUCTION",
+      });
+      setActionMsg("Redeployment triggered.");
+      await fetchProject();
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      setError(msg || "Failed to trigger deployment.");
+    } finally {
+      setRedeploying(false);
+    }
+  };
+
+  const handleRestart = async () => {
+    if (!project || restarting) return;
+    setRestarting(true);
+    setActionMsg("");
+    try {
+      await api.post(`/projects/${project.id}/restart`);
+      setActionMsg("Container restart initiated.");
+      await fetchProject();
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      setError(msg || "Failed to restart container.");
+    } finally {
+      setRestarting(false);
+    }
+  };
+
+  const handleStop = async () => {
+    if (!project || stopping) return;
+    setStopping(true);
+    setActionMsg("");
+    try {
+      await api.post(`/projects/${project.id}/stop`);
+      setActionMsg("Application stopped.");
+      await fetchProject();
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      setError(msg || "Failed to stop application.");
+    } finally {
+      setStopping(false);
+    }
+  };
+
+  const handleStart = async () => {
+    if (!project || starting) return;
+    setStarting(true);
+    setActionMsg("");
+    try {
+      await api.post(`/projects/${project.id}/start`);
+      setActionMsg("Application starting...");
+      await fetchProject();
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      setError(msg || "Failed to start application.");
+    } finally {
+      setStarting(false);
+    }
+  };
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!project || savingSettings) return;
+    setSavingSettings(true);
+    setError("");
+    setActionMsg("");
+    try {
+      await api.patch(`/projects/${project.id}`, {
+        name: settingName.trim(),
+        framework: settingFramework,
+        appType: settingAppType,
+        branch: settingBranch.trim() || "main",
+        runtimeVersion: settingRuntimeVersion,
+        buildCommand: settingBuildCmd,
+        installCommand: settingInstallCmd,
+        startCommand: settingStartCmd,
+        outputDirectory: settingOutputDir,
+        rootDirectory: settingRootDir,
+        cpuLimit: Number(settingCpuLimit),
+        memoryLimitMb: Number(settingMemoryLimitMb),
+        port: Number(settingPort),
+        healthCheckPath: settingHealthCheckPath.trim() || "/",
+        restartPolicy: settingRestartPolicy,
+      });
+      settingsDirtyRef.current = false;
+      setActionMsg("Application settings saved successfully.");
+      await fetchProject();
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      setError(msg || "Failed to save application settings.");
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
   const handleRollback = async (deploymentId: string) => {
     if (rollingBackId) return;
-    const token = localStorage.getItem("token");
     setRollingBackId(deploymentId);
     try {
-      await axios.post(
-        `${API_URL}/deployments/${deploymentId}/rollback`,
-        {},
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
+      await api.post(`/deployments/${deploymentId}/rollback`, {});
+      setActionMsg("Rollback initiated.");
       await fetchProject();
-    } catch (err: any) {
-      alert(err.response?.data?.message || "Rollback failed");
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      setError(msg || "Rollback failed.");
     } finally {
       setRollingBackId(null);
-    }
-  };
-
-  const handleCopyWebhook = () => {
-    navigator.clipboard.writeText(webhookUrl);
-    setCopiedWebhook(true);
-    setTimeout(() => setCopiedWebhook(false), 2000);
-  };
-
-  const handleAddEnvVar = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newEnvKey.trim() || !newEnvVal.trim() || !project) return;
-    setSavingEnv(true);
-    const token = localStorage.getItem("token") || localStorage.getItem("access_token");
-    try {
-      await axios.post(
-        `${API_URL}/projects/${project.id}/env`,
-        { key: newEnvKey.trim(), value: newEnvVal.trim(), isSecret: true },
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
-      setNewEnvKey("");
-      setNewEnvVal("");
-      await fetchProject();
-    } catch (err: any) {
-      alert(err.response?.data?.message || "Failed to save environment variable");
-    } finally {
-      setSavingEnv(false);
-    }
-  };
-
-  const handleDeleteEnvVar = async (key: string) => {
-    if (!project || !confirm(`Remove environment variable '${key}'?`)) return;
-    const token = localStorage.getItem("token") || localStorage.getItem("access_token");
-    try {
-      await axios.delete(`${API_URL}/projects/${project.id}/env/${encodeURIComponent(key)}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      await fetchProject();
-    } catch (err: any) {
-      alert(err.response?.data?.message || "Failed to remove environment variable");
     }
   };
 
   const handleDeleteProject = async () => {
     if (!project) return;
     const confirmName = prompt(
-      `⚠️ Are you sure you want to permanently delete project '${project.name}'?\nType "${project.name}" to confirm:`
+      `Permanently delete '${project.name}'? Type "${project.name}" to confirm:`,
     );
-    if (confirmName !== project.name) {
-      if (confirmName !== null) alert("Project name did not match. Deletion cancelled.");
-      return;
-    }
+    if (confirmName !== project.name) return;
     setDeletingProject(true);
-    const token = localStorage.getItem("token") || localStorage.getItem("access_token");
     try {
-      await axios.delete(`${API_URL}/projects/${project.id}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      await api.delete(`/projects/${project.id}`);
       window.location.href = "/dashboard";
-    } catch (err: any) {
-      alert(err.response?.data?.message || "Failed to delete project");
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      setError(msg || "Failed to delete project.");
       setDeletingProject(false);
     }
   };
 
-  if (loading) {
-    return (
-      <div className="min-h-screen flex flex-col justify-center items-center bg-[#070c18] text-white">
-        <div className="w-10 h-10 rounded-full border-2 border-blue-500/20 border-t-blue-500 animate-spin" />
-        <p className="mt-4 text-xs font-semibold text-slate-400 tracking-wider">
-          Loading project...
-        </p>
-      </div>
-    );
-  }
+  const handleAddEnvVar = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newEnvKey.trim() || !newEnvVal.trim() || !project) return;
+    setSavingEnv(true);
+    try {
+      await api.post(`/projects/${project.id}/env`, {
+        key: newEnvKey.trim(),
+        value: newEnvVal.trim(),
+        isSecret: true,
+        environment: newEnvEnv,
+      });
+      setNewEnvKey("");
+      setNewEnvVal("");
+      await fetchProject();
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      setError(msg || "Failed to save environment variable.");
+    } finally {
+      setSavingEnv(false);
+    }
+  };
 
-  if (error || !project) {
-    return (
-      <div className="min-h-screen flex flex-col justify-center items-center bg-[#070c18] text-slate-300">
-        <AlertCircle className="w-12 h-12 text-amber-400 mb-3" />
-        <p className="text-base font-semibold mb-4">{error || "Project not found"}</p>
-        <Link
-          href="/dashboard"
-          className="bg-blue-600 hover:bg-blue-500 text-white px-5 py-2.5 rounded-xl text-xs font-bold transition shadow-lg shadow-blue-600/30"
-        >
-          Back to Dashboard
-        </Link>
-      </div>
-    );
-  }
+  const handleDeleteEnvVar = async (key: string, environment?: string) => {
+    const scopeLabel = environment ? ` (${environment})` : "";
+    if (!project || !confirm(`Remove environment variable '${key}'${scopeLabel}?`)) return;
+    try {
+      const qs = environment
+        ? `?environment=${encodeURIComponent(environment)}`
+        : "";
+      await api.delete(
+        `/projects/${project.id}/env/${encodeURIComponent(key)}${qs}`,
+      );
+      await fetchProject();
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      setError(msg || "Failed to remove environment variable.");
+    }
+  };
 
-  const latestDeployment = project.deployments?.[0];
+  const handleAttachDb = async () => {
+    if (!project || !selectedDbId) return;
+    setAttachingDb(true);
+    try {
+      const res = await api.post(`/databases/${selectedDbId}/attach`, {
+        projectId: project.id,
+      });
+      setActionMsg(res.data?.message || "Database attached to environment.");
+      await fetchProject();
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      setError(msg || "Failed to attach database.");
+    } finally {
+      setAttachingDb(false);
+    }
+  };
+
+  const handleAddDomain = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!project || !newDomain.trim()) return;
+    setAddingDomain(true);
+    try {
+      await api.post(`/domains/project/${project.id}`, {
+        domain: newDomain.trim().toLowerCase(),
+      });
+      setNewDomain("");
+      await fetchProject();
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      setError(msg || "Failed to add domain.");
+    } finally {
+      setAddingDomain(false);
+    }
+  };
+
+  const handleAddTag = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!project || !newTagInput.trim() || savingTag) return;
+    setSavingTag(true);
+    setError("");
+    try {
+      await api.post(`/projects/${project.id}/tags`, { tag: newTagInput.trim() });
+      setNewTagInput("");
+      await fetchProject();
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      setError(msg || "Failed to add tag.");
+    } finally {
+      setSavingTag(false);
+    }
+  };
+
+  const handleRemoveTag = async (tag: string) => {
+    if (!project || savingTag) return;
+    setSavingTag(true);
+    setError("");
+    try {
+      await api.delete(`/projects/${project.id}/tags/${encodeURIComponent(tag)}`);
+      await fetchProject();
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      setError(msg || "Failed to remove tag.");
+    } finally {
+      setSavingTag(false);
+    }
+  };
+
+  const handleToggleArchive = async () => {
+    if (!project || archiving) return;
+    setArchiving(true);
+    setError("");
+    setActionMsg("");
+    try {
+      const isArchived = Boolean(project.archivedAt);
+      const res = await api.post(
+        `/projects/${project.id}/${isArchived ? "unarchive" : "archive"}`,
+      );
+      setActionMsg(
+        res.data?.message ||
+          (isArchived ? "Project unarchived." : "Project archived cleanly."),
+      );
+      await fetchProject();
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      setError(msg || "Failed to update archive state.");
+    } finally {
+      setArchiving(false);
+    }
+  };
+
+  const handleScaleProject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!project || scalingBusy) return;
+    setScalingBusy(true);
+    setError("");
+    setActionMsg("");
+    try {
+      const res = await api.post(`/projects/${project.id}/scale`, {
+        replicas: Number(scalingTarget),
+        minReplicas: Number(scalingMin),
+        maxReplicas: Number(scalingMax),
+      });
+      setActionMsg(
+        res.data?.scaledLive
+          ? `Scaled live containers to ${res.data.replicas} replica(s) behind Caddy round-robin.`
+          : res.data?.message || "Replica scaling settings saved.",
+      );
+      await fetchProject();
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      setError(msg || "Failed to scale replicas.");
+    } finally {
+      setScalingBusy(false);
+    }
+  };
+
+  const handleArchiveRedeploy = async (file: File | null) => {
+    if (!project || !file || uploadingZip) return;
+    setUploadingZip(true);
+    setError("");
+    setActionMsg("");
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      form.append("commitMessage", `Archive update: ${file.name}`);
+      await api.post(`/deployments/project/${project.id}/archive`, form, {
+        headers: { "Content-Type": "multipart/form-data" },
+      });
+      setActionMsg(`Uploaded '${file.name}' and queued deployment.`);
+      await fetchProject();
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      setError(msg || "Failed to deploy uploaded archive.");
+    } finally {
+      setUploadingZip(false);
+    }
+  };
+
+  const latestDeploy = project?.deployments?.[0];
+  const effectiveStatus =
+    project?.archivedAt || (project?.status || "").toUpperCase() === "ARCHIVED"
+      ? "ARCHIVED"
+      : (project?.status || "").toUpperCase() === "STOPPED"
+        ? "STOPPED"
+        : (latestDeploy?.status ?? project?.status);
+  const st = statusMeta(effectiveStatus);
+  const baseDomain = process.env.NEXT_PUBLIC_APP_BASE_DOMAIN;
+  const projectSlug = project ? project.name.toLowerCase().replace(/[^a-z0-9-]/g, "-") : "";
+  const liveUrl =
+    latestDeploy?.url ||
+    (project
+      ? baseDomain
+        ? `https://${projectSlug}.${baseDomain}`
+        : `http://${projectSlug}.localhost:8080`
+      : "");
 
   return (
-    <div className="min-h-screen bg-[#070c18] text-slate-100 py-8 px-4 sm:px-6 lg:px-8 font-sans antialiased">
-      <div className="max-w-7xl mx-auto space-y-6">
-        
-        {/* Navigation Breadcrumb & Actions */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-slate-800/80">
-          <div className="flex items-center gap-4">
-            <Link
-              href="/dashboard"
-              className="p-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-400 hover:text-white transition"
-              title="Back to Dashboard"
-            >
-              <ArrowLeft className="w-4 h-4" />
-            </Link>
-            <div>
-              <div className="flex items-center gap-3">
-                <h1 className="text-2xl font-bold text-white tracking-tight">{project.name}</h1>
-                <span className="bg-blue-600/10 border border-blue-500/20 text-blue-400 text-[10px] uppercase font-bold px-2.5 py-0.5 rounded-full">
-                  {project.framework}
-                </span>
-                <span className="bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-[10px] uppercase font-bold px-2 py-0.5 rounded-full">
-                  {project.status}
-                </span>
-              </div>
-              {latestDeployment?.url && (
-                <a
-                  href={latestDeployment.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-xs text-blue-400 hover:text-blue-300 font-semibold mt-1 inline-flex items-center gap-1.5 transition"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  {latestDeployment.url}
-                </a>
-              )}
-            </div>
-          </div>
-
-          {/* Action Buttons */}
-          <div className="flex items-center gap-3">
-            {latestDeployment?.url && (
-              <a
-                href={latestDeployment.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs shadow-lg shadow-emerald-600/30 transition cursor-pointer"
-              >
-                <span>Open Live App</span>
-                <ExternalLink className="w-3.5 h-3.5" />
-              </a>
-            )}
-            <button
-              onClick={handleRedeploy}
-              disabled={redeploying || latestDeployment?.status === "BUILDING"}
-              className="flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-semibold text-xs shadow-lg shadow-blue-600/30 transition cursor-pointer"
-            >
-              <RotateCw className={`w-3.5 h-3.5 ${redeploying ? "animate-spin" : ""}`} />
-              <span>{redeploying ? "Deploying..." : "Redeploy"}</span>
-            </button>
-            <Link
-              href="/dashboard"
-              className="px-4 py-2 rounded-xl border border-slate-800 bg-slate-900/60 hover:bg-slate-800/60 text-slate-300 text-xs font-semibold transition"
-            >
-              Console
-            </Link>
-            <button
-              onClick={handleDeleteProject}
-              disabled={deletingProject}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-xl border border-red-500/30 bg-red-500/10 hover:bg-red-500/20 text-red-400 text-xs font-semibold transition cursor-pointer"
-              title="Delete Project"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>{deletingProject ? "Deleting..." : "Delete"}</span>
-            </button>
-          </div>
+    <ConsoleShell
+      breadcrumb={project ? `projects / ${project.name}` : "projects"}
+      projectNav={
+        project
+          ? {
+            projectName: project.name,
+            projectStatus: st.label,
+            activeSection: activeTab,
+            onSelectSection: (sec) => setActiveTab(sec as TabKey),
+            sections: PROJECT_SECTIONS,
+          }
+          : undefined
+      }
+    >
+      {loading ? (
+        <div className="space-y-6">
+          <div className="h-10 w-64 rounded-sm bg-[var(--bg-elevated)] animate-pulse" />
+          <div className="h-64 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] animate-pulse" />
         </div>
-
-        {/* Main Grid: 2 Columns */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          
-          {/* Left Column: Latest Status & Build Logs */}
-          <div className="lg:col-span-8 space-y-6">
-            
-            {/* Latest Deployment Summary Card */}
-            <div className="bg-[#0b1325] border border-slate-800/80 rounded-2xl p-5 shadow-xl space-y-4">
-              <div className="flex items-center justify-between">
-                <h2 className="text-sm font-bold text-white tracking-tight flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                  Latest Deployment Overview
-                </h2>
-                {latestDeployment && (
-                  <span className="text-[11px] text-slate-400 font-mono">
-                    {new Date(latestDeployment.createdAt).toLocaleTimeString()}
+      ) : !project ? (
+        <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-8 space-y-4">
+          <p className="font-mono text-xs text-rose-400">
+            {error || "Project not found."}
+          </p>
+          <Link
+            href="/dashboard"
+            className="inline-flex h-9 px-4 rounded-md semay-btn-secondary items-center text-xs font-mono"
+          >
+            &larr; Back to Overview
+          </Link>
+        </div>
+      ) : (
+        <div className="space-y-8">
+          {/* Header */}
+          <section className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-6 border-b border-[var(--border-hairline)]">
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border font-mono text-[11px] ${st.badge}`}
+                >
+                  <span className={`w-1.5 h-1.5 rounded-full ${st.dot}`} />
+                  <span>{st.label}</span>
+                </span>
+                <span className="font-mono text-[11px] px-2 py-0.5 rounded-md border border-[var(--border-hairline)] text-[var(--text-muted)]">
+                  {project.appType || "BACKEND"} · {project.framework}
+                </span>
+                {project.port && (
+                  <span className="font-mono text-[11px] px-2 py-0.5 rounded-md border border-[var(--border-hairline)] text-[var(--text-muted)]">
+                    Port: {project.port}
+                  </span>
+                )}
+                {project.healthCheckPath && project.healthCheckPath !== "/" && (
+                  <span className="font-mono text-[11px] px-2 py-0.5 rounded-md border border-[var(--border-hairline)] text-[var(--text-muted)]">
+                    Health: {project.healthCheckPath}
                   </span>
                 )}
               </div>
 
-              {latestDeployment ? (
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div className="p-3.5 rounded-xl bg-slate-900/60 border border-slate-800/80">
-                    <p className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">Status</p>
-                    <div className="flex items-center gap-2 mt-1.5">
-                      <span className={`w-2 h-2 rounded-full ${
-                        latestDeployment.status === "READY" ? "bg-emerald-400 animate-pulse" :
-                        latestDeployment.status === "BUILDING" ? "bg-blue-400 animate-ping" :
-                        "bg-amber-400"
-                      }`} />
-                      <span className="text-xs font-bold text-white uppercase">{latestDeployment.status}</span>
-                    </div>
-                  </div>
+              <h1
+                className="font-display font-bold tracking-tight text-[var(--text-primary)]"
+                style={{
+                  fontSize: "clamp(1.75rem, 3vw, 2.35rem)",
+                  letterSpacing: "-0.03em",
+                }}
+              >
+                {project.name}
+              </h1>
 
-                  <div className="p-3.5 rounded-xl bg-slate-900/60 border border-slate-800/80">
-                    <p className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">Branch & Commit</p>
-                    <p className="text-xs font-bold text-white mt-1.5 font-mono flex items-center gap-1 truncate">
-                      <GitBranch className="w-3.5 h-3.5 text-blue-400" />
-                      {latestDeployment.branch || "main"} · {latestDeployment.commitHash || "HEAD"}
-                    </p>
-                    <p className="text-[11px] text-slate-400 mt-1 truncate">
-                      {latestDeployment.commitMessage || "No commit message"}
-                    </p>
-                  </div>
-
-                  <div className="p-3.5 rounded-xl bg-slate-900/60 border border-slate-800/80">
-                    <p className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">Build Duration</p>
-                    <p className="text-xs font-bold text-white mt-1.5 flex items-center gap-1.5 font-mono">
-                      <Clock className="w-3.5 h-3.5 text-slate-400" />
-                      {latestDeployment.duration ? `${latestDeployment.duration} seconds` : "In progress..."}
-                    </p>
-                  </div>
-                </div>
-              ) : (
-                <p className="text-xs text-slate-400">No deployments yet.</p>
-              )}
+              <a
+                href={liveUrl.startsWith("http") ? liveUrl : `https://${liveUrl}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 font-mono text-xs text-[#10B981] hover:underline"
+              >
+                <span>{liveUrl}</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
             </div>
 
-            {/* Build Logs Terminal Console */}
-            <div className="bg-[#0b1325] border border-slate-800/80 rounded-2xl p-5 shadow-xl space-y-3">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <Terminal className="w-4 h-4 text-blue-400" />
-                  <h3 className="text-sm font-bold text-white tracking-tight">Real-Time Build & Deploy Logs</h3>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                  <span className="text-[11px] font-mono text-slate-400">Live stream</span>
-                </div>
-              </div>
+            {canMutate ? (
+              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                {project.status === "STOPPED" ? (
+                  <button
+                    type="button"
+                    onClick={handleStart}
+                    disabled={starting}
+                    className="h-9 px-3.5 rounded-md semay-btn-primary inline-flex items-center gap-2 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    <Power className="w-3.5 h-3.5" />
+                    <span>{starting ? "Starting..." : "Start Application"}</span>
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleRedeploy}
+                      disabled={redeploying}
+                      className="h-9 px-3.5 rounded-md semay-btn-primary inline-flex items-center gap-2 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      <RotateCw className={`w-3.5 h-3.5 ${redeploying ? "animate-spin" : ""}`} />
+                      <span>{redeploying ? "Deploying..." : "Redeploy"}</span>
+                    </button>
 
-              <div className="bg-[#050811] border border-slate-800/90 rounded-xl p-4 font-mono text-xs text-slate-300 h-80 overflow-y-auto whitespace-pre-wrap leading-relaxed shadow-inner">
-                {latestDeployment?.buildLogs || "[INFO] Awaiting build pipeline initialization..."}
-              </div>
-            </div>
+                    <button
+                      type="button"
+                      onClick={() => handleDeployEnvironment("PREVIEW")}
+                      disabled={redeploying}
+                      className="h-9 px-3 rounded-md border border-purple-500/35 bg-[#10B981]/10 text-[#10B981] hover:bg-purple-500/20 inline-flex items-center gap-1.5 text-xs font-mono cursor-pointer disabled:opacity-50"
+                      title="Deploy an isolated preview environment"
+                    >
+                      <GitBranch className="w-3.5 h-3.5" />
+                      <span>Deploy Preview</span>
+                    </button>
 
-            {/* Deployment History Table with Rollback */}
-            <div className="bg-[#0b1325] border border-slate-800/80 rounded-2xl p-5 shadow-xl space-y-4">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <History className="w-4 h-4 text-purple-400" />
-                  <h3 className="text-sm font-bold text-white tracking-tight">Deployment History</h3>
-                </div>
-                <span className="text-xs text-slate-400">{project.deployments.length} deployments</span>
-              </div>
+                    {(latestDeploy?.status === "BUILDING" || latestDeploy?.status === "QUEUED") && (
+                      <button
+                        type="button"
+                        onClick={() => handleCancelDeployment(latestDeploy.id)}
+                        disabled={cancellingId === latestDeploy.id}
+                        className="h-9 px-3 rounded-md border border-rose-500/40 bg-rose-500/10 text-rose-400 hover:bg-rose-500/20 inline-flex items-center gap-1.5 text-xs font-mono cursor-pointer disabled:opacity-50"
+                      >
+                        <XCircle className="w-3.5 h-3.5" />
+                        <span>{cancellingId === latestDeploy.id ? "Cancelling..." : "Cancel Deploy"}</span>
+                      </button>
+                    )}
 
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs border-collapse">
-                  <thead>
-                    <tr className="border-b border-slate-800 text-[10px] font-semibold text-slate-400 uppercase tracking-wider">
-                      <th className="pb-2.5">Commit</th>
-                      <th className="pb-2.5">Branch</th>
-                      <th className="pb-2.5">Status</th>
-                      <th className="pb-2.5">Date</th>
-                      <th className="pb-2.5 text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800/60">
-                    {project.deployments.map((dep, idx) => (
-                      <tr key={dep.id} className="hover:bg-slate-800/30 transition">
-                        <td className="py-3">
-                          <div className="flex items-center gap-2">
-                            <span className="font-mono text-blue-400 font-semibold">{dep.commitHash || "head"}</span>
-                            <span className="text-slate-300 truncate max-w-[180px]">{dep.commitMessage}</span>
-                            {idx === 0 && (
-                              <span className="text-[9px] bg-blue-600/20 text-blue-400 border border-blue-500/30 px-1.5 py-0.5 rounded font-bold uppercase">
-                                Current
-                              </span>
-                            )}
-                          </div>
-                        </td>
-                        <td className="py-3 font-mono text-slate-400">{dep.branch || "main"}</td>
-                        <td className="py-3">
-                          <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                            dep.status === "READY" ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30" :
-                            dep.status === "BUILDING" ? "bg-blue-500/15 text-blue-400 border border-blue-500/30" :
-                            "bg-amber-500/15 text-amber-400 border border-amber-500/30"
-                          }`}>
-                            {dep.status}
-                          </span>
-                        </td>
-                        <td className="py-3 text-slate-400 text-[11px]">
-                          {new Date(dep.createdAt).toLocaleString()}
-                        </td>
-                        <td className="py-3 text-right">
-                          {idx !== 0 && (
-                            <button
-                              onClick={() => handleRollback(dep.id)}
-                              disabled={rollingBackId === dep.id}
-                              className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-purple-600/30 border border-slate-700 text-purple-300 text-[11px] font-semibold transition"
-                            >
-                              {rollingBackId === dep.id ? "Rolling back..." : "Rollback"}
-                            </button>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+                    <button
+                      type="button"
+                      onClick={handleRestart}
+                      disabled={restarting}
+                      className="h-9 px-3.5 rounded-md semay-btn-secondary inline-flex items-center gap-2 text-xs font-mono cursor-pointer disabled:opacity-50"
+                    >
+                      <RotateCw className={`w-3.5 h-3.5 ${restarting ? "animate-spin" : ""}`} />
+                      <span>{restarting ? "Restarting..." : "Restart"}</span>
+                    </button>
 
-          </div>
+                    <button
+                      type="button"
+                      onClick={handleStop}
+                      disabled={stopping}
+                      className="h-9 px-3.5 rounded-md border border-amber-500/30 bg-amber-500/10 text-amber-400 hover:bg-amber-500/20 inline-flex items-center gap-1.5 text-xs font-mono cursor-pointer disabled:opacity-50"
+                    >
+                      <Power className="w-3.5 h-3.5" />
+                      <span>{stopping ? "Stopping..." : "Stop"}</span>
+                    </button>
+                  </>
+                )}
 
-          {/* Right Column: GitHub Webhook Setup & Env Vars */}
-          <div className="lg:col-span-4 space-y-6">
-            
-            {/* Automatic Git Push Webhook Card */}
-            <div className="bg-[#0b1325] border border-blue-500/30 rounded-2xl p-5 shadow-xl space-y-3 relative overflow-hidden">
-              <div className="flex items-center gap-2 text-white font-bold text-sm">
-                <Webhook className="w-4 h-4 text-blue-400" />
-                <span>GitHub CI/CD Webhook</span>
-              </div>
-              <p className="text-xs text-slate-400 leading-relaxed">
-                Enable instant auto-deployments whenever you run <code className="text-blue-300">git push</code> by adding this webhook to your repository:
-              </p>
-
-              <div className="flex items-center gap-2 p-2.5 rounded-xl bg-[#050811] border border-slate-800 text-[11px] font-mono text-slate-300">
-                <span className="truncate flex-1">{webhookUrl}</span>
                 <button
-                  onClick={handleCopyWebhook}
-                  className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white transition"
-                  title="Copy Webhook URL"
+                  type="button"
+                  onClick={handleDeleteProject}
+                  disabled={deletingProject}
+                  className="h-9 px-3.5 rounded-md border border-rose-500/30 bg-rose-500/10 text-rose-400 hover:bg-rose-500/20 inline-flex items-center gap-1.5 text-xs font-mono cursor-pointer disabled:opacity-50"
                 >
-                  {copiedWebhook ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Delete</span>
                 </button>
               </div>
+            ) : (
+              <span className="font-mono text-[11px] px-2.5 py-1 rounded border border-[var(--border-hairline)] text-[var(--text-muted)] shrink-0">
+                Viewer (Read-Only)
+              </span>
+            )}
+          </section>
 
-              <div className="text-[11px] text-slate-400 space-y-1 pt-1">
-                <p>1. Go to your GitHub repo → <strong>Settings</strong> → <strong>Webhooks</strong></p>
-                <p>2. Set Content type to <strong>application/json</strong></p>
-                <p>3. Select <strong>Just the push event</strong></p>
-              </div>
+          {error && (
+            <div className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-400 flex items-center gap-2.5">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{error}</span>
             </div>
+          )}
 
-            {/* Repository Info Card */}
-            <div className="bg-[#0b1325] border border-slate-800/80 rounded-2xl p-5 shadow-xl space-y-3">
-              <h3 className="font-bold text-white text-sm">Linked Repository</h3>
-              {project.repositoryUrl ? (
-                <div className="flex items-center justify-between p-3 rounded-xl bg-slate-900/60 border border-slate-800">
-                  <div className="truncate mr-2">
-                    <p className="text-xs font-bold text-white truncate">{project.name}</p>
-                    <p className="text-[11px] text-slate-400 truncate">{project.repositoryUrl}</p>
+          {project.archivedAt && (
+            <div className="rounded-md border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-300 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Archive className="w-4 h-4 shrink-0" />
+                <span>
+                  This project is archived. Containers are stopped while deployments, databases, domains, and customer data remain preserved.
+                </span>
+              </div>
+              {canMutate && (
+                <button
+                  type="button"
+                  disabled={archiving}
+                  onClick={handleToggleArchive}
+                  className="h-8 px-3 rounded-md border border-amber-400/50 bg-amber-500/20 text-amber-200 font-mono text-xs cursor-pointer hover:bg-amber-500/30 disabled:opacity-50"
+                >
+                  {archiving ? "Restoring..." : "Unarchive Project"}
+                </button>
+              )}
+            </div>
+          )}
+
+          {actionMsg && (
+            <div className="rounded-md border border-[#10B981]/35 bg-[#10B981]/10 px-4 py-3 text-xs font-mono text-[#10B981]">
+              {actionMsg}
+            </div>
+          )}
+
+          {/* Mobile section selector (desktop uses left project sidebar) */}
+          <div className="lg:hidden">
+            <select
+              aria-label="Project section"
+              value={activeTab}
+              onChange={(e) => setActiveTab(e.target.value as TabKey)}
+              className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-primary)]"
+            >
+              {PROJECT_SECTIONS.map((tab) => (
+                <option key={tab.id} value={tab.id}>
+                  {tab.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Tab 0: Overview */}
+          {activeTab === "overview" && (
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+              <div className="lg:col-span-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="font-display text-base font-semibold text-[var(--text-primary)]">
+                      Production Deployment
+                    </h3>
+                    <p className="text-xs text-[var(--text-muted)]">
+                      Live Caddy reverse-proxy endpoint and container health.
+                    </p>
+                  </div>
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-mono border ${st.badge}`}
+                  >
+                    <span className={`w-2 h-2 rounded-full ${st.dot}`} />
+                    {st.label === "READY" ? "Running" : st.label}
+                  </span>
+                </div>
+
+                <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="min-w-0 space-y-1">
+                    <p className="text-[11px] font-medium text-[var(--text-muted)]">
+                      Active Production URL
+                    </p>
+                    <a
+                      href={liveUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="block truncate font-mono text-sm text-[#0EA5E9] hover:underline"
+                    >
+                      {liveUrl}
+                    </a>
                   </div>
                   <a
-                    href={project.repositoryUrl}
+                    href={liveUrl}
                     target="_blank"
-                    rel="noopener noreferrer"
-                    className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-blue-400 transition"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md semay-btn-primary text-xs font-semibold shrink-0"
                   >
+                    <span>Visit Live App</span>
                     <ExternalLink className="w-3.5 h-3.5" />
                   </a>
                 </div>
-              ) : (
-                <p className="text-xs text-slate-500">No Git repository linked.</p>
-              )}
-            </div>
 
-            {/* Environment Variables Card */}
-            <div className="bg-[#0b1325] border border-slate-800/80 rounded-2xl p-5 shadow-xl space-y-4">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <Key className="w-4 h-4 text-purple-400" />
-                  <h3 className="font-bold text-white text-sm">Environment Variables</h3>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2 border-t border-[var(--border-hairline)] text-xs">
+                  <div>
+                    <p className="text-[var(--text-muted)]">Git Repository</p>
+                    <p className="mt-1 font-mono text-[var(--text-primary)] truncate">
+                      {project.gitRepoUrl || "Manual / Template"}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[var(--text-muted)]">Branch</p>
+                    <p className="mt-1 font-mono text-[var(--text-primary)]">
+                      {project.branch || "main"}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[var(--text-muted)]">Framework</p>
+                    <p className="mt-1 font-mono text-[var(--text-primary)]">
+                      {project.framework}
+                    </p>
+                  </div>
                 </div>
-                <span className="text-xs text-slate-400 font-mono bg-slate-900/80 px-2 py-0.5 rounded-md border border-slate-800">
-                  {project.envVars?.length || 0}
-                </span>
+
+                <div className="pt-3 border-t border-[var(--border-hairline)] space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-mono uppercase tracking-wider text-[var(--text-muted)] inline-flex items-center gap-1.5">
+                      <Tag className="w-3.5 h-3.5 text-[#0EA5E9]" />
+                      Project Tags
+                    </span>
+                    <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                      {project.sourceType === "ARCHIVE" ? "Source: ZIP Archive" : "Source: Git"}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(project.tags || []).length === 0 ? (
+                      <span className="text-xs text-[var(--text-muted)]">No tags yet.</span>
+                    ) : (
+                      (project.tags || []).map((t) => (
+                        <span
+                          key={t}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-[11px] text-[var(--text-primary)]"
+                        >
+                          <span>#{t}</span>
+                          {canMutate && (
+                            <button
+                              type="button"
+                              onClick={() => void handleRemoveTag(t)}
+                              className="text-[var(--text-muted)] hover:text-rose-400 cursor-pointer"
+                              aria-label={`Remove tag ${t}`}
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          )}
+                        </span>
+                      ))
+                    )}
+                  </div>
+                  {canMutate && (
+                    <form onSubmit={handleAddTag} className="flex gap-2">
+                      <input
+                        type="text"
+                        value={newTagInput}
+                        onChange={(e) => setNewTagInput(e.target.value)}
+                        placeholder="Add tag (e.g. production, api)..."
+                        className="h-8 flex-1 max-w-xs px-2.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                      />
+                      <button
+                        type="submit"
+                        disabled={savingTag || !newTagInput.trim()}
+                        className="h-8 px-3 rounded-md semay-btn-secondary text-xs font-mono cursor-pointer disabled:opacity-50"
+                      >
+                        {savingTag ? "..." : "Add Tag"}
+                      </button>
+                    </form>
+                  )}
+                </div>
               </div>
 
-              {/* Add Env Var Form */}
-              <form onSubmit={handleAddEnvVar} className="space-y-2 pt-1 border-t border-slate-800/60">
-                <div className="flex gap-2">
+              <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-4">
+                <h3 className="font-display text-base font-semibold text-[var(--text-primary)]">
+                  Latest Deployment
+                </h3>
+                {latestDeploy ? (
+                  <div className="space-y-3 text-xs">
+                    <div>
+                      <p className="text-[var(--text-muted)]">Commit</p>
+                      <p className="mt-0.5 font-medium text-[var(--text-primary)]">
+                        {latestDeploy.commitMessage || "Manual deployment"}
+                      </p>
+                      <p className="font-mono text-[11px] text-[var(--text-muted)]">
+                        {latestDeploy.commitHash?.slice(0, 7) || latestDeploy.id.slice(0, 8)}
+                      </p>
+                    </div>
+                    <div className="flex items-center justify-between text-[var(--text-muted)]">
+                      <span>Duration</span>
+                      <span className="font-mono text-[var(--text-primary)]">
+                        {latestDeploy.duration ? `${latestDeploy.duration}s` : "—"}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-[var(--text-muted)]">
+                      <span>Deployed</span>
+                      <span>{formatRelativeTime(latestDeploy.createdAt)}</span>
+                    </div>
+                    <div className="pt-2 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab("deployments")}
+                        className="h-8 px-3 rounded-md semay-btn-secondary text-xs font-medium cursor-pointer"
+                      >
+                        View Build Logs
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab("logs")}
+                        className="h-8 px-3 rounded-md semay-btn-secondary text-xs font-medium cursor-pointer"
+                      >
+                        Runtime Logs
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-xs text-[var(--text-muted)]">
+                    No deployments recorded yet.
+                  </p>
+                )}
+              </div>
+
+              {/* Horizontal Scaling & Load Balancing Card */}
+              <div className="lg:col-span-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="font-display text-base font-semibold text-[var(--text-primary)] inline-flex items-center gap-2">
+                      <Scale className="w-4 h-4 text-[#10B981]" />
+                      <span>Horizontal Scaling &amp; Load Balancing</span>
+                    </h3>
+                    <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                      Multi-replica Docker containers with Caddy {scalingInfo?.loadBalancer?.policy || "round_robin"} balancing and HTTP health probes.
+                    </p>
+                  </div>
+                  <span className="font-mono text-xs px-2.5 py-1 rounded border border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]">
+                    {scalingInfo?.healthyReplicas ?? (project.containerIds?.length || (project.containerId ? 1 : 0))} / {project.replicas ?? 1} Healthy Replicas
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
+                  <div className="rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3">
+                    <p className="text-[var(--text-muted)] font-mono text-[10px] uppercase">Per-Replica Quota</p>
+                    <p className="mt-1 font-mono text-[var(--text-primary)] font-semibold">
+                      {project.cpuLimit ?? 0.5} vCPU · {project.memoryLimitMb ?? 512} MB
+                    </p>
+                  </div>
+                  <div className="rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3">
+                    <p className="text-[var(--text-muted)] font-mono text-[10px] uppercase">Total Allocated</p>
+                    <p className="mt-1 font-mono text-[var(--text-primary)] font-semibold">
+                      {Math.round((project.cpuLimit ?? 0.5) * (project.replicas ?? 1) * 100) / 100} vCPU · {(project.memoryLimitMb ?? 512) * (project.replicas ?? 1)} MB
+                    </p>
+                  </div>
+                  <div className="rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3">
+                    <p className="text-[var(--text-muted)] font-mono text-[10px] uppercase">Load Balancer</p>
+                    <p className="mt-1 font-mono text-[var(--text-primary)] font-semibold">
+                      {scalingInfo?.loadBalancer?.provider || "Caddy"} ({scalingInfo?.loadBalancer?.policy || "single"})
+                    </p>
+                  </div>
+                  <div className="rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3">
+                    <p className="text-[var(--text-muted)] font-mono text-[10px] uppercase">Replica Bounds</p>
+                    <p className="mt-1 font-mono text-[var(--text-primary)] font-semibold">
+                      Min {project.minReplicas ?? 1} · Max {project.maxReplicas ?? 5}
+                    </p>
+                  </div>
+                </div>
+
+                {canMutate && !project.archivedAt && (
+                  <form onSubmit={handleScaleProject} className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end pt-2 border-t border-[var(--border-hairline)]">
+                    <div className="space-y-1">
+                      <label className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                        Desired Replicas
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={10}
+                        value={scalingTarget}
+                        onChange={(e) => setScalingTarget(Math.max(1, Math.min(10, parseInt(e.target.value, 10) || 1)))}
+                        className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                        Min Replicas
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={10}
+                        value={scalingMin}
+                        onChange={(e) => setScalingMin(Math.max(1, Math.min(10, parseInt(e.target.value, 10) || 1)))}
+                        className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                        Max Replicas
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={10}
+                        value={scalingMax}
+                        onChange={(e) => setScalingMax(Math.max(1, Math.min(10, parseInt(e.target.value, 10) || 5)))}
+                        className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={scalingBusy || project.appType === "CRON_JOB"}
+                      className="h-9 px-4 rounded-md semay-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      {scalingBusy ? "Scaling Replicas..." : "Apply Scaling"}
+                    </button>
+                  </form>
+                )}
+
+                {scalingInfo?.instances && scalingInfo.instances.length > 0 && (
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    {scalingInfo.instances.map((inst) => (
+                      <span
+                        key={inst.containerId}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded border font-mono text-[11px] ${
+                          inst.running
+                            ? "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]"
+                            : "border-rose-500/35 bg-rose-500/10 text-rose-400"
+                        }`}
+                      >
+                        <span>{inst.containerId.slice(0, 12)}</span>
+                        {inst.port ? <span>:{inst.port}</span> : null}
+                        <span>({inst.running ? "RUNNING" : "DOWN"})</span>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Tab 1: Deployments & Live Logs */}
+          {activeTab === "deployments" && (
+            <div className="space-y-8">
+              {canMutate && !project.archivedAt && (
+                <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="font-display text-sm font-semibold text-[var(--text-primary)] inline-flex items-center gap-2">
+                      <Upload className="w-4 h-4 text-[#0EA5E9]" />
+                      <span>Deploy New ZIP Archive Bundle</span>
+                    </h3>
+                    <p className="text-xs text-[var(--text-muted)]">
+                      Upload a validated .zip build source to trigger a zero-downtime deployment through the pipeline.
+                    </p>
+                  </div>
+                  <label className="h-9 px-3.5 rounded-md semay-btn-secondary inline-flex items-center gap-2 text-xs font-mono cursor-pointer">
+                    <Upload className="w-3.5 h-3.5 text-[#10B981]" />
+                    <span>{uploadingZip ? "Uploading ZIP..." : "Upload .zip & Deploy"}</span>
+                    <input
+                      type="file"
+                      accept=".zip,application/zip"
+                      disabled={uploadingZip}
+                      className="hidden"
+                      onChange={(e) => void handleArchiveRedeploy(e.target.files?.[0] || null)}
+                    />
+                  </label>
+                </div>
+              )}
+
+              {/* Live Build Console */}
+              <div className="rounded-md border border-[var(--border-hairline)] bg-[#070709] text-[#FAFAF9] overflow-hidden">
+                <div className="px-4 py-2.5 border-b border-white/10 flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-[#94A3B8]">
+                  <div className="flex items-center gap-2">
+                    <Terminal className="w-3.5 h-3.5 text-[#10B981]" />
+                    <span className="text-[var(--text-primary)] font-medium">
+                      {selectedDeploymentId && selectedDeploymentId !== latestDeploymentId
+                        ? `Deployment ${selectedDeploymentId.slice(0, 8)} Logs`
+                        : "Live Build & Runtime Stream"}
+                    </span>
+                    {activeDeployment && (
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-mono border ${activeDeployment.environment === "PREVIEW"
+                          ? "border-purple-500/35 bg-[#10B981]/10 text-[#10B981]"
+                          : "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]"
+                          }`}
+                      >
+                        {activeDeployment.environment || "PRODUCTION"}
+                        {activeDeployment.prNumber ? ` #PR-${activeDeployment.prNumber}` : ""}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {selectedDeploymentId && selectedDeploymentId !== latestDeploymentId && (
+                      <button
+                        type="button"
+                        onClick={handleSwitchToLatest}
+                        className="px-2 py-1 rounded border border-white/20 text-[10px] text-zinc-300 hover:text-white hover:border-white/40 cursor-pointer"
+                      >
+                        Switch to Latest
+                      </button>
+                    )}
+                    {(activeDeployment?.status === "BUILDING" || activeDeployment?.status === "QUEUED") && (
+                      <button
+                        type="button"
+                        onClick={() => handleCancelDeployment(activeDeployment.id)}
+                        disabled={cancellingId === activeDeployment.id}
+                        className="px-2 py-1 rounded border border-rose-500/40 bg-rose-500/20 text-[10px] text-rose-300 hover:bg-rose-500/30 cursor-pointer inline-flex items-center gap-1"
+                      >
+                        <XCircle className="w-3 h-3" />
+                        <span>{cancellingId === activeDeployment.id ? "Cancelling..." : "Cancel"}</span>
+                      </button>
+                    )}
+                    <span>{activeDeployment ? `ID: ${activeDeployment.id.slice(0, 8)}` : "No deployments"}</span>
+                  </div>
+                </div>
+                <pre className="p-4 font-mono text-xs leading-relaxed max-h-80 overflow-y-auto whitespace-pre-wrap text-[#E2E8F0]">
+                  {liveLogs || "> Waiting for deployment output..."}
+                </pre>
+              </div>
+
+              {/* Deployment History */}
+              <div className="space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                  <h2 className="font-display text-sm font-semibold text-[var(--text-primary)] inline-flex items-center gap-2">
+                    <History className="w-4 h-4 text-[var(--text-muted)]" />
+                    <span>Deployment History ({project.deployments.length})</span>
+                  </h2>
+                  <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                    Each version retains its own commit, logs, duration, status, and URL
+                  </span>
+                </div>
+
+                {project.deployments.length === 0 ? (
+                  <p className="font-mono text-xs text-[var(--text-muted)]">
+                    No deployments recorded yet.
+                  </p>
+                ) : (
+                  <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] divide-y divide-[var(--border-hairline)]">
+                    {project.deployments.map((dep, idx) => {
+                      const dst = statusMeta(dep.status);
+                      const isPreview = dep.environment === "PREVIEW";
+                      const isBuilding = dep.status === "BUILDING" || dep.status === "QUEUED";
+                      return (
+                        <div
+                          key={dep.id}
+                          className="px-4 py-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3"
+                        >
+                          <div className="space-y-1.5 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span
+                                className={`inline-flex items-center gap-1.5 font-mono text-[11px] px-2 py-0.5 rounded border ${dst.badge}`}
+                              >
+                                <span className={`w-1.5 h-1.5 rounded-full ${dst.dot}`} />
+                                <span>{dst.label}</span>
+                              </span>
+
+                              <span
+                                className={`font-mono text-[10px] px-2 py-0.5 rounded border ${isPreview
+                                  ? "border-purple-500/35 bg-[#10B981]/10 text-[#10B981]"
+                                  : "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]"
+                                  }`}
+                              >
+                                {isPreview ? (dep.prNumber ? `PR #${dep.prNumber}` : "PREVIEW") : "PRODUCTION"}
+                              </span>
+
+                              <span className="text-xs text-[var(--text-primary)] font-medium truncate">
+                                {dep.commitMessage || "Deployment"}
+                              </span>
+                            </div>
+
+                            {(dep.status === "ERROR" || dep.status === "FAILED") && dep.failureReason && (
+                              <p className="font-mono text-[11px] text-rose-400 bg-rose-500/10 border border-rose-500/25 rounded px-2.5 py-1 inline-block">
+                                {dep.failureReason}
+                              </p>
+                            )}
+
+                            <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-[var(--text-muted)]">
+                              <span className="inline-flex items-center gap-1">
+                                <GitBranch className="w-3 h-3" />
+                                {dep.branch || "main"}
+                              </span>
+                              {dep.commitHash && (
+                                <span className="bg-[var(--bg-elevated)] px-1.5 py-0.5 rounded text-[10px]">
+                                  {dep.commitHash.slice(0, 7)}
+                                </span>
+                              )}
+                              {dep.duration && <span>{dep.duration}s</span>}
+                              <span>{new Date(dep.createdAt).toLocaleString()}</span>
+                              {dep.url && (
+                                <a
+                                  href={dep.url.startsWith("http") ? dep.url : `http://${dep.url}`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 text-[#10B981] hover:underline"
+                                >
+                                  <span>{isPreview ? "Preview link" : "Visit"}</span>
+                                  <ExternalLink className="w-2.5 h-2.5" />
+                                </a>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handleSelectDeploymentLogs(dep)}
+                              className={`h-8 px-2.5 rounded-md border font-mono text-[11px] cursor-pointer transition-colors ${selectedDeploymentId === dep.id
+                                ? "border-[#10B981] text-[#10B981] bg-[#10B981]/10"
+                                : "border-[var(--border-hairline)] semay-btn-secondary"
+                                }`}
+                            >
+                              Logs
+                            </button>
+
+                            {canMutate && (isBuilding ? (
+                              <button
+                                type="button"
+                                onClick={() => handleCancelDeployment(dep.id)}
+                                disabled={cancellingId === dep.id}
+                                className="h-8 px-2.5 rounded-md border border-rose-500/35 bg-rose-500/10 text-rose-400 hover:bg-rose-500/20 font-mono text-[11px] cursor-pointer disabled:opacity-50 inline-flex items-center gap-1"
+                              >
+                                <XCircle className="w-3 h-3" />
+                                <span>{cancellingId === dep.id ? "..." : "Cancel"}</span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => handleRedeployVersion(dep.id)}
+                                disabled={redeployingVersionId === dep.id}
+                                className="h-8 px-2.5 rounded-md semay-btn-secondary font-mono text-[11px] cursor-pointer disabled:opacity-50 inline-flex items-center gap-1"
+                                title="Redeploy this exact version"
+                              >
+                                <RotateCw
+                                  className={`w-3 h-3 ${redeployingVersionId === dep.id ? "animate-spin" : ""}`}
+                                />
+                                <span>{redeployingVersionId === dep.id ? "..." : "Redeploy"}</span>
+                              </button>
+                            ))}
+
+                            {canMutate && idx > 0 && !isPreview && (
+                              <button
+                                type="button"
+                                onClick={() => handleRollback(dep.id)}
+                                disabled={rollingBackId === dep.id}
+                                className="h-8 px-2.5 rounded-md semay-btn-secondary font-mono text-[11px] cursor-pointer disabled:opacity-50"
+                                title="Roll back production to this deployment"
+                              >
+                                {rollingBackId === dep.id ? "..." : "Rollback"}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* GitHub Webhook Info */}
+              <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 space-y-3 font-mono text-xs">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <span className="text-[10px] uppercase tracking-wider text-[var(--text-muted)] block">
+                      GitHub Auto-Deploy Webhook
+                    </span>
+                    <span className="text-[var(--text-primary)] break-all">{webhookUrl}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => copyValue(webhookUrl, "webhook")}
+                    className="h-8 px-3 rounded-md semay-btn-secondary inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                  >
+                    {copiedKey === "webhook" ? (
+                      <Check className="w-3.5 h-3.5 text-[#10B981]" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                    <span>{copiedKey === "webhook" ? "Copied" : "Copy URL"}</span>
+                  </button>
+                </div>
+
+                {project.webhookSecret && (
+                  <div className="pt-3 border-t border-[var(--border-hairline)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <span className="text-[10px] uppercase tracking-wider text-[var(--text-muted)] block">
+                        Webhook Secret (HMAC-SHA256)
+                      </span>
+                      <span className="text-[var(--text-primary)] break-all">
+                        {showWebhookSecret
+                          ? project.webhookSecret
+                          : "•".repeat(Math.min(28, project.webhookSecret.length))}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setShowWebhookSecret((prev) => !prev)}
+                        className="h-8 px-2.5 rounded-md semay-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
+                        aria-label={showWebhookSecret ? "Hide webhook secret" : "Reveal webhook secret"}
+                      >
+                        {showWebhookSecret ? (
+                          <EyeOff className="w-3.5 h-3.5" />
+                        ) : (
+                          <Eye className="w-3.5 h-3.5" />
+                        )}
+                        <span>{showWebhookSecret ? "Hide" : "Reveal"}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => copyValue(project.webhookSecret!, "webhook-secret")}
+                        className="h-8 px-3 rounded-md semay-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        {copiedKey === "webhook-secret" ? (
+                          <Check className="w-3.5 h-3.5 text-[#10B981]" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                        <span>{copiedKey === "webhook-secret" ? "Copied" : "Copy Secret"}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Tab: Runtime Logs */}
+          {activeTab === "logs" && <ProjectRuntimeLogsTab projectId={project.id} />}
+
+          {/* Tab: Analytics */}
+          {activeTab === "analytics" && (
+            <ProjectAnalyticsTab projectId={project.id} canMutate={canMutate} />
+          )}
+
+          {/* Tab: Speed Insights */}
+          {activeTab === "speed" && (
+            <ProjectSpeedInsightsTab projectId={project.id} canMutate={canMutate} />
+          )}
+
+          {/* Tab: Storage */}
+          {activeTab === "storage" && (
+            <ProjectStorageTab
+              projectId={project.id}
+              canMutate={canMutate}
+              onAttached={fetchProject}
+            />
+          )}
+
+          {/* Tab: Firewall */}
+          {activeTab === "firewall" && (
+            <ProjectFirewallTab projectId={project.id} canMutate={canMutate} />
+          )}
+
+          {/* Tab 2: Environment & Service Linking */}
+          {activeTab === "env" && (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+              <div className="lg:col-span-7 space-y-4">
+                <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
+                  Environment Variables ({project.envVars?.length || 0})
+                </h2>
+
+                {canMutate && (
+                  <form
+                    onSubmit={handleAddEnvVar}
+                    className="flex flex-col sm:flex-row gap-2"
+                  >
+                    <input
+                      type="text"
+                      value={newEnvKey}
+                      onChange={(e) => setNewEnvKey(e.target.value)}
+                      placeholder="KEY"
+                      className="sm:w-1/4 h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono text-xs text-[var(--text-primary)]"
+                    />
+                    <input
+                      type="text"
+                      value={newEnvVal}
+                      onChange={(e) => setNewEnvVal(e.target.value)}
+                      placeholder="VALUE"
+                      className="flex-1 h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono text-xs text-[var(--text-primary)]"
+                    />
+                    <select
+                      value={newEnvEnv}
+                      onChange={(e) =>
+                        setNewEnvEnv(
+                          e.target.value as
+                            | "ALL"
+                            | "DEVELOPMENT"
+                            | "PRODUCTION"
+                            | "PREVIEW",
+                        )
+                      }
+                      className="h-9 px-2.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono text-xs text-[var(--text-primary)] cursor-pointer"
+                    >
+                      <option value="ALL">All Environments</option>
+                      <option value="DEVELOPMENT">Development Only</option>
+                      <option value="PREVIEW">Preview Only</option>
+                      <option value="PRODUCTION">Production Only</option>
+                    </select>
+                    <button
+                      type="submit"
+                      disabled={savingEnv}
+                      className="h-9 px-3.5 rounded-md semay-btn-primary inline-flex items-center justify-center gap-1.5 text-xs font-semibold cursor-pointer disabled:opacity-50 shrink-0"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>{savingEnv ? "Saving..." : "Add"}</span>
+                    </button>
+                  </form>
+                )}
+
+                <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] divide-y divide-[var(--border-hairline)]">
+                  {project.envVars?.length === 0 ? (
+                    <p className="p-4 font-mono text-xs text-[var(--text-muted)]">
+                      No environment variables configured.
+                    </p>
+                  ) : (
+                    project.envVars.map((ev) => {
+                      const isMaskedSecret = Boolean(ev.masked || ev.isSecret);
+                      const visible = !isMaskedSecret && Boolean(showEnvValues[ev.id]);
+                      return (
+                        <div
+                          key={ev.id}
+                          className="px-4 py-3 flex items-center justify-between gap-3 font-mono text-xs"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0 truncate">
+                            <span className="text-[#10B981] font-medium">{ev.key}</span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-mono border ${ev.environment === "PRODUCTION"
+                                ? "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]"
+                                : ev.environment === "PREVIEW"
+                                  ? "border-purple-500/35 bg-purple-500/10 text-purple-300"
+                                  : ev.environment === "DEVELOPMENT"
+                                    ? "border-amber-500/35 bg-amber-500/10 text-amber-400"
+                                    : "border-zinc-500/35 bg-zinc-500/10 text-zinc-400"
+                                }`}
+                            >
+                              {ev.environment || "ALL"}
+                            </span>
+                            <span className="text-[var(--text-muted)]"> = </span>
+                            <span className="text-[var(--text-primary)]">
+                              {isMaskedSecret
+                                ? "•••••••••••• (encrypted)"
+                                : visible
+                                  ? ev.value || ""
+                                  : "••••••••••••"}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            {!isMaskedSecret && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setShowEnvValues((p) => ({
+                                    ...p,
+                                    [ev.id]: !p[ev.id],
+                                  }))
+                                }
+                                className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                              >
+                                {visible ? (
+                                  <EyeOff className="w-3.5 h-3.5" />
+                                ) : (
+                                  <Eye className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            )}
+                            {canMutate && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleDeleteEnvVar(ev.key, ev.environment)
+                                }
+                                className="text-[var(--text-muted)] hover:text-rose-400 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+
+              {canMutate && (
+                <div className="lg:col-span-5 space-y-6">
+                  {/* Attach Managed Database */}
+                  <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 space-y-3">
+                    <h3 className="font-display text-sm font-semibold text-[var(--text-primary)] inline-flex items-center gap-2">
+                      <Database className="w-4 h-4 text-[#10B981]" />
+                      <span>Attach Managed Database</span>
+                    </h3>
+                    <p className="text-xs text-[var(--text-muted)]">
+                      Injects the database&apos;s <code className="font-mono text-[#10B981]">DATABASE_URL</code> directly into this service.
+                    </p>
+                    {databases.length === 0 ? (
+                      <Link
+                        href="/databases/new"
+                        className="inline-flex h-9 px-3 rounded-md semay-btn-secondary items-center text-xs font-mono"
+                      >
+                        + Provision Database
+                      </Link>
+                    ) : (
+                      <div className="flex gap-2">
+                        <select
+                          value={selectedDbId}
+                          onChange={(e) => setSelectedDbId(e.target.value)}
+                          className="flex-1 h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                        >
+                          {databases.map((d) => (
+                            <option key={d.id} value={d.id}>
+                              {d.name} ({d.type})
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={handleAttachDb}
+                          disabled={attachingDb}
+                          className="h-9 px-3.5 rounded-md semay-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-50"
+                        >
+                          {attachingDb ? "Attaching..." : "Attach"}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Link Backend Service */}
+                  {allProjects.length > 0 && (
+                    <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 space-y-3">
+                      <h3 className="font-display text-sm font-semibold text-[var(--text-primary)]">
+                        Link Backend Service
+                      </h3>
+                      <p className="text-xs text-[var(--text-muted)]">
+                        Inject another service&apos;s URL as{" "}
+                        <code className="font-mono text-[#10B981]">NEXT_PUBLIC_API_URL</code>.
+                      </p>
+                      <div className="flex gap-2">
+                        <select
+                          value={linkTargetId}
+                          onChange={(e) => setLinkTargetId(e.target.value)}
+                          className="flex-1 h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                        >
+                          {allProjects.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.name}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={linkingService}
+                          onClick={async () => {
+                            setLinkingService(true);
+                            try {
+                              const res = await api.post(
+                                `/projects/${project.id}/link-service`,
+                                { targetProjectId: linkTargetId },
+                              );
+                              setActionMsg(res.data?.message || "Service linked.");
+                              await fetchProject();
+                            } catch (err: unknown) {
+                              const msg = (
+                                err as { response?: { data?: { message?: string } } }
+                              )?.response?.data?.message;
+                              setError(msg || "Failed to link service.");
+                            } finally {
+                              setLinkingService(false);
+                            }
+                          }}
+                          className="h-9 px-3.5 rounded-md semay-btn-secondary text-xs font-mono cursor-pointer disabled:opacity-50"
+                        >
+                          {linkingService ? "Linking..." : "Link"}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Tab 3: Custom Domains & SSL */}
+          {activeTab === "domains" && (
+            <div className="space-y-6 max-w-3xl">
+              {/* Automatic Semay Domain */}
+              <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Globe className="w-4 h-4 text-[#10B981]" />
+                    <a
+                      href={liveUrl.startsWith("http") ? liveUrl : `https://${liveUrl}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-mono text-xs font-semibold text-[var(--text-primary)] hover:text-[#10B981] hover:underline truncate"
+                    >
+                      {liveUrl.replace(/^https?:\/\//, "")}
+                    </a>
+                    <span className="px-2 py-0.5 rounded border border-[#10B981]/35 bg-[#10B981]/10 font-mono text-[10px] text-[#10B981]">
+                      Active
+                    </span>
+                  </div>
+                  <p className="font-mono text-[11px] text-[var(--text-muted)]">
+                    Automatic Semay domain assigned to {project.name}
+                  </p>
+                </div>
+                <a
+                  href={liveUrl.startsWith("http") ? liveUrl : `https://${liveUrl}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 font-mono text-xs text-[#0EA5E9] hover:underline shrink-0"
+                >
+                  <span>Visit</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              </div>
+
+              {canMutate && (
+                <form onSubmit={handleAddDomain} className="flex flex-col sm:flex-row gap-2.5">
                   <input
                     type="text"
-                    value={newEnvKey}
-                    onChange={(e) => setNewEnvKey(e.target.value)}
-                    placeholder="KEY (e.g. API_SECRET)"
-                    className="flex-1 bg-[#050811] border border-slate-800 text-xs text-white placeholder-slate-500 rounded-lg px-2.5 py-1.5 font-mono focus:outline-none focus:border-blue-500"
-                  />
-                  <input
-                    type="text"
-                    value={newEnvVal}
-                    onChange={(e) => setNewEnvVal(e.target.value)}
-                    placeholder="VALUE"
-                    className="flex-1 bg-[#050811] border border-slate-800 text-xs text-white placeholder-slate-500 rounded-lg px-2.5 py-1.5 font-mono focus:outline-none focus:border-blue-500"
+                    value={newDomain}
+                    onChange={(e) => setNewDomain(e.target.value)}
+                    placeholder="api.shegerpay.et"
+                    className="flex-1 h-10 px-3.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono text-xs text-[var(--text-primary)]"
                   />
                   <button
                     type="submit"
-                    disabled={savingEnv || !newEnvKey.trim() || !newEnvVal.trim()}
-                    className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-semibold text-xs transition flex items-center gap-1 shadow-sm"
-                    title="Add Variable"
+                    disabled={addingDomain}
+                    className="h-10 px-4 rounded-md semay-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-50"
                   >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>{savingEnv ? "..." : "Add"}</span>
+                    {addingDomain ? "Adding..." : "Add Domain"}
                   </button>
-                </div>
-              </form>
+                </form>
+              )}
 
-              {/* Existing Env Vars List */}
-              <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
-                {project.envVars && project.envVars.length > 0 ? (
-                  project.envVars.map((v) => {
-                    const isShown = showEnvValues[v.key];
-                    return (
-                      <div
-                        key={v.id || v.key}
-                        className="flex justify-between items-center p-2.5 rounded-xl bg-slate-900/60 border border-slate-800/80 group"
-                      >
-                        <div className="truncate mr-2 flex-1">
-                          <p className="font-mono text-xs text-blue-400 font-semibold truncate">{v.key}</p>
-                          <p className="font-mono text-[11px] text-slate-400 truncate">
-                            {isShown ? v.value || "••••••••" : "••••••••"}
-                          </p>
+              <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] divide-y divide-[var(--border-hairline)]">
+                {!project.domains || project.domains.length === 0 ? (
+                  <p className="p-5 font-mono text-xs text-[var(--text-muted)]">
+                    No custom domains attached to this project yet.
+                  </p>
+                ) : (
+                  project.domains.map((dom) => (
+                    <div key={dom.id} className="p-5 space-y-3">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="inline-flex items-center gap-2 font-mono text-xs font-semibold text-[var(--text-primary)]">
+                            <Globe className="w-4 h-4 text-[var(--text-muted)]" />
+                            <span>{dom.domain}</span>
+                          </span>
+                          {dom.redirectTo && (
+                            <span className="px-2 py-0.5 rounded border border-[#0EA5E9]/35 bg-[#0EA5E9]/10 font-mono text-[10px] text-[#0EA5E9]">
+                              {dom.redirectStatusCode || 301} &rarr; {dom.redirectTo}
+                            </span>
+                          )}
                         </div>
-                        <div className="flex items-center gap-1.5">
-                          {v.value && (
+
+                        <span
+                          className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border font-mono text-[11px] w-fit ${dom.verified
+                            ? dom.sslStatus === "LOCAL_INTERNAL"
+                              ? "border-[#0EA5E9]/35 bg-[#0EA5E9]/10 text-[#0EA5E9]"
+                              : "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]"
+                            : "border-[#F59E0B]/35 bg-[#F59E0B]/10 text-[#F59E0B]"
+                            }`}
+                        >
+                          {dom.verified
+                            ? dom.sslStatus === "LOCAL_INTERNAL"
+                              ? "ACTIVE · Local Internal TLS"
+                              : "ACTIVE · Caddy TLS 1.3"
+                            : "PENDING_DNS"}
+                        </span>
+                      </div>
+
+                      {!dom.verified && (
+                        <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3 font-mono text-[11px] text-[var(--text-muted)] space-y-1">
+                          {dom.domain.endsWith(".localhost") || dom.domain.endsWith(".local") ? (
+                            <p>Local dev domain — click Verify DNS to bind in Caddy.</p>
+                          ) : (
+                            <>
+                              <p>Add a TXT record at host <span className="text-[var(--text-primary)]">_semay.{dom.domain}</span> (or CNAME to <span className="text-[var(--text-primary)]">{project.name.toLowerCase()}.localhost</span>):</p>
+                              <p className="text-[var(--text-primary)] break-all">
+                                {dom.verificationToken}
+                              </p>
+                            </>
+                          )}
+                        </div>
+                      )}
+
+                      {editingRedirectDomainId === dom.id && (
+                        <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3 flex flex-col sm:flex-row gap-2 items-stretch sm:items-center">
+                          <input
+                            type="text"
+                            value={redirectTargetInput}
+                            onChange={(e) => setRedirectTargetInput(e.target.value)}
+                            placeholder="www.shegerpay.et or https://app.example.com"
+                            className="flex-1 h-9 px-3 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono text-xs text-[var(--text-primary)]"
+                          />
+                          <select
+                            value={redirectStatusInput}
+                            onChange={(e) =>
+                              setRedirectStatusInput(Number(e.target.value) === 302 ? 302 : 301)
+                            }
+                            aria-label="HTTP redirect status"
+                            className="h-9 px-2.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono text-xs text-[var(--text-primary)]"
+                          >
+                            <option value={301}>301 Permanent</option>
+                            <option value={302}>302 Temporary</option>
+                          </select>
+                          <button
+                            type="button"
+                            disabled={savingRedirect || !redirectTargetInput.trim()}
+                            onClick={async () => {
+                              setSavingRedirect(true);
+                              setError("");
+                              try {
+                                await api.post(`/domains/${dom.id}/redirect`, {
+                                  targetDomain: redirectTargetInput.trim(),
+                                  statusCode: redirectStatusInput,
+                                });
+                                setActionMsg(
+                                  `Redirect ${redirectStatusInput} configured: ${dom.domain} -> ${redirectTargetInput.trim()}`,
+                                );
+                                setEditingRedirectDomainId(null);
+                                await fetchProject();
+                              } catch (err: unknown) {
+                                const msg = (
+                                  err as { response?: { data?: { message?: string } } }
+                                )?.response?.data?.message;
+                                setError(msg || "Failed to configure redirect.");
+                              } finally {
+                                setSavingRedirect(false);
+                              }
+                            }}
+                            className="h-9 px-3 rounded semay-btn-primary font-mono text-xs font-semibold cursor-pointer disabled:opacity-50"
+                          >
+                            {savingRedirect ? "Saving..." : "Save"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingRedirectDomainId(null)}
+                            className="h-9 px-3 rounded border border-[var(--border-hairline)] font-mono text-xs text-[var(--text-muted)] cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      )}
+
+                      {canMutate && (
+                        <div className="flex flex-wrap items-center gap-3 font-mono text-xs">
+                          {!dom.verified && (
                             <button
                               type="button"
-                              onClick={() =>
-                                setShowEnvValues((prev) => ({ ...prev, [v.key]: !prev[v.key] }))
-                              }
-                              className="p-1 rounded-md hover:bg-slate-800 text-slate-400 hover:text-white transition"
-                              title={isShown ? "Hide Value" : "Show Value"}
+                              onClick={async () => {
+                                try {
+                                  await api.post(`/domains/${dom.id}/verify`);
+                                  await fetchProject();
+                                } catch (err: unknown) {
+                                  const msg = (
+                                    err as { response?: { data?: { message?: string } } }
+                                  )?.response?.data?.message;
+                                  setError(msg || "Verification failed.");
+                                }
+                              }}
+                              className="text-[#10B981] hover:underline cursor-pointer"
                             >
-                              {isShown ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                              Verify DNS
+                            </button>
+                          )}
+                          {dom.verified && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingRedirectDomainId(dom.id);
+                                setRedirectTargetInput(dom.redirectTo || "");
+                                setRedirectStatusInput(dom.redirectStatusCode === 302 ? 302 : 301);
+                              }}
+                              className="text-[#0EA5E9] hover:underline cursor-pointer"
+                            >
+                              {dom.redirectTo ? "Edit Redirect" : "Configure Redirect"}
+                            </button>
+                          )}
+                          {dom.redirectTo && (
+                            <button
+                              type="button"
+                              disabled={savingRedirect}
+                              onClick={async () => {
+                                setSavingRedirect(true);
+                                try {
+                                  await api.delete(`/domains/${dom.id}/redirect`);
+                                  setActionMsg(`Cleared redirect on '${dom.domain}'.`);
+                                  await fetchProject();
+                                } catch (err: unknown) {
+                                  const msg = (
+                                    err as { response?: { data?: { message?: string } } }
+                                  )?.response?.data?.message;
+                                  setError(msg || "Failed to clear redirect.");
+                                } finally {
+                                  setSavingRedirect(false);
+                                }
+                              }}
+                              className="text-amber-400 hover:underline cursor-pointer disabled:opacity-50"
+                            >
+                              Clear Redirect
                             </button>
                           )}
                           <button
                             type="button"
-                            onClick={() => handleDeleteEnvVar(v.key)}
-                            className="p-1 rounded-md hover:bg-red-500/20 text-slate-500 hover:text-red-400 transition"
-                            title="Delete Variable"
+                            onClick={async () => {
+                              await api.delete(`/domains/${dom.id}`);
+                              await fetchProject();
+                            }}
+                            className="text-rose-400 hover:underline cursor-pointer ml-auto"
                           >
-                            <Trash2 className="w-3 h-3" />
+                            Remove
                           </button>
                         </div>
-                      </div>
-                    );
-                  })
-                ) : (
-                  <p className="text-xs text-slate-500 py-1">No environment variables configured.</p>
+                      )}
+                    </div>
+                  ))
                 )}
               </div>
             </div>
+          )}
 
-          </div>
+          {/* Tab 4: Application Settings */}
+          {activeTab === "settings" && (
+            <form
+              onSubmit={handleSaveSettings}
+              onChange={() => {
+                settingsDirtyRef.current = true;
+              }}
+              className="space-y-6 max-w-3xl"
+            >
+              <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-6">
+                <div>
+                  <h2 className="font-display text-sm font-semibold text-[var(--text-primary)] inline-flex items-center gap-2">
+                    <Settings className="w-4 h-4 text-[#10B981]" />
+                    <span>Application Configuration</span>
+                  </h2>
+                  <p className="text-xs text-[var(--text-muted)] mt-1">
+                    Manage service parameters, build commands, execution runtime, and compute resources.
+                  </p>
+                </div>
 
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="space-y-1.5">
+                    <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                      Service Name
+                    </label>
+                    <input
+                      type="text"
+                      value={settingName}
+                      onChange={(e) => setSettingName(e.target.value)}
+                      required
+                      className="w-full h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                      Deployment Branch
+                    </label>
+                    <input
+                      type="text"
+                      value={settingBranch}
+                      onChange={(e) => setSettingBranch(e.target.value)}
+                      placeholder="main"
+                      className="w-full h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="space-y-1.5">
+                    <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                      Framework Preset
+                    </label>
+                    <select
+                      value={settingFramework}
+                      onChange={(e) => setSettingFramework(e.target.value)}
+                      className="w-full h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+                    >
+                      <option value="nextjs">Next.js</option>
+                      <option value="react">React (Vite/CRA)</option>
+                      <option value="vue">Vue.js</option>
+                      <option value="angular">Angular</option>
+                      <option value="nodejs">Node.js (Generic)</option>
+                      <option value="express">Express.js</option>
+                      <option value="nestjs">NestJS</option>
+                      <option value="fastapi">FastAPI (Python)</option>
+                      <option value="django">Django (Python)</option>
+                      <option value="python">Python (Script)</option>
+                      <option value="laravel">Laravel (PHP)</option>
+                      <option value="php">PHP (Apache)</option>
+                      <option value="springboot">Java (Spring Boot)</option>
+                      <option value="java">Java (Maven/Gradle)</option>
+                      <option value="go">Go (Golang)</option>
+                      <option value="dotnet">.NET / ASP.NET Core</option>
+                      <option value="static">Static Website (HTML/CSS)</option>
+                      <option value="docker">Custom Dockerfile</option>
+                    </select>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                      Runtime Architecture
+                    </label>
+                    <select
+                      value={settingAppType}
+                      onChange={(e) => setSettingAppType(e.target.value)}
+                      className="w-full h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+                    >
+                      <option value="BACKEND">BACKEND (Node, APIs, Python)</option>
+                      <option value="FRONTEND_STATIC">FRONTEND_STATIC (Nginx SPA)</option>
+                      <option value="FULLSTACK_SSR">FULLSTACK_SSR (Next.js SSR)</option>
+                      <option value="DOCKER">DOCKER (Custom Dockerfile)</option>
+                      <option value="WORKER">WORKER (Background Worker Process)</option>
+                      <option value="CRON_JOB">CRON_JOB (Scheduled Job)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="border-t border-[var(--border-hairline)] pt-4 space-y-4">
+                  <h3 className="font-mono text-xs uppercase tracking-wider text-[var(--text-primary)] inline-flex items-center gap-1.5">
+                    <Server className="w-3.5 h-3.5 text-[#10B981]" />
+                    <span>Networking, Health Checks &amp; Auto-Restart</span>
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div className="space-y-1">
+                      <label className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                        Container Port
+                      </label>
+                      <input
+                        type="number"
+                        value={settingPort}
+                        onChange={(e) => setSettingPort(parseInt(e.target.value, 10) || 3000)}
+                        placeholder="3000"
+                        className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                      />
+                      <span className="text-[10px] text-[var(--text-muted)]">App listening port (e.g. 3000, 8000)</span>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                        Health Check Path
+                      </label>
+                      <input
+                        type="text"
+                        value={settingHealthCheckPath}
+                        onChange={(e) => setSettingHealthCheckPath(e.target.value)}
+                        placeholder="/ or /health"
+                        className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                      />
+                      <span className="text-[10px] text-[var(--text-muted)]">HTTP readiness endpoint</span>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                        Restart Policy
+                      </label>
+                      <select
+                        value={settingRestartPolicy}
+                        onChange={(e) => setSettingRestartPolicy(e.target.value)}
+                        className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                      >
+                        <option value="unless-stopped">Unless Stopped (Always restart on failure)</option>
+                        <option value="on-failure">On Failure (Restart up to 5 times)</option>
+                        <option value="always">Always Restart</option>
+                        <option value="no">Never Restart Automatically</option>
+                      </select>
+                      <span className="text-[10px] text-[var(--text-muted)]">Failure recovery behavior</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                    Runtime Version
+                  </label>
+                  <select
+                    value={settingRuntimeVersion}
+                    onChange={(e) => setSettingRuntimeVersion(e.target.value)}
+                    className="w-full h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+                  >
+                    <option value="node:20">Node.js 20 (LTS)</option>
+                    <option value="node:22">Node.js 22 (Current)</option>
+                    <option value="node:18">Node.js 18</option>
+                    <option value="python:3.11">Python 3.11</option>
+                    <option value="python:3.12">Python 3.12</option>
+                    <option value="python:3.10">Python 3.10</option>
+                    <option value="php:8.3">PHP 8.3 (Apache + Composer)</option>
+                    <option value="php:8.2">PHP 8.2 (Apache + Composer)</option>
+                    <option value="php:8.4">PHP 8.4 (Apache + Composer)</option>
+                    <option value="java:21">Java 21 LTS (Eclipse Temurin)</option>
+                    <option value="java:17">Java 17 LTS (Eclipse Temurin)</option>
+                    <option value="java:23">Java 23 (Eclipse Temurin)</option>
+                    <option value="go:1.23">Go 1.23 (Alpine)</option>
+                    <option value="go:1.22">Go 1.22 (Alpine)</option>
+                    <option value="go:1.24">Go 1.24 (Alpine)</option>
+                    <option value="dotnet:8.0">.NET 8.0 LTS (ASP.NET Core)</option>
+                    <option value="dotnet:9.0">.NET 9.0 (ASP.NET Core)</option>
+                  </select>
+                </div>
+
+                <div className="border-t border-[var(--border-hairline)] pt-4 space-y-4">
+                  <h3 className="font-mono text-xs uppercase tracking-wider text-[var(--text-primary)]">
+                    Build &amp; Execution Commands
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div className="space-y-1">
+                      <label className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                        Install Command
+                      </label>
+                      <input
+                        type="text"
+                        value={settingInstallCmd}
+                        onChange={(e) => setSettingInstallCmd(e.target.value)}
+                        placeholder="npm install"
+                        className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                        Build Command
+                      </label>
+                      <input
+                        type="text"
+                        value={settingBuildCmd}
+                        onChange={(e) => setSettingBuildCmd(e.target.value)}
+                        placeholder="npm run build"
+                        className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                        Start Command
+                      </label>
+                      <input
+                        type="text"
+                        value={settingStartCmd}
+                        onChange={(e) => setSettingStartCmd(e.target.value)}
+                        placeholder="npm start or uvicorn main:app"
+                        className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                        Output Directory
+                      </label>
+                      <input
+                        type="text"
+                        value={settingOutputDir}
+                        onChange={(e) => setSettingOutputDir(e.target.value)}
+                        placeholder="dist or .next"
+                        className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                      />
+                    </div>
+                    <div className="space-y-1 sm:col-span-2">
+                      <label className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                        Root Directory
+                      </label>
+                      <input
+                        type="text"
+                        value={settingRootDir}
+                        onChange={(e) => setSettingRootDir(e.target.value)}
+                        placeholder="./"
+                        className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="border-t border-[var(--border-hairline)] pt-4 space-y-4">
+                  <h3 className="font-mono text-xs uppercase tracking-wider text-[var(--text-primary)] inline-flex items-center gap-1.5">
+                    <Cpu className="w-3.5 h-3.5 text-[#10B981]" />
+                    <span>Compute Resource Allocation</span>
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div className="space-y-1">
+                      <span className="text-[11px] font-mono text-[var(--text-muted)]">vCPU Limit:</span>
+                      <select
+                        value={settingCpuLimit}
+                        onChange={(e) => setSettingCpuLimit(parseFloat(e.target.value))}
+                        className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                      >
+                        <option value={0.25}>0.25 vCPU (Economy)</option>
+                        <option value={0.5}>0.5 vCPU (Standard)</option>
+                        <option value={1.0}>1.0 vCPU (Pro)</option>
+                        <option value={2.0}>2.0 vCPU (High Performance)</option>
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <span className="text-[11px] font-mono text-[var(--text-muted)]">Memory (RAM) Limit:</span>
+                      <select
+                        value={settingMemoryLimitMb}
+                        onChange={(e) => setSettingMemoryLimitMb(parseInt(e.target.value, 10))}
+                        className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                      >
+                        <option value={256}>256 MB RAM</option>
+                        <option value={512}>512 MB RAM (Standard)</option>
+                        <option value={1024}>1024 MB (1 GB) RAM</option>
+                        <option value={2048}>2048 MB (2 GB) RAM</option>
+                        <option value={4096}>4096 MB (4 GB) RAM</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="pt-2 border-t border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-3">
+                  {canMutate && (
+                    <button
+                      type="button"
+                      disabled={archiving}
+                      onClick={handleToggleArchive}
+                      className="h-10 px-4 rounded-md border border-amber-500/35 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 inline-flex items-center gap-2 text-xs font-mono cursor-pointer disabled:opacity-50"
+                    >
+                      <Archive className="w-3.5 h-3.5" />
+                      <span>
+                        {archiving
+                          ? "Updating..."
+                          : project.archivedAt
+                            ? "Unarchive Project"
+                            : "Archive Project (Keep Data)"}
+                      </span>
+                    </button>
+                  )}
+                  {canMutate ? (
+                    <button
+                      type="submit"
+                      disabled={savingSettings}
+                      className="h-10 px-5 rounded-md semay-btn-primary inline-flex items-center gap-2 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>{savingSettings ? "Saving Settings..." : "Save Settings"}</span>
+                    </button>
+                  ) : (
+                    <span className="font-mono text-xs text-[var(--text-muted)]">
+                      Only Workspace Owners and Developers can modify application settings.
+                    </span>
+                  )}
+                </div>
+              </div>
+            </form>
+          )}
         </div>
-
-      </div>
-    </div>
+      )}
+    </ConsoleShell>
   );
 }

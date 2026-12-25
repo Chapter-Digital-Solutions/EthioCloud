@@ -4,6 +4,7 @@ node_modules/
 
 # Build outputs
 .next/
+.next-dev/
 dist/
 build/
 builds/
@@ -39,3 +40,6 @@ Thumbs.db
 postgres_data/
 redis_data/
 minio_data/
+
+apps/web/test-results/
+

@@ -1,4 +1,15 @@
-import { IsString, IsNotEmpty, IsOptional, IsArray, ValidateNested } from 'class-validator';
+import {
+  IsString,
+  IsNotEmpty,
+  IsOptional,
+  IsArray,
+  ValidateNested,
+  IsIn,
+  IsNumber,
+  IsInt,
+  Min,
+  Max,
+} from 'class-validator';
 import { Type } from 'class-transformer';
 
 class EnvVarDto {
@@ -9,6 +20,11 @@ class EnvVarDto {
   @IsString()
   @IsNotEmpty()
   value: string;
+
+  @IsString()
+  @IsOptional()
+  @IsIn(['ALL', 'DEVELOPMENT', 'PREVIEW', 'PRODUCTION'])
+  environment?: string;
 }
 
 export class CreateProjectDto {
@@ -22,11 +38,27 @@ export class CreateProjectDto {
 
   @IsString()
   @IsOptional()
+  @IsIn([
+    'BACKEND',
+    'FRONTEND_STATIC',
+    'FULLSTACK_SSR',
+    'DOCKER',
+    'WORKER',
+    'CRON_JOB',
+  ])
+  appType?: string;
+
+  @IsString()
+  @IsOptional()
   repositoryUrl?: string;
 
   @IsString()
   @IsOptional()
   repositoryId?: string;
+
+  @IsString()
+  @IsOptional()
+  branch?: string;
 
   @IsString()
   @IsOptional()
@@ -38,11 +70,66 @@ export class CreateProjectDto {
 
   @IsString()
   @IsOptional()
+  startCommand?: string;
+
+  @IsString()
+  @IsOptional()
   outputDirectory?: string;
 
   @IsString()
   @IsOptional()
   rootDirectory?: string;
+
+  @IsString()
+  @IsOptional()
+  runtimeVersion?: string;
+
+  @IsNumber()
+  @IsOptional()
+  cpuLimit?: number;
+
+  @IsNumber()
+  @IsOptional()
+  memoryLimitMb?: number;
+
+  @IsNumber()
+  @IsOptional()
+  port?: number;
+
+  @IsString()
+  @IsOptional()
+  healthCheckPath?: string;
+
+  @IsString()
+  @IsOptional()
+  restartPolicy?: string;
+
+  @IsString()
+  @IsOptional()
+  databaseId?: string;
+
+  @IsArray()
+  @IsOptional()
+  @IsString({ each: true })
+  tags?: string[];
+
+  @IsInt()
+  @Min(1)
+  @Max(10)
+  @IsOptional()
+  replicas?: number;
+
+  @IsInt()
+  @Min(1)
+  @Max(10)
+  @IsOptional()
+  minReplicas?: number;
+
+  @IsInt()
+  @Min(1)
+  @Max(10)
+  @IsOptional()
+  maxReplicas?: number;
 
   @IsArray()
   @IsOptional()

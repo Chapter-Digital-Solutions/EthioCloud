@@ -1,24 +1,69 @@
 "use client";
 
 import { useState, FormEvent, Suspense } from "react";
-import { useSearchParams } from "next/navigation";
+import { useSearchParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import axios from "axios";
+import { ArrowRight, Eye, EyeOff, CheckCircle2, AlertCircle, ShieldCheck } from "lucide-react";
+import { AuthShell } from "../../components/auth/AuthShell";
+import { OAuthButtons } from "../../components/auth/AuthPrimitives";
+import { useAuthStore } from "../../store/useAuthStore";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001/api/v1";
 
+function getErrorMessage(err: unknown, fallback: string): string {
+  if (axios.isAxiosError(err)) {
+    if (!err.response) {
+      return "Cannot reach the server. Check that the API is running, then try again.";
+    }
+    const msg = err.response?.data?.message;
+    if (Array.isArray(msg)) return msg.join(", ");
+    if (typeof msg === "string") return msg;
+  }
+  return fallback;
+}
+
 function LoginContent() {
+  const router = useRouter();
   const searchParams = useSearchParams();
   const isVerified = searchParams.get("verified") === "true";
+  const oauthErrParam = searchParams.get("oauth_error") || "";
+  const twoFactorTokenParam = searchParams.get("twoFactorToken") || "";
 
-  const [email,    setEmail]    = useState("");
+  const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [remember, setRemember] = useState(true);
   const [showPass, setShowPass] = useState(false);
-  const [loading,  setLoading]  = useState(false);
+  const [loading, setLoading] = useState(false);
   const [resending, setResending] = useState(false);
   const [resendMsg, setResendMsg] = useState("");
-  const [error,    setError]    = useState("");
+  const [error, setError] = useState(oauthErrParam);
   const [needsVerification, setNeedsVerification] = useState(false);
+  const [twoFactorToken, setTwoFactorToken] = useState(twoFactorTokenParam);
+  const [twoFactorCode, setTwoFactorCode] = useState("");
+
+  const completeSessionRedirect = (user: any) => {
+    localStorage.removeItem("semay_org_id");
+    localStorage.removeItem("semay_org_role");
+    sessionStorage.removeItem("semay_shell_cache");
+    useAuthStore.getState().setAuth(user);
+    if (!remember) {
+      localStorage.setItem("semay_session_only", "1");
+      sessionStorage.setItem("semay_session_only", "1");
+    } else {
+      localStorage.removeItem("semay_session_only");
+      sessionStorage.removeItem("semay_session_only");
+    }
+    const nextPath = searchParams.get("next");
+    const isSuperAdmin = user?.role === "SUPER_ADMIN";
+    const safeNext =
+      nextPath && nextPath.startsWith("/") && !nextPath.startsWith("//")
+        ? nextPath
+        : isSuperAdmin
+          ? "/admin"
+          : "/dashboard";
+    router.push(safeNext);
+  };
 
   const handleLogin = async (e: FormEvent) => {
     e.preventDefault();
@@ -27,27 +72,52 @@ function LoginContent() {
     setNeedsVerification(false);
     setLoading(true);
     try {
-      const response = await axios.post(`${API_URL}/auth/login`, {
-        email,
-        password,
-      });
-
-      // Save token and user details to localStorage
-      const { access_token, refresh_token, user } = response.data.data;
-      localStorage.setItem("token", access_token);
-      if (refresh_token) localStorage.setItem("refresh_token", refresh_token);
-      localStorage.setItem("user", JSON.stringify(user));
-
-      // Redirect to dashboard
-      window.location.href = "/dashboard";
-      
-    } catch (err: any) {
-      const message = err.response?.data?.message || "Invalid email or password. Please try again.";
-      const text = Array.isArray(message) ? message.join(", ") : message;
+      const response = await axios.post(
+        `${API_URL}/auth/login`,
+        { email, password, remember },
+        { withCredentials: true },
+      );
+      const payload = response.data?.data ?? response.data;
+      if (payload?.requiresTwoFactor && payload?.twoFactorToken) {
+        setTwoFactorToken(payload.twoFactorToken);
+        setTwoFactorCode("");
+        return;
+      }
+      const user = payload?.user ?? payload;
+      if (!user) {
+        throw new Error("Missing user profile in login response.");
+      }
+      completeSessionRedirect(user);
+    } catch (err: unknown) {
+      const text = getErrorMessage(err, "Invalid email or password. Please try again.");
       setError(text);
-      if (err.response?.status === 403 && text.toLowerCase().includes("verify")) {
+      if (axios.isAxiosError(err) && err.response?.status === 403) {
         setNeedsVerification(true);
       }
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleVerifyTwoFactor = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!twoFactorToken || !twoFactorCode.trim()) return;
+    setError("");
+    setLoading(true);
+    try {
+      const response = await axios.post(
+        `${API_URL}/auth/login/2fa`,
+        { twoFactorToken, code: twoFactorCode.trim(), remember },
+        { withCredentials: true },
+      );
+      const payload = response.data?.data ?? response.data;
+      const user = payload?.user ?? payload;
+      if (!user) {
+        throw new Error("Missing user profile in 2FA response.");
+      }
+      completeSessionRedirect(user);
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, "Invalid 2FA verification or backup code."));
     } finally {
       setLoading(false);
     }
@@ -59,227 +129,204 @@ function LoginContent() {
     setResendMsg("");
     try {
       await axios.post(`${API_URL}/auth/resend-verification`, { email });
-      setResendMsg("Verification link sent! Please check your inbox.");
+      setResendMsg("6-digit verification OTP sent. Check your inbox.");
     } catch {
-      setResendMsg("Could not resend verification email. Please try again.");
+      setResendMsg("Could not resend verification OTP. Please try again.");
     } finally {
       setResending(false);
     }
   };
 
-  const handleOAuth = (provider: 'google' | 'github') => {
+  const handleOAuth = (provider: "google" | "github") => {
     window.location.href = `${API_URL}/auth/${provider}`;
   };
 
   return (
-    <div className="min-h-[calc(100vh-4rem)] flex flex-col lg:flex-row">
-
-      {/* ── LEFT BRANDED PANEL ────────────────────── */}
-      <div className="hidden lg:flex lg:w-1/2 bg-gradient-to-br from-purple-600 to-indigo-700 p-12 xl:p-20 flex-col justify-between text-white">
-        
-        {/* Logo */}
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 bg-white/20 rounded-xl flex items-center justify-center backdrop-blur-sm">
-            <span className="font-black text-lg">E</span>
-          </div>
-          <span className="font-bold text-xl">EthioCloud</span>
+    <AuthShell>
+      <div className="space-y-6">
+        <div className="space-y-2">
+          <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-[#10B981]">
+            Workspace Access
+          </p>
+          <h1
+            className="font-display font-bold tracking-tight text-[var(--text-primary)]"
+            style={{ fontSize: "clamp(1.9rem, 3.2vw, 2.5rem)", letterSpacing: "-0.03em" }}
+          >
+            Sign in to <span className="font-serif italic font-normal text-[#10B981]">Semay</span>.
+          </h1>
+          <p className="text-sm text-[var(--text-muted)]">
+            Access your deployments, databases, and ETB billing console.
+          </p>
         </div>
 
-        {/* Quote */}
-        <div className="my-12">
-          <blockquote className="font-extrabold text-3xl leading-snug mb-8 max-w-lg">
-            &ldquo;The infrastructure platform that grows with your ambitions.&rdquo;
-          </blockquote>
-          
-          <div className="flex items-center gap-4 mb-12">
-            <div className="w-12 h-12 rounded-full bg-white/20 flex items-center justify-center text-white font-bold text-base backdrop-blur-sm border border-white/10">AB</div>
-            <div>
-              <p className="font-bold text-base">Abebe Bekele</p>
-              <p className="text-purple-200 text-sm">CTO, StartupEthiopia</p>
-            </div>
+        {isVerified && (
+          <div className="rounded-md border border-[#10B981]/35 bg-[#10B981]/10 px-4 py-3 text-xs font-mono text-[#10B981] flex items-center gap-2.5">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>Email verified. Sign in to launch your workspace.</span>
           </div>
+        )}
 
-          {/* Stats */}
-          <div className="grid grid-cols-3 gap-4 max-w-lg">
-            {[
-              { value: "99.9%", label: "Uptime" },
-              { value: "50ms",  label: "Latency" },
-              { value: "500+",  label: "Teams" },
-            ].map((s) => (
-              <div
-                key={s.label}
-                className="rounded-2xl bg-white/10 p-4 border border-white/10 backdrop-blur-sm text-center"
-              >
-                <p className="font-extrabold text-xl">{s.value}</p>
-                <p className="text-purple-200 text-sm mt-1">{s.label}</p>
+        {error && (
+          <div className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs space-y-2.5">
+            <div className="flex items-start gap-2.5 text-rose-400">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{error}</span>
+            </div>
+            {needsVerification && (
+              <div className="pl-6 flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={handleResendVerification}
+                  disabled={resending}
+                  className="font-mono text-[11px] text-[#10B981] hover:underline cursor-pointer disabled:opacity-50"
+                >
+                  {resending ? "Sending OTP..." : "Resend 6-digit OTP"}
+                </button>
+                <Link
+                  href={`/verify-email?email=${encodeURIComponent(email)}`}
+                  className="font-mono text-[11px] text-[var(--text-primary)] hover:underline"
+                >
+                  Enter OTP &rarr;
+                </Link>
               </div>
-            ))}
+            )}
+            {resendMsg && <p className="pl-6 font-mono text-[11px] text-[#10B981]">{resendMsg}</p>}
           </div>
-        </div>
+        )}
 
-        <p className="text-purple-200/60 text-sm">© 2025 EthioCloud, Inc. All rights reserved.</p>
-      </div>
-
-      {/* ── RIGHT FORM PANEL ─────────────────────────── */}
-      <div className="flex-1 flex flex-col justify-center bg-slate-50 p-6 sm:p-12 lg:p-20">
-        <div className="w-full max-w-md mx-auto">
-
-          {/* Heading */}
-          <div className="mb-10">
-            <h1 className="text-3xl font-extrabold text-slate-900">Welcome back</h1>
-            <p className="text-slate-500 text-base mt-2">Sign in to your EthioCloud account</p>
-          </div>
-
-          {/* OAuth buttons */}
-          <div className="grid grid-cols-2 gap-3 mb-6">
-            <button
-              type="button"
-              onClick={() => handleOAuth('google')}
-              className="flex items-center justify-center gap-2 h-11 border border-slate-300 rounded-xl bg-white text-slate-700 font-bold hover:bg-slate-50 transition-colors shadow-sm"
-            >
-              <svg className="w-5 h-5" viewBox="0 0 24 24">
-                <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
-                <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>
-                <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"/>
-                <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"/>
-              </svg>
-              Google
-            </button>
-            <button
-              type="button"
-              onClick={() => handleOAuth('github')}
-              className="flex items-center justify-center gap-2 h-11 border border-slate-300 rounded-xl bg-white text-slate-700 font-bold hover:bg-slate-50 transition-colors shadow-sm"
-            >
-              <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 24 24">
-                <path fillRule="evenodd" clipRule="evenodd" d="M12 2C6.477 2 2 6.477 2 12c0 4.42 2.865 8.166 6.839 9.489.5.092.682-.217.682-.482 0-.237-.008-.866-.013-1.7-2.782.603-3.369-1.34-3.369-1.34-.454-1.156-1.11-1.464-1.11-1.464-.908-.62.069-.608.069-.608 1.003.07 1.531 1.03 1.531 1.03.892 1.529 2.341 1.087 2.91.831.092-.646.35-1.086.636-1.336-2.22-.253-4.555-1.11-4.555-4.943 0-1.091.39-1.984 1.029-2.683-.103-.253-.446-1.27.098-2.647 0 0 .84-.269 2.75 1.025A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.294 2.747-1.025 2.747-1.025.546 1.377.203 2.394.1 2.647.64.699 1.028 1.592 1.028 2.683 0 3.842-2.339 4.687-4.566 4.935.359.309.678.919.678 1.852 0 1.336-.012 2.415-.012 2.743 0 .267.18.579.688.481C19.137 20.164 22 16.418 22 12c0-5.523-4.477-10-10-10z" />
-              </svg>
-              GitHub
-            </button>
-          </div>
-
-          {/* Divider */}
-          <div className="relative my-6 flex items-center justify-center">
-            <hr className="w-full border-slate-200" />
-            <span className="absolute bg-slate-50 px-3 text-xs font-bold text-slate-400 tracking-wider uppercase">Or continue with</span>
-          </div>
-
-          {/* Error */}
-          {isVerified && !error && (
-            <div className="mb-6 bg-emerald-50 border border-emerald-200 text-emerald-700 px-4 py-3 rounded-xl text-sm font-medium">
-              Email verified! Please sign in with your credentials to continue.
+        {twoFactorToken ? (
+          <form onSubmit={handleVerifyTwoFactor} className="space-y-4">
+            <div className="rounded-md border border-[#10B981]/30 bg-[#10B981]/10 px-4 py-3 text-xs text-[var(--text-primary)] flex items-start gap-2.5">
+              <ShieldCheck className="w-4 h-4 text-[#10B981] shrink-0 mt-0.5" />
+              <span>
+                Two-Factor Authentication is enabled on your account. Enter the 6-digit code from your authenticator app or a recovery backup code.
+              </span>
             </div>
-          )}
-          {error && (
-            <div className="mb-6 bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-xl text-sm font-medium space-y-2">
-              <div className="flex items-center gap-2">
-                <svg className="w-5 h-5 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
-                <span>{error}</span>
-              </div>
-              {needsVerification && (
-                <div className="pl-7">
-                  <button
-                    type="button"
-                    onClick={handleResendVerification}
-                    disabled={resending}
-                    className="text-purple-700 font-bold underline hover:text-purple-900 disabled:opacity-60"
-                  >
-                    {resending ? "Sending..." : "Resend verification email"}
-                  </button>
-                  {resendMsg && <p className="text-emerald-700 text-xs mt-1">{resendMsg}</p>}
-                </div>
-              )}
-            </div>
-          )}
 
-          {/* Form */}
-          <form onSubmit={handleLogin} className="space-y-5">
-
-            {/* Email */}
             <div className="space-y-1.5">
-              <label className="block text-sm font-semibold text-slate-700">Email address</label>
+              <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                Verification or Backup Code
+              </label>
               <input
-                type="email"
-                placeholder="you@example.com"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                type="text"
+                placeholder="123456 or ABCD-EF12"
+                value={twoFactorCode}
+                onChange={(e) => setTwoFactorCode(e.target.value)}
+                autoFocus
                 required
-                autoComplete="email"
-                className="block w-full h-11 px-4 rounded-xl border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-purple-500 transition-all shadow-sm"
+                className="w-full h-11 px-3.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono text-sm tracking-widest text-[var(--text-primary)] placeholder:text-[var(--text-muted)]/60 focus:outline-none focus:border-[var(--border-strong)] transition-colors"
               />
             </div>
 
-            {/* Password */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <label className="block text-sm font-semibold text-slate-700">Password</label>
-                <Link href="/forgot-password" className="text-sm font-bold text-purple-700 hover:text-purple-800 hover:underline">
-                  Forgot password?
-                </Link>
-              </div>
-              <div className="relative">
-                <input
-                  type={showPass ? "text" : "password"}
-                  placeholder="••••••••"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  required
-                  autoComplete="current-password"
-                  className="block w-full h-11 px-4 pr-12 rounded-xl border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-purple-500 transition-all shadow-sm"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPass(!showPass)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 focus:outline-none"
-                >
-                  {showPass ? (
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M17.94 17.94A10.07 10.07 0 0112 20c-7 0-11-8-11-8a18.45 18.45 0 015.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0112 4c7 0 11 8 11 8a18.5 18.5 0 01-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
-                  ) : (
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-                  )}
-                </button>
-              </div>
+            <div className="flex items-center gap-3">
+              <button
+                type="submit"
+                disabled={loading}
+                className="flex-1 h-11 rounded-md semay-btn-primary inline-flex items-center justify-center gap-2 text-sm font-semibold cursor-pointer disabled:opacity-50"
+              >
+                <span>{loading ? "Verifying..." : "Verify & Sign in"}</span>
+                {!loading && <ArrowRight className="w-4 h-4" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTwoFactorToken("");
+                  setTwoFactorCode("");
+                  setError("");
+                }}
+                className="h-11 px-4 rounded-md semay-btn-secondary text-xs font-mono cursor-pointer"
+              >
+                Back
+              </button>
             </div>
-
-            {/* Remember me */}
-            <div className="pt-1 pb-2">
-              <label className="inline-flex items-center gap-3 cursor-pointer">
-                <input type="checkbox" className="w-4 h-4 rounded border-slate-300 text-purple-600 focus:ring-purple-500" />
-                <span className="text-sm font-medium text-slate-700">Remember me</span>
-              </label>
-            </div>
-
-            {/* Submit */}
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full h-12 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 text-white font-bold text-base flex items-center justify-center gap-2 hover:from-purple-700 hover:to-indigo-700 transition-all shadow-lg shadow-purple-500/30 disabled:opacity-70"
-            >
-              {loading ? (
-                <svg className="animate-spin h-5 w-5" viewBox="0 0 24 24" fill="none">
-                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"/>
-                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z"/>
-                </svg>
-              ) : null}
-              {loading ? "Signing in…" : "Sign In"}
-            </button>
           </form>
+        ) : (
+          <>
+            <OAuthButtons onOAuth={handleOAuth} />
 
-          <p className="text-center text-sm font-medium text-slate-600 mt-8">
-            Don&apos;t have an account?{" "}
-            <Link href="/register" className="font-bold text-purple-700 hover:text-purple-800 hover:underline">
-              Create one free
-            </Link>
-          </p>
+            <form onSubmit={handleLogin} className="space-y-4">
+              <div className="space-y-1.5">
+                <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                  Work Email
+                </label>
+                <input
+                  type="email"
+                  placeholder="abebe@company.et"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  required
+                  className="w-full h-11 px-3.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)]/60 focus:outline-none focus:border-[var(--border-strong)] transition-colors"
+                />
+              </div>
 
-        </div>
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                    Password
+                  </label>
+                  <Link
+                    href="/forgot-password"
+                    className="font-mono text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
+                  >
+                    Forgot password?
+                  </Link>
+                </div>
+                <div className="relative">
+                  <input
+                    type={showPass ? "text" : "password"}
+                    placeholder="Enter your password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    required
+                    className="w-full h-11 px-3.5 pr-11 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)]/60 focus:outline-none focus:border-[var(--border-strong)] transition-colors"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPass(!showPass)}
+                    aria-label={showPass ? "Hide password" : "Show password"}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                  >
+                    {showPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <label className="inline-flex items-center gap-2.5 text-xs text-[var(--text-muted)] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={remember}
+                  onChange={(e) => setRemember(e.target.checked)}
+                  className="w-3.5 h-3.5 rounded-sm accent-[#10B981]"
+                />
+                <span>Remember me on this device</span>
+              </label>
+
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full h-11 rounded-md semay-btn-primary inline-flex items-center justify-center gap-2 text-sm font-semibold cursor-pointer disabled:opacity-50"
+              >
+                <span>{loading ? "Authenticating..." : "Sign in"}</span>
+                {!loading && <ArrowRight className="w-4 h-4" />}
+              </button>
+            </form>
+          </>
+        )}
+
+        <p className="text-xs text-[var(--text-muted)] font-mono pt-2">
+          New to Semay?{" "}
+          <Link href="/register" className="text-[var(--text-primary)] hover:text-[#10B981] underline underline-offset-4">
+            Create developer account
+          </Link>
+        </p>
       </div>
-    </div>
+    </AuthShell>
   );
 }
 
 export default function Login() {
   return (
-    <Suspense fallback={null}>
+    <Suspense fallback={<div className="min-h-screen bg-[var(--bg-canvas)]" />}>
       <LoginContent />
     </Suspense>
   );

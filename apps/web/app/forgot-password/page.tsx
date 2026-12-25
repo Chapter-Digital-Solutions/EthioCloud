@@ -3,29 +3,40 @@
 import { useState, FormEvent } from "react";
 import Link from "next/link";
 import axios from "axios";
+import { motion, AnimatePresence } from "framer-motion";
+import { ArrowRight, Eye, EyeOff, AlertCircle, CheckCircle2 } from "lucide-react";
+import { AuthShell } from "../../components/auth/AuthShell";
+import { OtpCodeInput, PasswordChecklist } from "../../components/auth/AuthPrimitives";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001/api/v1";
 
-export default function ForgotPassword() {
-  const [email, setEmail]             = useState("");
-  const [otp, setOtp]                 = useState("");
-  const [newPassword, setNewPassword] = useState("");
-  const [confirm, setConfirm]         = useState("");
-  const [showPass, setShowPass]       = useState(false);
-  const [loading, setLoading]         = useState(false);
-  const [resending, setResending]     = useState(false);
-  const [step, setStep]               = useState<"email" | "otp" | "done">("email");
-  const [error, setError]             = useState("");
-  const [infoMsg, setInfoMsg]         = useState("");
+function getErrorMessage(err: unknown, fallback: string): string {
+  if (axios.isAxiosError(err)) {
+    const msg = err.response?.data?.message;
+    if (Array.isArray(msg)) return msg.join(", ");
+    if (typeof msg === "string") return msg;
+  }
+  return fallback;
+}
 
-  const passwordChecks = {
-    length: newPassword.length >= 8,
-    upper: /[A-Z]/.test(newPassword),
-    lower: /[a-z]/.test(newPassword),
-    digit: /\d/.test(newPassword),
-    special: /[^A-Za-z0-9]/.test(newPassword),
-  };
-  const isPasswordStrong = Object.values(passwordChecks).every(Boolean);
+export default function ForgotPassword() {
+  const [email, setEmail] = useState("");
+  const [otp, setOtp] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [showPass, setShowPass] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [resending, setResending] = useState(false);
+  const [step, setStep] = useState<"email" | "otp" | "done">("email");
+  const [error, setError] = useState("");
+  const [infoMsg, setInfoMsg] = useState("");
+
+  const isPasswordStrong =
+    newPassword.length >= 8 &&
+    /[A-Z]/.test(newPassword) &&
+    /[a-z]/.test(newPassword) &&
+    /\d/.test(newPassword) &&
+    /[^A-Za-z0-9]/.test(newPassword);
 
   const handleRequestOtp = async (e: FormEvent) => {
     e.preventDefault();
@@ -35,9 +46,8 @@ export default function ForgotPassword() {
     try {
       await axios.post(`${API_URL}/auth/forgot-password`, { email });
       setStep("otp");
-    } catch (err: any) {
-      const message = err.response?.data?.message || "Something went wrong. Please try again.";
-      setError(Array.isArray(message) ? message.join(", ") : message);
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, "Something went wrong. Please try again."));
     } finally {
       setLoading(false);
     }
@@ -49,9 +59,9 @@ export default function ForgotPassword() {
     setResending(true);
     try {
       await axios.post(`${API_URL}/auth/forgot-password`, { email });
-      setInfoMsg("If that email is registered, a new 6-digit OTP has been sent.");
+      setInfoMsg("If registered, a new 6-digit OTP has been sent.");
     } catch {
-      setError("Failed to resend OTP. Please try again.");
+      setError("Failed to resend OTP.");
     } finally {
       setResending(false);
     }
@@ -61,16 +71,14 @@ export default function ForgotPassword() {
     e.preventDefault();
     setError("");
     setInfoMsg("");
-
     if (newPassword !== confirm) {
       setError("Passwords do not match.");
       return;
     }
     if (!isPasswordStrong) {
-      setError("Password must be at least 8 characters and include uppercase, lowercase, number, and special character.");
+      setError("Password must meet all 5 strength rules.");
       return;
     }
-
     setLoading(true);
     try {
       await axios.post(`${API_URL}/auth/reset-password`, {
@@ -79,191 +87,220 @@ export default function ForgotPassword() {
         newPassword,
       });
       setStep("done");
-    } catch (err: any) {
-      const message = err.response?.data?.message || "Invalid or expired OTP.";
-      setError(Array.isArray(message) ? message.join(", ") : message);
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, "Invalid or expired OTP."));
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div className="min-h-[calc(100vh-4rem)] bg-slate-50 flex items-center justify-center p-6">
-      <div className="w-full max-w-md">
-
+    <AuthShell>
+      <AnimatePresence mode="wait">
         {step === "email" && (
-          <div className="bg-white border border-slate-200 rounded-3xl p-8 sm:p-12 shadow-xl shadow-slate-200/50">
-            <div className="w-14 h-14 bg-purple-100 rounded-2xl flex items-center justify-center mb-8">
-              <svg className="w-7 h-7 text-purple-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
-              </svg>
+          <motion.div
+            key="fp-email"
+            initial={{ opacity: 0, x: -12 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={{ opacity: 0, x: 12 }}
+            transition={{ duration: 0.2 }}
+            className="space-y-6"
+          >
+            <div className="space-y-2">
+              <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-[#10B981]">
+                Step 01 / 02 · Recovery
+              </p>
+              <h1
+                className="font-display font-bold tracking-tight text-[var(--text-primary)]"
+                style={{ fontSize: "clamp(1.85rem, 3.2vw, 2.4rem)", letterSpacing: "-0.03em" }}
+              >
+                Reset your{" "}
+                <span className="font-serif italic font-normal text-[#10B981]">password</span>.
+              </h1>
+              <p className="text-sm text-[var(--text-muted)]">
+                Enter your email and we&apos;ll send a 6-digit recovery OTP.
+              </p>
             </div>
 
-            <h1 className="text-2xl font-extrabold text-slate-900 mb-2">Forgot your password?</h1>
-            <p className="text-slate-500 text-sm mb-8 leading-relaxed">
-              Enter your email address and we&apos;ll send you a 6-digit OTP to reset your password.
-            </p>
-
             {error && (
-              <div className="mb-6 bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-xl text-sm font-medium flex items-center gap-2">
-                <svg className="w-5 h-5 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                </svg>
-                {error}
+              <div className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-400 flex items-start gap-2.5">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{error}</span>
               </div>
             )}
 
-            <form onSubmit={handleRequestOtp} className="space-y-5">
+            <form onSubmit={handleRequestOtp} className="space-y-4">
               <div className="space-y-1.5">
-                <label className="block text-sm font-semibold text-slate-700">Email address</label>
+                <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                  Work Email
+                </label>
                 <input
                   type="email"
                   placeholder="abebe@company.et"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   required
-                  autoComplete="email"
-                  className="block w-full h-11 px-4 rounded-xl border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-purple-500 transition-all shadow-sm"
+                  className="w-full h-11 px-3.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-sm text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)] transition-colors"
                 />
               </div>
 
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full h-12 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 text-white font-bold text-base flex items-center justify-center gap-2 hover:from-purple-700 hover:to-indigo-700 transition-all shadow-lg shadow-purple-500/30 disabled:opacity-70"
+                className="w-full h-11 rounded-md semay-btn-primary inline-flex items-center justify-center gap-2 text-sm font-semibold cursor-pointer disabled:opacity-50"
               >
-                {loading ? "Sending OTP…" : "Send Reset OTP"}
+                <span>{loading ? "Sending OTP..." : "Send 6-digit OTP"}</span>
+                {!loading && <ArrowRight className="w-4 h-4" />}
               </button>
             </form>
 
-            <p className="text-center text-sm text-slate-500 mt-8">
-              Remember your password?{" "}
-              <Link href="/login" className="font-bold text-purple-700 hover:underline">
-                Back to Sign In
+            <p className="text-xs text-[var(--text-muted)] font-mono">
+              Remembered it?{" "}
+              <Link href="/login" className="text-[var(--text-primary)] hover:text-[#10B981] underline underline-offset-4">
+                Back to Sign in
               </Link>
             </p>
-          </div>
+          </motion.div>
         )}
 
         {step === "otp" && (
-          <div className="bg-white border border-slate-200 rounded-3xl p-8 sm:p-10 shadow-xl shadow-slate-200/50">
-            <h2 className="text-2xl font-extrabold text-slate-900 mb-2">Enter OTP &amp; New Password</h2>
-            <p className="text-slate-600 text-sm mb-6 leading-relaxed">
-              We sent a 6-digit OTP to <span className="font-bold text-slate-900">{email}</span>.
-            </p>
+          <motion.div
+            key="fp-otp"
+            initial={{ opacity: 0, x: 12 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={{ opacity: 0, x: -12 }}
+            transition={{ duration: 0.2 }}
+            className="space-y-6"
+          >
+            <div className="space-y-2">
+              <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-[#10B981]">
+                Step 02 / 02 · New Password
+              </p>
+              <h1
+                className="font-display font-bold tracking-tight text-[var(--text-primary)]"
+                style={{ fontSize: "clamp(1.85rem, 3.2vw, 2.4rem)", letterSpacing: "-0.03em" }}
+              >
+                Verify &amp;{" "}
+                <span className="font-serif italic font-normal text-[#10B981]">update</span>.
+              </h1>
+              <p className="text-sm text-[var(--text-muted)]">
+                Enter the 6-digit OTP sent to <span className="font-mono text-[var(--text-primary)]">{email}</span>.
+              </p>
+            </div>
 
             {error && (
-              <div className="mb-4 bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-xl text-sm font-medium">
-                {error}
+              <div className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-400 flex items-start gap-2.5">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{error}</span>
               </div>
             )}
+
             {infoMsg && (
-              <div className="mb-4 bg-emerald-50 border border-emerald-200 text-emerald-700 px-4 py-3 rounded-xl text-sm font-medium">
+              <div className="rounded-md border border-[#10B981]/35 bg-[#10B981]/10 px-4 py-3 text-xs font-mono text-[#10B981]">
                 {infoMsg}
               </div>
             )}
 
             <form onSubmit={handleResetWithOtp} className="space-y-4">
-              <div>
-                <label className="block text-sm font-semibold text-slate-700 mb-1.5">6-Digit OTP</label>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={6}
-                  placeholder="482910"
-                  value={otp}
-                  onChange={(e) => setOtp(e.target.value.replace(/\D/g, ""))}
-                  required
-                  className="block w-full h-12 px-4 text-center text-2xl font-mono tracking-[0.4em] rounded-xl border border-slate-300 bg-white text-slate-900 placeholder:text-slate-300 focus:outline-none focus:ring-2 focus:ring-purple-500"
-                />
+              <div className="space-y-1.5">
+                <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                  6-Digit OTP
+                </label>
+                <OtpCodeInput value={otp} onChange={setOtp} />
               </div>
 
-              <div>
-                <label className="block text-sm font-semibold text-slate-700 mb-1.5">New Password</label>
+              <div className="space-y-1.5">
+                <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                  New Password
+                </label>
                 <div className="relative">
                   <input
                     type={showPass ? "text" : "password"}
-                    placeholder="e.g. Cloud@2026"
+                    placeholder="Enter new password"
                     value={newPassword}
                     onChange={(e) => setNewPassword(e.target.value)}
                     required
-                    className="block w-full h-11 px-4 pr-12 rounded-xl border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-purple-500"
+                    className="w-full h-11 px-3.5 pr-11 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-sm text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)] transition-colors"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPass(!showPass)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-semibold text-slate-500 hover:text-slate-700"
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
                   >
-                    {showPass ? "Hide" : "Show"}
+                    {showPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
-                <div className="grid grid-cols-2 gap-1.5 mt-2 text-xs">
-                  <span className={passwordChecks.length ? "text-emerald-600 font-semibold" : "text-slate-400"}>✓ 8+ characters</span>
-                  <span className={passwordChecks.upper ? "text-emerald-600 font-semibold" : "text-slate-400"}>✓ Uppercase (A-Z)</span>
-                  <span className={passwordChecks.lower ? "text-emerald-600 font-semibold" : "text-slate-400"}>✓ Lowercase (a-z)</span>
-                  <span className={passwordChecks.digit ? "text-emerald-600 font-semibold" : "text-slate-400"}>✓ Number (0-9)</span>
-                  <span className={passwordChecks.special ? "text-emerald-600 font-semibold" : "text-slate-400"}>✓ Special (@$!%*?&#)</span>
-                </div>
+                <PasswordChecklist password={newPassword} />
               </div>
 
-              <div>
-                <label className="block text-sm font-semibold text-slate-700 mb-1.5">Confirm Password</label>
+              <div className="space-y-1.5">
+                <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                  Confirm Password
+                </label>
                 <input
                   type={showPass ? "text" : "password"}
-                  placeholder="Repeat your new password"
+                  placeholder="Repeat new password"
                   value={confirm}
                   onChange={(e) => setConfirm(e.target.value)}
                   required
-                  className="block w-full h-11 px-4 rounded-xl border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-purple-500"
+                  className="w-full h-11 px-3.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-sm text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)] transition-colors"
                 />
               </div>
 
               <button
                 type="submit"
                 disabled={loading || otp.length < 6}
-                className="w-full h-11 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 text-white font-bold text-sm hover:from-purple-700 hover:to-indigo-700 transition-colors disabled:opacity-60"
+                className="w-full h-11 rounded-md semay-btn-primary inline-flex items-center justify-center gap-2 text-sm font-semibold cursor-pointer disabled:opacity-50"
               >
-                {loading ? "Resetting..." : "Reset Password"}
+                <span>{loading ? "Updating..." : "Reset Password"}</span>
+                {!loading && <ArrowRight className="w-4 h-4" />}
               </button>
             </form>
 
-            <div className="space-y-2 mt-4">
+            <div className="flex items-center justify-between font-mono text-xs pt-2 border-t border-[var(--border-hairline)]">
               <button
                 type="button"
                 onClick={handleResendOtp}
                 disabled={resending}
-                className="w-full h-10 rounded-xl border border-purple-200 bg-purple-50 text-purple-700 font-bold text-sm hover:bg-purple-100 transition-colors"
+                className="text-[var(--text-muted)] hover:text-[#10B981] cursor-pointer disabled:opacity-50"
               >
-                {resending ? "Resending..." : "Resend OTP"}
+                {resending ? "Sending..." : "Resend OTP"}
               </button>
               <button
                 type="button"
-                onClick={() => { setStep("email"); setOtp(""); setError(""); }}
-                className="w-full h-10 rounded-xl border border-slate-300 bg-white text-slate-700 font-bold text-sm hover:bg-slate-50 transition-colors"
+                onClick={() => setStep("email")}
+                className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
               >
-                Use a different email
+                Change email
               </button>
             </div>
-          </div>
+          </motion.div>
         )}
 
         {step === "done" && (
-          <div className="bg-white border border-slate-200 rounded-3xl p-8 sm:p-12 shadow-xl shadow-slate-200/50 text-center">
-            <div className="w-20 h-20 bg-emerald-100 rounded-full flex items-center justify-center mx-auto mb-6 text-4xl">🔓</div>
-            <h2 className="text-2xl font-extrabold text-slate-900 mb-3">Password Reset!</h2>
-            <p className="text-slate-600 text-sm mb-8 leading-relaxed">
-              Your password has been updated. You can now sign in with your new password.
-            </p>
+          <motion.div
+            key="fp-done"
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="space-y-5 py-6"
+          >
+            <div className="inline-flex items-center gap-2 font-mono text-xs text-[#10B981]">
+              <CheckCircle2 className="w-4 h-4" />
+              <span>PASSWORD UPDATED</span>
+            </div>
+            <h1 className="font-display text-2xl font-bold text-[var(--text-primary)]">
+              Your password has been reset.
+            </h1>
             <Link
               href="/login"
-              className="w-full h-12 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 text-white font-bold text-base flex items-center justify-center hover:from-purple-700 hover:to-indigo-700 transition-all"
+              className="h-11 px-6 rounded-md semay-btn-primary inline-flex items-center gap-2 text-sm font-semibold"
             >
-              Sign In Now
+              <span>Sign in to Semay</span>
+              <ArrowRight className="w-4 h-4" />
             </Link>
-          </div>
+          </motion.div>
         )}
-
-      </div>
-    </div>
+      </AnimatePresence>
+    </AuthShell>
   );
 }

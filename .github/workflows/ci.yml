@@ -1,0 +1,40 @@
+name: Semay CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  lint-test-build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate Prisma client
+        run: npm --workspace=@ethiocloud/database run generate
+
+      - name: Lint API & Web
+        run: |
+          npm --workspace=apps/api run lint -- --max-warnings=999
+          npm --workspace=apps/web run lint
+
+      - name: Run API unit & RBAC/billing/reliability tests
+        run: npm --workspace=apps/api test
+
+      - name: Build API & Web
+        run: |
+          npm --workspace=apps/api run build
+          npm --workspace=apps/web run build

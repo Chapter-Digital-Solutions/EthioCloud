@@ -1,0 +1,283 @@
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  Patch,
+  Post,
+  Query,
+  Request,
+  UseGuards,
+} from '@nestjs/common';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { OrgRoleGuard, RequireRole } from '../auth/guards/org-role.guard';
+import { PlatformService } from './platform.service';
+import {
+  AddMediaDomainDto,
+  AttachVolumeDto,
+  CreatePipelineDto,
+  CreatePodDto,
+  CreateSupportTicketDto,
+  CreateToggleDto,
+  CreateVolumeDto,
+  CreateWorkerDto,
+  DiagnoseDeploymentDto,
+  RunQualityCheckDto,
+  RunSecurityScanDto,
+  SampleTraceDto,
+  TestModelRouterDto,
+  UpdateToggleDto,
+  UpsertPrivateLinkDto,
+} from './dto/platform.dto';
+
+@UseGuards(JwtAuthGuard, OrgRoleGuard)
+@Controller('platform')
+export class PlatformController {
+  constructor(private readonly platform: PlatformService) {}
+
+  @Get('checks')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  listChecks(@Request() req: any) {
+    return this.platform.listChecks(req.user.id, req.organizationId);
+  }
+
+  @Post('checks/run')
+  @RequireRole('OWNER', 'DEVELOPER')
+  runCheck(@Request() req: any, @Body() dto: RunQualityCheckDto) {
+    return this.platform.runCheck(req.user.id, req.organizationId, dto);
+  }
+
+  @Get('traces')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  listTraces(@Request() req: any) {
+    return this.platform.listTraces(req.user.id, req.organizationId);
+  }
+
+  @Post('traces/sample')
+  @RequireRole('OWNER', 'DEVELOPER')
+  sampleTrace(@Request() req: any, @Body() dto: SampleTraceDto) {
+    return this.platform.recordSampleTrace(
+      req.user.id,
+      req.organizationId,
+      dto,
+    );
+  }
+
+  @Get('edge-cache')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  getEdgeCache(@Request() req: any) {
+    return this.platform.getEdgeCacheStats(req.user.id, req.organizationId);
+  }
+
+  @Post('edge-cache/purge')
+  @RequireRole('OWNER', 'DEVELOPER')
+  purgeEdgeCache(@Request() req: any) {
+    return this.platform.purgeEdgeCache(req.user.id, req.organizationId);
+  }
+
+  @Get('toggles')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  listToggles(@Request() req: any) {
+    return this.platform.listToggles(req.user.id, req.organizationId);
+  }
+
+  @Get('toggles/evaluate')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  evaluateToggle(
+    @Request() req: any,
+    @Query('projectId') projectId: string,
+    @Query('key') key?: string,
+    @Query('email') email?: string,
+  ) {
+    return this.platform.evaluateToggles(req.user.id, req.organizationId, {
+      projectId,
+      key,
+      email,
+    });
+  }
+
+  @Post('toggles')
+  @RequireRole('OWNER', 'DEVELOPER')
+  createToggle(@Request() req: any, @Body() dto: CreateToggleDto) {
+    return this.platform.createToggle(req.user.id, req.organizationId, dto);
+  }
+
+  @Patch('toggles/:id')
+  @RequireRole('OWNER', 'DEVELOPER')
+  updateToggle(
+    @Request() req: any,
+    @Param('id') id: string,
+    @Body() dto: UpdateToggleDto,
+  ) {
+    return this.platform.updateToggle(id, dto, req.organizationId);
+  }
+
+  @Delete('toggles/:id')
+  @RequireRole('OWNER', 'DEVELOPER')
+  deleteToggle(@Request() req: any, @Param('id') id: string) {
+    return this.platform.deleteToggle(id, req.organizationId);
+  }
+
+  @Get('copilot')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  getCopilot(@Request() req: any) {
+    return this.platform.getCopilotData(req.user.id, req.organizationId);
+  }
+
+  @Post('copilot/diagnose')
+  @RequireRole('OWNER', 'DEVELOPER')
+  diagnose(@Request() req: any, @Body() dto: DiagnoseDeploymentDto) {
+    return this.platform.diagnoseFailure(
+      req.user.id,
+      req.organizationId,
+      dto.deploymentId,
+    );
+  }
+
+  @Get('security')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  listSecurity(@Request() req: any) {
+    return this.platform.listSecurityReports(req.user.id, req.organizationId);
+  }
+
+  @Post('security/scan')
+  @RequireRole('OWNER', 'DEVELOPER')
+  runScan(@Request() req: any, @Body() dto: RunSecurityScanDto) {
+    return this.platform.runSecurityScan(
+      req.user.id,
+      req.organizationId,
+      dto.projectId,
+    );
+  }
+
+  @Get('model-router')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  listModelRouter(@Request() req: any) {
+    return this.platform.listModelRouter(req.organizationId);
+  }
+
+  @Post('model-router/test')
+  @RequireRole('OWNER', 'DEVELOPER')
+  testModelRouter(@Request() req: any, @Body() dto: TestModelRouterDto) {
+    return this.platform.testModelRouter(req.organizationId, dto);
+  }
+
+  @Get('compute')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  listCompute(@Request() req: any) {
+    return this.platform.listCompute(req.user.id, req.organizationId);
+  }
+
+  @Post('compute/pods')
+  @RequireRole('OWNER', 'DEVELOPER')
+  createPod(@Request() req: any, @Body() dto: CreatePodDto) {
+    return this.platform.createPod(req.organizationId, dto);
+  }
+
+  @Post('compute/volumes')
+  @RequireRole('OWNER', 'DEVELOPER')
+  createVolume(@Request() req: any, @Body() dto: CreateVolumeDto) {
+    return this.platform.createVolume(req.organizationId, dto);
+  }
+
+  @Post('compute/volumes/:id/attach')
+  @RequireRole('OWNER', 'DEVELOPER')
+  attachVolume(
+    @Request() req: any,
+    @Param('id') id: string,
+    @Body() dto: AttachVolumeDto,
+  ) {
+    return this.platform.attachVolume(req.user.id, req.organizationId, id, dto);
+  }
+
+  @Post('compute/volumes/:id/detach')
+  @RequireRole('OWNER', 'DEVELOPER')
+  detachVolume(@Request() req: any, @Param('id') id: string) {
+    return this.platform.detachVolume(req.organizationId, id);
+  }
+
+  @Post('compute/workers')
+  @RequireRole('OWNER', 'DEVELOPER')
+  createWorker(@Request() req: any, @Body() dto: CreateWorkerDto) {
+    return this.platform.createWorker(req.user.id, req.organizationId, dto);
+  }
+
+  @Delete('compute/:kind/:id')
+  @RequireRole('OWNER', 'DEVELOPER')
+  deleteCompute(
+    @Request() req: any,
+    @Param('kind') kind: string,
+    @Param('id') id: string,
+  ) {
+    if (!['pod', 'volume', 'worker'].includes(kind)) {
+      throw new BadRequestException(
+        'Invalid compute resource kind. Expected pod, volume, or worker.',
+      );
+    }
+    return this.platform.deleteCompute(kind, id, req.organizationId);
+  }
+
+  @Get('pipelines')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  listPipelines(@Request() req: any) {
+    return this.platform.listPipelines(req.organizationId);
+  }
+
+  @Post('pipelines')
+  @RequireRole('OWNER', 'DEVELOPER')
+  createPipeline(@Request() req: any, @Body() dto: CreatePipelineDto) {
+    return this.platform.createPipeline(req.organizationId, dto);
+  }
+
+  @Post('pipelines/:id/retry')
+  @RequireRole('OWNER', 'DEVELOPER')
+  retryPipeline(@Request() req: any, @Param('id') id: string) {
+    return this.platform.retryPipeline(id, req.organizationId);
+  }
+
+  @Get('network-media')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  listNetworkMedia(@Request() req: any) {
+    return this.platform.listNetworkAndMedia(req.user.id, req.organizationId);
+  }
+
+  @Post('network-media/private-link')
+  @RequireRole('OWNER', 'DEVELOPER')
+  upsertPrivateLink(@Request() req: any, @Body() dto: UpsertPrivateLinkDto) {
+    return this.platform.upsertPrivateLink(
+      req.user.id,
+      req.organizationId,
+      dto,
+    );
+  }
+
+  @Post('network-media/media-domain')
+  @RequireRole('OWNER', 'DEVELOPER')
+  addMediaDomain(@Request() req: any, @Body() dto: AddMediaDomainDto) {
+    return this.platform.addMediaDomain(req.organizationId, dto);
+  }
+
+  @Delete('network-media/media-domain/:id')
+  @RequireRole('OWNER', 'DEVELOPER')
+  deleteMediaDomain(@Request() req: any, @Param('id') id: string) {
+    return this.platform.deleteMediaDomain(id, req.organizationId);
+  }
+
+  @Get('support')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  listSupport(@Request() req: any) {
+    return this.platform.listSupportTickets(req.user.id, req.organizationId);
+  }
+
+  @Post('support')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  createSupport(@Request() req: any, @Body() dto: CreateSupportTicketDto) {
+    return this.platform.createSupportTicket(
+      req.user.id,
+      req.organizationId,
+      dto,
+    );
+  }
+}

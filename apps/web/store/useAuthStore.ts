@@ -1,6 +1,7 @@
 import { create } from 'zustand';
+import { api, clearClientSessionStorage } from '../lib/api';
 
-interface User {
+export interface AuthUser {
   id: string;
   email: string;
   firstName: string;
@@ -9,40 +10,46 @@ interface User {
 }
 
 interface AuthState {
-  user: User | null;
-  token: string | null;
-  setAuth: (user: User, token: string) => void;
-  logout: () => void;
+  user: AuthUser | null;
+  hydrate: () => AuthUser | null;
+  setAuth: (user: AuthUser) => void;
+  logout: () => Promise<void>;
 }
 
 export const useAuthStore = create<AuthState>((set) => ({
   user: null,
-  token:
-    typeof window !== 'undefined'
-      ? localStorage.getItem('token') || localStorage.getItem('access_token')
-      : null,
 
-  setAuth: (user, token) => {
-    localStorage.setItem('token', token);
-    localStorage.setItem('access_token', token);
-    localStorage.setItem('user', JSON.stringify(user));
-    set({ user, token });
+  hydrate: () => {
+    if (typeof window === 'undefined') return null;
+    try {
+      const raw = localStorage.getItem('user');
+      if (!raw) {
+        set({ user: null });
+        return null;
+      }
+      const parsed = JSON.parse(raw) as AuthUser;
+      set({ user: parsed });
+      return parsed;
+    } catch {
+      set({ user: null });
+      return null;
+    }
   },
 
-  logout: () => {
-    const refreshToken = typeof window !== 'undefined' ? localStorage.getItem('refresh_token') : null;
-    if (refreshToken) {
-      const baseURL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001/api/v1';
-      fetch(`${baseURL}/auth/logout`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ refreshToken }),
-      }).catch(() => {});
+  setAuth: (user) => {
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('user', JSON.stringify(user));
     }
-    localStorage.removeItem('token');
-    localStorage.removeItem('access_token');
-    localStorage.removeItem('refresh_token');
-    localStorage.removeItem('user');
-    set({ user: null, token: null });
+    set({ user });
+  },
+
+  logout: async () => {
+    try {
+      await api.post('/auth/logout', {});
+    } catch {
+      // always clear local session even if token already expired
+    }
+    clearClientSessionStorage();
+    set({ user: null });
   },
 }));

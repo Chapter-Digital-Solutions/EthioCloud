@@ -1,5 +1,31 @@
-import { Controller, Post, Body, HttpCode, HttpStatus, Get, Request, UseGuards, Query, Res, BadRequestException } from '@nestjs/common';
-import { IsEmail, IsNotEmpty, IsOptional, IsString } from 'class-validator';
+import {
+  Controller,
+  Post,
+  Patch,
+  Delete,
+  Body,
+  HttpCode,
+  HttpStatus,
+  Get,
+  Request,
+  UseGuards,
+  Query,
+  Res,
+  Param,
+  BadRequestException,
+  OnModuleDestroy,
+} from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import { SharedEphemeralStore } from '../common/guards/rate-limit.helper';
+import {
+  IsBoolean,
+  IsEmail,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  Matches,
+  MinLength,
+} from 'class-validator';
 import * as crypto from 'crypto';
 import { AuthService } from './auth.service';
 import { RegisterDto } from './dto/register.dto';
@@ -10,12 +36,32 @@ import { ResendVerificationDto } from './dto/resend-verification.dto';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import { GoogleOauthGuard } from './guards/google-oauth.guard';
 import { GithubOauthGuard } from './guards/github-oauth.guard';
+import { OAUTH_LINK_COOKIE, sanitizeNextPath } from './guards/oauth-base.guard';
 import { AuthRateLimitGuard } from './guards/rate-limit.guard';
+import { extractRequestMeta } from '../common/util/request-meta.util';
+
+class VerifyTwoFactorLoginDto {
+  @IsString()
+  @IsNotEmpty()
+  twoFactorToken: string;
+
+  @IsString()
+  @IsNotEmpty()
+  code: string;
+
+  @IsBoolean()
+  @IsOptional()
+  remember?: boolean;
+}
 
 class OAuthExchangeDto {
   @IsString()
   @IsNotEmpty()
   code: string;
+
+  @IsBoolean()
+  @IsOptional()
+  remember?: boolean;
 }
 
 class VerifyOtpDto {
@@ -30,8 +76,8 @@ class VerifyOtpDto {
 
 class RefreshTokenDto {
   @IsString()
-  @IsNotEmpty()
-  refreshToken: string;
+  @IsOptional()
+  refreshToken?: string;
 }
 
 class LogoutDto {
@@ -40,19 +86,79 @@ class LogoutDto {
   refreshToken?: string;
 }
 
+class UpdateProfileDto {
+  @IsString()
+  @IsNotEmpty()
+  firstName: string;
+
+  @IsString()
+  @IsNotEmpty()
+  lastName: string;
+
+  @IsString()
+  @IsOptional()
+  avatarUrl?: string;
+
+  @IsString()
+  @IsOptional()
+  defaultOrganizationId?: string;
+}
+
+class EnableTwoFactorDto {
+  @IsString()
+  @IsNotEmpty()
+  secret: string;
+
+  @IsString()
+  @IsNotEmpty()
+  code: string;
+
+  @IsBoolean()
+  @IsOptional()
+  remember?: boolean;
+}
+
+class ChangePasswordDto {
+  @IsString()
+  @IsOptional()
+  currentPassword?: string;
+
+  @IsString()
+  @MinLength(8)
+  @Matches(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/, {
+    message:
+      'Password must be at least 8 characters and include uppercase, lowercase, number, and special character',
+  })
+  @IsNotEmpty()
+  newPassword: string;
+}
+
+class DisableTwoFactorDto {
+  @IsString()
+  @IsOptional()
+  password?: string;
+
+  @IsString()
+  @IsOptional()
+  code?: string;
+}
+
 @Controller('auth')
-export class AuthController {
-  private readonly oauthCodes = new Map<string, { data: any; expiresAt: number }>();
+export class AuthController implements OnModuleDestroy {
+  private readonly oauthCodes = new SharedEphemeralStore<any>('oauth-codes');
 
-  constructor(private authService: AuthService) {}
+  constructor(
+    private authService: AuthService,
+    private jwtService: JwtService,
+  ) {}
 
-  private createOAuthCode(data: any): string {
-    const now = Date.now();
-    for (const [k, v] of this.oauthCodes.entries()) {
-      if (v.expiresAt < now) this.oauthCodes.delete(k);
-    }
+  async onModuleDestroy() {
+    await this.oauthCodes.close();
+  }
+
+  private async createOAuthCode(data: any): Promise<string> {
     const code = crypto.randomBytes(24).toString('hex');
-    this.oauthCodes.set(code, { data, expiresAt: now + 60_000 });
+    await this.oauthCodes.setOnce(code, data, 60_000);
     return code;
   }
 
@@ -68,6 +174,7 @@ export class AuthController {
     };
   }
 
+  @UseGuards(AuthRateLimitGuard)
   @Get('verify')
   async verify(@Query('token') token: string) {
     const data = await this.authService.verifyEmail(token);
@@ -99,40 +206,152 @@ export class AuthController {
     await this.authService.resendVerificationEmail(dto.email);
     return {
       success: true,
-      message: 'If that email is registered and unverified, a new link has been sent.',
+      message:
+        'If that email is registered and unverified, a new link has been sent.',
+      timestamp: new Date().toISOString(),
+    };
+  }
+
+  private setAuthCookies(
+    res: any,
+    accessToken: string,
+    refreshToken: string,
+    remember = true,
+  ) {
+    const isProd = process.env.NODE_ENV === 'production';
+    const baseOpts = {
+      httpOnly: true,
+      sameSite: 'lax' as const,
+      secure: isProd,
+      path: '/',
+    };
+    // Omit maxAge when remember=false so cookies behave as browser-session cookies
+    res.cookie('access_token', accessToken, {
+      ...baseOpts,
+      ...(remember ? { maxAge: 24 * 60 * 60 * 1000 } : {}),
+    });
+    res.cookie('refresh_token', refreshToken, {
+      ...baseOpts,
+      ...(remember ? { maxAge: 7 * 24 * 60 * 60 * 1000 } : {}),
+    });
+    res.cookie('semay_remember', remember ? '1' : '0', {
+      ...baseOpts,
+      ...(remember ? { maxAge: 7 * 24 * 60 * 60 * 1000 } : {}),
+    });
+  }
+
+  private clearAuthCookies(res: any) {
+    const isProd = process.env.NODE_ENV === 'production';
+    const baseOpts = {
+      httpOnly: true,
+      sameSite: 'lax' as const,
+      secure: isProd,
+      path: '/',
+    };
+    res.clearCookie('access_token', baseOpts);
+    res.clearCookie('refresh_token', baseOpts);
+    res.clearCookie('semay_remember', baseOpts);
+  }
+
+  @UseGuards(AuthRateLimitGuard)
+  @HttpCode(HttpStatus.OK)
+  @Post('login')
+  async login(
+    @Request() req: any,
+    @Body() loginDto: LoginDto,
+    @Res({ passthrough: true }) res: any,
+  ) {
+    const data = await this.authService.login(
+      loginDto,
+      extractRequestMeta(req),
+    );
+    if (!('access_token' in data)) {
+      return {
+        success: true,
+        message: 'Two-factor authentication required',
+        data: {
+          requiresTwoFactor: true,
+          twoFactorToken: data.twoFactorToken,
+        },
+        timestamp: new Date().toISOString(),
+      };
+    }
+    this.setAuthCookies(
+      res,
+      data.access_token,
+      data.refresh_token,
+      loginDto.remember !== false,
+    );
+    return {
+      success: true,
+      message: 'Login successful',
+      data: { user: data.user },
       timestamp: new Date().toISOString(),
     };
   }
 
   @UseGuards(AuthRateLimitGuard)
   @HttpCode(HttpStatus.OK)
-  @Post('login')
-  async login(@Body() loginDto: LoginDto) {
-    const data = await this.authService.login(loginDto);
+  @Post('login/2fa')
+  async verifyTwoFactorLogin(
+    @Request() req: any,
+    @Body() dto: VerifyTwoFactorLoginDto,
+    @Res({ passthrough: true }) res: any,
+  ) {
+    const data = await this.authService.completeTwoFactorLogin(
+      dto.twoFactorToken,
+      dto.code,
+      extractRequestMeta(req),
+    );
+    this.setAuthCookies(
+      res,
+      data.access_token,
+      data.refresh_token,
+      dto.remember !== false,
+    );
     return {
       success: true,
       message: 'Login successful',
-      data,
+      data: { user: data.user },
       timestamp: new Date().toISOString(),
     };
   }
 
   @HttpCode(HttpStatus.OK)
   @Post('refresh')
-  async refresh(@Body() dto: RefreshTokenDto) {
-    const data = await this.authService.refreshAccessToken(dto.refreshToken);
+  async refresh(
+    @Request() req: any,
+    @Body() dto: RefreshTokenDto,
+    @Res({ passthrough: true }) res: any,
+  ) {
+    const token = req?.cookies?.refresh_token || dto?.refreshToken;
+    if (!token) {
+      throw new BadRequestException('Refresh token is required.');
+    }
+    const data = await this.authService.refreshAccessToken(
+      token,
+      extractRequestMeta(req),
+    );
+    const persist = req?.cookies?.semay_remember !== '0';
+    this.setAuthCookies(res, data.access_token, data.refresh_token, persist);
     return {
       success: true,
       message: 'Token refreshed',
-      data,
+      data: { user: data.user },
       timestamp: new Date().toISOString(),
     };
   }
 
   @HttpCode(HttpStatus.OK)
   @Post('logout')
-  async logout(@Body() dto: LogoutDto) {
-    const result = await this.authService.logout(dto.refreshToken);
+  async logout(
+    @Request() req: any,
+    @Body() dto: LogoutDto,
+    @Res({ passthrough: true }) res: any,
+  ) {
+    const token = req?.cookies?.refresh_token || dto?.refreshToken;
+    const result = await this.authService.logout(token);
+    this.clearAuthCookies(res);
     return {
       success: true,
       message: result.message,
@@ -142,10 +361,112 @@ export class AuthController {
 
   @UseGuards(JwtAuthGuard)
   @Get('profile')
-  getProfile(@Request() req: any) {
+  async getProfile(@Request() req: any) {
+    const data = await this.authService.getProfileWithAccounts(req.user.id);
     return {
       success: true,
-      data: req.user,
+      data,
+      timestamp: new Date().toISOString(),
+    };
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Patch('profile')
+  async updateProfile(@Request() req: any, @Body() dto: UpdateProfileDto) {
+    const data = await this.authService.updateProfile(
+      req.user.id,
+      dto.firstName,
+      dto.lastName,
+      dto.avatarUrl,
+      dto.defaultOrganizationId,
+    );
+    return {
+      success: true,
+      message: 'Profile updated',
+      data,
+      timestamp: new Date().toISOString(),
+    };
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('2fa/setup')
+  async setupTwoFactor(@Request() req: any) {
+    return this.authService.setupTwoFactor(req.user.id);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('2fa/enable')
+  async enableTwoFactor(@Request() req: any, @Body() dto: EnableTwoFactorDto) {
+    return this.authService.enableTwoFactor(req.user.id, dto.secret, dto.code);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('2fa/disable')
+  async disableTwoFactor(
+    @Request() req: any,
+    @Body() dto?: DisableTwoFactorDto,
+  ) {
+    return this.authService.disableTwoFactor(req.user.id, dto);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Get('sessions')
+  async listSessions(@Request() req: any) {
+    return this.authService.listSessions(req.user.id);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Delete('sessions/:sessionId')
+  async revokeSession(
+    @Request() req: any,
+    @Param('sessionId') sessionId: string,
+  ) {
+    return this.authService.revokeSession(req.user.id, sessionId);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  @Post('change-password')
+  async changePassword(@Request() req: any, @Body() dto: ChangePasswordDto) {
+    const result = await this.authService.changePassword(
+      req.user.id,
+      dto.newPassword,
+      dto.currentPassword,
+    );
+    return {
+      success: true,
+      message: result.message,
+      timestamp: new Date().toISOString(),
+    };
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard)
+  @Delete('oauth/:provider')
+  async unlinkOAuth(@Request() req: any, @Param('provider') provider: string) {
+    const result = await this.authService.unlinkOAuthProvider(
+      req.user.id,
+      provider,
+    );
+    return {
+      success: true,
+      message: result.message,
+      timestamp: new Date().toISOString(),
+    };
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Delete('account')
+  async deleteAccount(
+    @Request() req: any,
+    @Res({ passthrough: true }) res: any,
+  ) {
+    const result = await this.authService.deleteAccount(req.user.id);
+    res.clearCookie('access_token', { path: '/' });
+    res.clearCookie('refresh_token', { path: '/' });
+    return {
+      success: true,
+      message: result.message,
       timestamp: new Date().toISOString(),
     };
   }
@@ -168,12 +489,69 @@ export class AuthController {
   @Post('reset-password')
   async resetPassword(@Body() dto: ResetPasswordDto) {
     const code = dto.otp || dto.token || '';
-    const result = await this.authService.resetPassword(code, dto.newPassword, dto.email);
+    const result = await this.authService.resetPassword(
+      code,
+      dto.newPassword,
+      dto.email,
+    );
     return {
       success: true,
       message: result.message,
       timestamp: new Date().toISOString(),
     };
+  }
+
+  private async handleOAuthCallback(
+    req: any,
+    res: any,
+    provider: 'GOOGLE' | 'GITHUB',
+  ) {
+    const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
+    const linkToken = req?.cookies?.[OAUTH_LINK_COOKIE];
+    res.clearCookie(OAUTH_LINK_COOKIE, { path: '/' });
+
+    if (linkToken) {
+      let nextPath = '/settings';
+      try {
+        const decoded = this.jwtService.verify(linkToken);
+        if (decoded?.purpose !== 'oauth_link' || !decoded?.linkUserId) {
+          throw new BadRequestException('Invalid OAuth link session.');
+        }
+        nextPath = sanitizeNextPath(decoded.next, '/settings');
+        await this.authService.linkOAuthAccount(
+          decoded.linkUserId,
+          req.user,
+          provider,
+        );
+        const sep = nextPath.includes('?') ? '&' : '?';
+        return res.redirect(
+          `${frontendUrl}${nextPath}${sep}oauth_linked=${provider.toLowerCase()}`,
+        );
+      } catch (err: any) {
+        const msg = err?.message || `Failed to connect ${provider} account.`;
+        const sep = nextPath.includes('?') ? '&' : '?';
+        return res.redirect(
+          `${frontendUrl}${nextPath}${sep}oauth_error=${encodeURIComponent(msg)}`,
+        );
+      }
+    }
+
+    try {
+      const data = await this.authService.validateOAuthUser(
+        req.user,
+        provider,
+        extractRequestMeta(req),
+      );
+      const code = await this.createOAuthCode(data);
+      return res.redirect(
+        `${frontendUrl}/verify-email?code=${code}&oauth=true`,
+      );
+    } catch (err: any) {
+      const msg = err?.message || `${provider} sign-in failed.`;
+      return res.redirect(
+        `${frontendUrl}/login?oauth_error=${encodeURIComponent(msg)}`,
+      );
+    }
   }
 
   @Get('google')
@@ -183,10 +561,7 @@ export class AuthController {
   @Get('google/callback')
   @UseGuards(GoogleOauthGuard)
   async googleAuthCallback(@Request() req: any, @Res() res: any) {
-    const data = await this.authService.validateOAuthUser(req.user, 'GOOGLE');
-    const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
-    const code = this.createOAuthCode(data);
-    res.redirect(`${frontendUrl}/verify-email?code=${code}&oauth=true`);
+    return this.handleOAuthCallback(req, res, 'GOOGLE');
   }
 
   @Get('github')
@@ -196,24 +571,36 @@ export class AuthController {
   @Get('github/callback')
   @UseGuards(GithubOauthGuard)
   async githubAuthCallback(@Request() req: any, @Res() res: any) {
-    const data = await this.authService.validateOAuthUser(req.user, 'GITHUB');
-    const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
-    const code = this.createOAuthCode(data);
-    res.redirect(`${frontendUrl}/verify-email?code=${code}&oauth=true`);
+    return this.handleOAuthCallback(req, res, 'GITHUB');
   }
 
+  @UseGuards(AuthRateLimitGuard)
   @HttpCode(HttpStatus.OK)
   @Post('oauth/exchange')
-  async exchangeOAuthCode(@Body() dto: OAuthExchangeDto) {
-    const entry = this.oauthCodes.get(dto.code);
-    this.oauthCodes.delete(dto.code);
-    if (!entry || entry.expiresAt < Date.now()) {
+  async exchangeOAuthCode(
+    @Body() dto: OAuthExchangeDto,
+    @Res({ passthrough: true }) res: any,
+  ) {
+    const data = await this.oauthCodes.takeOnce(dto.code);
+    if (!data) {
       throw new BadRequestException('OAuth login code is invalid or expired.');
     }
+    if ('requiresTwoFactor' in data && data.requiresTwoFactor) {
+      return {
+        success: true,
+        message: 'Two-factor authentication required',
+        data: {
+          requiresTwoFactor: true,
+          twoFactorToken: data.twoFactorToken,
+        },
+        timestamp: new Date().toISOString(),
+      };
+    }
+    this.setAuthCookies(res, data.access_token, data.refresh_token);
     return {
       success: true,
       message: 'OAuth login successful',
-      data: entry.data,
+      data: { user: data.user },
       timestamp: new Date().toISOString(),
     };
   }

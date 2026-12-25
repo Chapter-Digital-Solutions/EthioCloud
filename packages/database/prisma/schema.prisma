@@ -13,28 +13,39 @@ model User {
   lastName       String         @map("last_name") @db.VarChar(100)
   email          String         @unique @db.VarChar(255)
   passwordHash   String?        @map("password_hash") @db.Text
-  avatarUrl      String?        @map("avatar_url") @db.Text
-  role           String         @db.VarChar(50) // e.g., USER, ADMIN
+  avatarUrl             String?        @map("avatar_url") @db.Text
+  defaultOrganizationId String?        @map("default_organization_id") @db.VarChar(100)
+  twoFactorEnabled      Boolean        @default(false) @map("two_factor_enabled")
+  twoFactorSecret       String?        @map("two_factor_secret") @db.Text
+  twoFactorBackupCodes  String[]       @default([]) @map("two_factor_backup_codes")
+  role                  String         @db.VarChar(50) // 'USER' | 'SUPER_ADMIN'
   status         String         @db.VarChar(50) // e.g., ACTIVE, INACTIVE
   emailVerified  Boolean        @default(false) @map("email_verified")
   createdAt      DateTime       @default(now()) @map("created_at")
   updatedAt      DateTime       @updatedAt @map("updated_at")
 
   organizations  Organization[]
+  memberships    OrganizationMember[]
   projects       Project[]
   accounts       OAuthAccount[]
   databases      DatabaseInstance[]
   buckets        StorageBucket[]
   refreshTokens  RefreshToken[]
+  subscriptions  Subscription[]
+  payments       PaymentTransaction[]
+  apiKeys        ApiKey[]
 
   @@map("users")
 }
 
 model RefreshToken {
-  id        String    @id @default(uuid())
-  userId    String    @map("user_id")
-  tokenHash String    @unique @map("token_hash") @db.VarChar(255)
-  expiresAt DateTime  @map("expires_at")
+  id           String    @id @default(uuid())
+  userId       String    @map("user_id")
+  tokenHash    String    @unique @map("token_hash") @db.VarChar(255)
+  userAgent    String?   @map("user_agent") @db.VarChar(255)
+  ipAddress    String?   @map("ip_address") @db.VarChar(64)
+  lastActiveAt DateTime  @default(now()) @map("last_active_at")
+  expiresAt    DateTime  @map("expires_at")
   revokedAt DateTime? @map("revoked_at")
   createdAt DateTime  @default(now()) @map("created_at")
 
@@ -80,19 +91,59 @@ model PasswordResetToken {
 }
 
 model Organization {
-  id          String    @id @default(uuid())
-  ownerId     String    @map("owner_id")
-  name        String    @db.VarChar(150)
-  slug        String    @unique @db.VarChar(150)
-  description String?   @db.Text
-  logoUrl     String?   @map("logo_url") @db.Text
-  createdAt   DateTime  @default(now()) @map("created_at")
-  updatedAt   DateTime  @updatedAt @map("updated_at")
+  id            String                   @id @default(uuid())
+  ownerId       String                   @map("owner_id")
+  name          String                   @db.VarChar(150)
+  slug          String                   @unique @db.VarChar(150)
+  description   String?                  @db.Text
+  logoUrl       String?                  @map("logo_url") @db.Text
+  require2fa    Boolean                  @default(false) @map("require_2fa")
+  webhookUrl    String?                  @map("webhook_url") @db.Text
+  webhookEvents String[]                 @default([]) @map("webhook_events")
+  createdAt     DateTime                 @default(now()) @map("created_at")
+  updatedAt     DateTime                 @updatedAt @map("updated_at")
 
-  owner       User      @relation(fields: [ownerId], references: [id])
-  projects    Project[]
+  owner         User                     @relation(fields: [ownerId], references: [id])
+  members       OrganizationMember[]
+  invitations   OrganizationInvitation[]
+  projects      Project[]
+  databases     DatabaseInstance[]
+  buckets       StorageBucket[]
+  subscriptions Subscription[]
+  payments      PaymentTransaction[]
+  apiKeys       ApiKey[]
 
   @@map("organizations")
+}
+
+model OrganizationMember {
+  id             String       @id @default(uuid())
+  organizationId String       @map("organization_id")
+  userId         String       @map("user_id")
+  role           String       @default("DEVELOPER") @db.VarChar(50) // 'OWNER', 'DEVELOPER', 'VIEWER'
+  joinedAt       DateTime     @default(now()) @map("joined_at")
+
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, userId])
+  @@map("organization_members")
+}
+
+model OrganizationInvitation {
+  id             String       @id @default(uuid())
+  organizationId String       @map("organization_id")
+  email          String       @db.VarChar(255)
+  role           String       @default("DEVELOPER") @db.VarChar(50) // 'DEVELOPER', 'VIEWER'
+  token          String       @unique @db.VarChar(150)
+  expiresAt      DateTime     @map("expires_at")
+  acceptedAt     DateTime?    @map("accepted_at")
+  createdAt      DateTime     @default(now()) @map("created_at")
+
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, email])
+  @@map("organization_invitations")
 }
 
 model Project {
@@ -101,16 +152,35 @@ model Project {
   organizationId   String?      @map("organization_id")
   name             String       @unique @db.VarChar(150)
   framework        String       @db.VarChar(50)
+  appType          String       @default("BACKEND") @map("app_type") @db.VarChar(50) // BACKEND, FRONTEND_STATIC, FULLSTACK_SSR, DOCKER, WORKER, CRON_JOB
+  cpuLimit         Float        @default(0.5) @map("cpu_limit")
+  memoryLimitMb    Int          @default(512) @map("memory_limit_mb")
+  port             Int?         @default(3000)
+  healthCheckPath  String?      @default("/") @map("health_check_path") @db.VarChar(255)
+  restartPolicy    String       @default("unless-stopped") @map("restart_policy") @db.VarChar(50) // unless-stopped, on-failure, always, no
+  webhookSecret    String?      @map("webhook_secret") @db.VarChar(128)
+  containerId      String?      @map("container_id") @db.VarChar(128)
   
   // GitHub Integration
   repositoryUrl    String?      @map("repository_url") @db.VarChar(255)
   repositoryId     String?      @map("repository_id") @db.VarChar(100)
+  branch           String?      @default("main") @db.VarChar(100)
   
-  // Build Configuration
+  // Build & Runtime Configuration
   buildCommand     String?      @map("build_command") @db.VarChar(255)
   installCommand   String?      @map("install_command") @db.VarChar(255)
+  startCommand     String?      @map("start_command") @db.VarChar(255)
   outputDirectory  String?      @map("output_directory") @db.VarChar(255)
   rootDirectory    String?      @map("root_directory") @db.VarChar(255)
+  runtimeVersion   String?      @default("node:20") @map("runtime_version") @db.VarChar(50)
+  sourceType       String       @default("GIT") @map("source_type") @db.VarChar(30) // 'GIT', 'ARCHIVE', 'TEMPLATE'
+  archiveKey       String?      @map("archive_key") @db.VarChar(255)
+  archivedAt       DateTime?    @map("archived_at")
+  tags             String[]     @default([])
+  replicas         Int          @default(1)
+  minReplicas      Int          @default(1) @map("min_replicas")
+  maxReplicas      Int          @default(5) @map("max_replicas")
+  containerIds     String[]     @default([]) @map("container_ids")
 
   status           String       @db.VarChar(50)
   createdAt        DateTime     @default(now()) @map("created_at")
@@ -121,20 +191,51 @@ model Project {
   
   deployments      Deployment[]
   envVars          EnvironmentVariable[]
+  domains          CustomDomain[]
+  metrics          ContainerMetric[]
+  pageViews        ProjectPageView[]
+  webVitals        ProjectWebVital[]
+  firewallConfig   ProjectFirewallConfig?
 
   @@map("projects")
+}
+
+model CustomDomain {
+  id                 String   @id @default(uuid())
+  projectId          String   @map("project_id")
+  domain             String   @unique @db.VarChar(255)
+  verified           Boolean  @default(false)
+  sslStatus          String   @default("PENDING") @map("ssl_status") @db.VarChar(50)
+  verificationToken  String   @map("verification_token") @db.VarChar(128)
+  redirectTo         String?  @map("redirect_to") @db.VarChar(255)
+  redirectStatusCode Int?     @map("redirect_status_code")
+  createdAt          DateTime @default(now()) @map("created_at")
+  updatedAt          DateTime @updatedAt @map("updated_at")
+
+  project            Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@map("custom_domains")
 }
 
 model Deployment {
   id             String    @id @default(uuid())
   projectId      String    @map("project_id")
-  status         String    @db.VarChar(50) // e.g. QUEUED, BUILDING, READY, ERROR
+  status         String    @db.VarChar(50) // e.g. QUEUED, BUILDING, READY, ERROR, CANCELLED
   commitHash     String?   @map("commit_hash") @db.VarChar(100)
   commitMessage  String?   @map("commit_message") @db.Text
   branch         String?   @db.VarChar(100)
+  environment    String    @default("PRODUCTION") @db.VarChar(50) // 'PRODUCTION', 'PREVIEW'
+  prNumber       Int?      @map("pr_number")
   buildLogs      String?   @map("build_logs") @db.Text
+  failureReason  String?   @map("failure_reason") @db.Text
   duration       Int?      // in seconds
   url            String?   @db.VarChar(255)
+  containerId    String?   @map("container_id") @db.VarChar(128)
+  containerIds   String[]  @default([]) @map("container_ids")
+  imageName      String?   @map("image_name") @db.VarChar(255)
+  sourceType     String    @default("GIT") @map("source_type") @db.VarChar(30)
+  archiveKey     String?   @map("archive_key") @db.VarChar(255)
+  replicas       Int       @default(1)
   
   createdAt      DateTime  @default(now()) @map("created_at")
   updatedAt      DateTime  @updatedAt @map("updated_at")
@@ -145,46 +246,79 @@ model Deployment {
 }
 
 model EnvironmentVariable {
-  id         String   @id @default(uuid())
-  projectId  String   @map("project_id")
-  key        String   @db.VarChar(255)
-  value      String   @db.Text
-  isSecret   Boolean  @default(false) @map("is_secret")
+  id          String   @id @default(uuid())
+  projectId   String   @map("project_id")
+  key         String   @db.VarChar(255)
+  value       String   @db.Text
+  environment String   @default("ALL") @db.VarChar(50) // 'ALL', 'DEVELOPMENT', 'PREVIEW', 'PRODUCTION'
+  isSecret    Boolean  @default(false) @map("is_secret")
   
-  createdAt  DateTime @default(now()) @map("created_at")
-  updatedAt  DateTime @updatedAt @map("updated_at")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
 
-  project    Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  project     Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
-  @@unique([projectId, key])
+  @@unique([projectId, key, environment])
   @@map("environment_variables")
 }
 
 model DatabaseInstance {
-  id               String    @id @default(uuid())
-  ownerId          String    @map("owner_id")
-  name             String    @db.VarChar(150)
-  type             String    @db.VarChar(50) // 'POSTGRES', 'REDIS', 'MYSQL', 'MONGODB'
-  status           String    @db.VarChar(50) // 'PROVISIONING', 'ACTIVE', 'SUSPENDED'
-  host             String    @db.VarChar(255)
-  port             Int
-  dbName           String    @map("db_name") @db.VarChar(150)
-  username         String    @db.VarChar(150)
-  password         String    @db.VarChar(255)
-  connectionString String    @map("connection_string") @db.Text
+  id                       String        @id @default(uuid())
+  ownerId                  String        @map("owner_id")
+  organizationId           String?       @map("organization_id")
+  name                     String        @db.VarChar(150)
+  type                     String        @db.VarChar(50) // 'POSTGRES', 'REDIS', 'MYSQL', 'MONGODB'
+  engineVersion            String?       @map("engine_version") @db.VarChar(32)
+  region                   String        @default("addis-ababa-1") @db.VarChar(64)
+  status                   String        @db.VarChar(50) // 'PROVISIONING', 'ACTIVE', 'SUSPENDED'
+  publicAccess             Boolean       @default(false) @map("public_access")
+  host                     String        @db.VarChar(255)
+  port                     Int?
+  internalHost             String?       @map("internal_host") @db.VarChar(255)
+  internalPort             Int?          @map("internal_port")
+  dbName                   String        @map("db_name") @db.VarChar(150)
+  username                 String        @db.VarChar(150)
+  password                 String        @db.VarChar(255)
+  connectionString         String        @map("connection_string") @db.Text
+  internalConnectionString String?       @map("internal_connection_string") @db.Text
+  containerId              String?       @map("container_id") @db.VarChar(128)
+  volumeName               String?       @map("volume_name") @db.VarChar(150)
+  cpuLimit                 Float         @default(0.5) @map("cpu_limit")
+  memoryLimitMb            Int           @default(512) @map("memory_limit_mb")
+  storageUsedMb            Float         @default(0.0) @map("storage_used_mb")
+  ipWhitelist              String?       @default("") @map("ip_whitelist") @db.Text
+  accessEnforced           Boolean       @default(true) @map("access_enforced")
+  lastBackupAt             DateTime?     @map("last_backup_at")
 
-  createdAt        DateTime  @default(now()) @map("created_at")
-  updatedAt        DateTime  @updatedAt @map("updated_at")
+  createdAt                DateTime      @default(now()) @map("created_at")
+  updatedAt                DateTime      @updatedAt @map("updated_at")
 
-  owner            User      @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  owner                    User          @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  organization             Organization? @relation(fields: [organizationId], references: [id])
+  backups                  DatabaseBackup[]
 
   @@map("database_instances")
 }
 
+model DatabaseBackup {
+  id         String           @id @default(uuid())
+  databaseId String           @map("database_id")
+  name       String?          @db.VarChar(150)
+  status     String           @default("COMPLETED") @db.VarChar(50) // 'PENDING', 'COMPLETED', 'FAILED'
+  storageKey String           @map("storage_key") @db.VarChar(255)
+  sizeMb     Float            @default(0.0) @map("size_mb")
+  createdAt  DateTime         @default(now()) @map("created_at")
+
+  database   DatabaseInstance @relation(fields: [databaseId], references: [id], onDelete: Cascade)
+
+  @@map("database_backups")
+}
+
 model StorageBucket {
-  id               String    @id @default(uuid())
-  ownerId          String    @map("owner_id")
-  name             String    @db.VarChar(150)
+  id               String        @id @default(uuid())
+  ownerId          String        @map("owner_id")
+  organizationId   String?       @map("organization_id")
+  name             String        @db.VarChar(150)
   tier             String    @db.VarChar(50) // 'STARTER_1GB', 'PRO_20GB', 'SCALE_100GB'
   sizeMb           Int       @map("size_mb") // e.g. 1024, 20480, 102400
   usedMb           Float     @default(0.0) @map("used_mb")
@@ -196,7 +330,406 @@ model StorageBucket {
   createdAt        DateTime  @default(now()) @map("created_at")
   updatedAt        DateTime  @updatedAt @map("updated_at")
 
-  owner            User      @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  owner            User          @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  organization     Organization? @relation(fields: [organizationId], references: [id])
 
   @@map("storage_buckets")
+}
+
+model ContainerMetric {
+  id            String   @id @default(uuid())
+  projectId     String   @map("project_id")
+  cpuPercent    Float    @default(0.0) @map("cpu_percent")
+  memoryMb      Float    @default(0.0) @map("memory_mb")
+  memoryLimitMb Int      @default(512) @map("memory_limit_mb")
+  netRxMb       Float    @default(0.0) @map("net_rx_mb")
+  netTxMb       Float    @default(0.0) @map("net_tx_mb")
+  status        String   @default("HEALTHY") @db.VarChar(50)
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  project       Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, createdAt])
+  @@map("container_metrics")
+}
+
+model Plan {
+  id            String               @id @db.VarChar(50) // 'free', 'starter', 'pro'
+  name          String               @db.VarChar(100)
+  priceEtb      Int                  @map("price_etb")
+  maxProjects   Int                  @map("max_projects") // -1 means unlimited
+  maxMemoryMb   Int                  @map("max_memory_mb") // max RAM per project in MB
+  maxCpu        Float                @default(0.5) @map("max_cpu")
+  maxStorageMb  Int                  @map("max_storage_mb") // total MinIO storage quota in MB
+  maxDatabases  Int                  @map("max_databases") // -1 means unlimited
+  description   String?              @db.Text
+  createdAt     DateTime             @default(now()) @map("created_at")
+  updatedAt     DateTime             @updatedAt @map("updated_at")
+
+  subscriptions Subscription[]
+  payments      PaymentTransaction[]
+
+  @@map("plans")
+}
+
+model Subscription {
+  id                 String        @id @default(uuid())
+  userId             String        @map("user_id")
+  organizationId     String?       @unique @map("organization_id")
+  planId             String        @default("free") @map("plan_id") @db.VarChar(50)
+  status             String        @default("ACTIVE") @db.VarChar(50) // ACTIVE, PAST_DUE, CANCELLED
+  provider           String        @default("FREE") @db.VarChar(50) // FREE, CHAPA, TELEBIRR
+  currentPeriodStart DateTime      @default(now()) @map("current_period_start")
+  currentPeriodEnd   DateTime?     @map("current_period_end")
+  gracePeriodEndsAt  DateTime?     @map("grace_period_ends_at")
+  cancelledAt        DateTime?     @map("cancelled_at")
+  createdAt          DateTime      @default(now()) @map("created_at")
+  updatedAt          DateTime      @updatedAt @map("updated_at")
+
+  user               User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization       Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  plan               Plan          @relation(fields: [planId], references: [id])
+
+  @@index([userId])
+  @@map("subscriptions")
+}
+
+model PaymentTransaction {
+  id                String        @id @default(uuid())
+  userId            String        @map("user_id")
+  organizationId    String?       @map("organization_id")
+  planId            String        @map("plan_id") @db.VarChar(50)
+  txRef             String        @unique @map("tx_ref") @db.VarChar(150)
+  amountEtb         Int           @map("amount_etb")
+  currency          String        @default("ETB") @db.VarChar(10)
+  provider          String        @default("CHAPA") @db.VarChar(50)
+  status            String        @default("PENDING") @db.VarChar(50) // PENDING, SUCCESS, FAILED
+  checkoutUrl       String?       @map("checkout_url") @db.Text
+  chapaReference    String?       @map("chapa_reference") @db.VarChar(150)
+  rawWebhookPayload String?       @map("raw_webhook_payload") @db.Text
+  verifiedAt        DateTime?     @map("verified_at")
+  createdAt         DateTime      @default(now()) @map("created_at")
+  updatedAt         DateTime      @updatedAt @map("updated_at")
+
+  user              User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization      Organization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+  plan              Plan          @relation(fields: [planId], references: [id])
+
+  @@index([userId, createdAt])
+  @@index([organizationId, createdAt])
+  @@map("payment_transactions")
+}
+
+model ApiKey {
+  id              String       @id @default(uuid())
+  organizationId  String       @map("organization_id")
+  createdByUserId String       @map("created_by_user_id")
+  name            String       @db.VarChar(120)
+  keyPrefix       String       @map("key_prefix") @db.VarChar(32)
+  keyHash         String       @unique @map("key_hash") @db.VarChar(128)
+  scopes          String[]     @default([])
+  expiresAt       DateTime?    @map("expires_at")
+  lastUsedAt      DateTime?    @map("last_used_at")
+  revokedAt       DateTime?    @map("revoked_at")
+  createdAt       DateTime     @default(now()) @map("created_at")
+
+  organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy       User         @relation(fields: [createdByUserId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, createdAt])
+  @@map("api_keys")
+}
+
+model AuditLog {
+  id             String   @id @default(uuid())
+  organizationId String?  @map("organization_id")
+  actorUserId    String?  @map("actor_user_id")
+  actorEmail     String?  @map("actor_email") @db.VarChar(255)
+  category       String   @db.VarChar(50) // 'auth', 'team', 'api_key', 'billing', 'admin', 'deploy', 'database', 'storage', 'domain'
+  action         String   @db.VarChar(100)
+  title          String   @db.VarChar(255)
+  subtitle       String   @db.Text
+  ipAddress      String?  @map("ip_address") @db.VarChar(64)
+  userAgent      String?  @map("user_agent") @db.VarChar(255)
+  metadata       Json?
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@index([organizationId, createdAt])
+  @@index([actorUserId, createdAt])
+  @@index([category, createdAt])
+  @@map("audit_logs")
+}
+
+model Notification {
+  id             String    @id @default(uuid())
+  userId         String    @map("user_id")
+  organizationId String?   @map("organization_id")
+  category       String    @db.VarChar(50)
+  title          String    @db.VarChar(255)
+  subtitle       String    @db.Text
+  readAt         DateTime? @map("read_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+
+  @@index([userId, readAt, createdAt])
+  @@index([organizationId, createdAt])
+  @@map("notifications")
+}
+
+model ProjectPageView {
+  id          String   @id @default(uuid())
+  projectId   String   @map("project_id")
+  path        String   @db.VarChar(255)
+  referrer    String?  @db.VarChar(255)
+  country     String   @default("ET") @db.VarChar(16)
+  visitorHash String   @map("visitor_hash") @db.VarChar(64)
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  project     Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, createdAt])
+  @@index([projectId, path, createdAt])
+  @@map("project_page_views")
+}
+
+model ProjectWebVital {
+  id        String   @id @default(uuid())
+  projectId String   @map("project_id")
+  path      String   @db.VarChar(255)
+  lcp       Float?
+  cls       Float?
+  inp       Float?
+  fcp       Float?
+  ttfb      Float?
+  device    String?  @default("desktop") @db.VarChar(32)
+  createdAt DateTime @default(now()) @map("created_at")
+
+  project   Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, createdAt])
+  @@map("project_web_vitals")
+}
+
+model ProjectFirewallConfig {
+  id             String   @id @default(uuid())
+  projectId      String   @unique @map("project_id")
+  enabled        Boolean  @default(true)
+  ddosProtection Boolean  @default(true) @map("ddos_protection")
+  blockBots      Boolean  @default(false) @map("block_bots")
+  blockedIps     String[] @default([]) @map("blocked_ips")
+  rateLimitRpm   Int      @default(120) @map("rate_limit_rpm")
+  rateLimitPath  String   @default("/api/*") @map("rate_limit_path") @db.VarChar(255)
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  project        Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@map("project_firewall_configs")
+}
+
+model QualityCheckRun {
+  id             String   @id @default(uuid())
+  organizationId String?  @map("organization_id")
+  projectId      String   @map("project_id")
+  projectName    String   @map("project_name") @db.VarChar(150)
+  branch         String   @default("main") @db.VarChar(100)
+  checkType      String   @map("check_type") @db.VarChar(60) // 'TYPECHECK', 'LINT', 'UNIT_TESTS'
+  status         String   @db.VarChar(30) // 'PASSED', 'FAILED', 'RUNNING'
+  durationMs     Int      @default(0) @map("duration_ms")
+  summary        String   @db.Text
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@index([organizationId, createdAt])
+  @@map("quality_check_runs")
+}
+
+model RequestTrace {
+  id             String   @id @default(uuid())
+  organizationId String?  @map("organization_id")
+  projectId      String   @map("project_id")
+  projectName    String   @map("project_name") @db.VarChar(150)
+  traceId        String   @map("trace_id") @db.VarChar(64)
+  method         String   @db.VarChar(12)
+  path           String   @db.VarChar(255)
+  statusCode     Int      @map("status_code")
+  totalMs        Int      @map("total_ms")
+  spans          Json
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@index([organizationId, createdAt])
+  @@map("request_traces")
+}
+
+model FeatureToggle {
+  id             String   @id @default(uuid())
+  organizationId String?  @map("organization_id")
+  projectId      String   @map("project_id")
+  key            String   @db.VarChar(120)
+  description    String?  @db.VarChar(255)
+  enabled        Boolean  @default(false)
+  rolloutPercent Int      @default(100) @map("rollout_percent")
+  targetEmails   String[] @default([]) @map("target_emails")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@unique([projectId, key])
+  @@index([organizationId])
+  @@map("feature_toggles")
+}
+
+model SecurityAuditReport {
+  id             String   @id @default(uuid())
+  organizationId String?  @map("organization_id")
+  projectId      String   @map("project_id")
+  projectName    String   @map("project_name") @db.VarChar(150)
+  scanKind       String   @map("scan_kind") @db.VarChar(40) // 'CONFIG_AUDIT' | 'CVE_SCAN'
+  severity       String   @db.VarChar(20) // 'LOW' | 'MEDIUM' | 'HIGH' | 'PASS'
+  title          String   @db.VarChar(200)
+  recommendation String   @db.Text
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@index([organizationId, createdAt])
+  @@map("security_audit_reports")
+}
+
+model ModelRouterLog {
+  id             String   @id @default(uuid())
+  organizationId String?  @map("organization_id")
+  provider       String   @db.VarChar(60)
+  model          String   @db.VarChar(100)
+  fallbackUsed   Boolean  @default(false) @map("fallback_used")
+  tokensUsed     Int      @default(0) @map("tokens_used")
+  latencyMs      Int      @default(0) @map("latency_ms")
+  costUsd        Float    @default(0) @map("cost_usd")
+  status         String   @db.VarChar(30)
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@index([organizationId, createdAt])
+  @@map("model_router_logs")
+}
+
+model CloudPod {
+  id             String   @id @default(uuid())
+  organizationId String?  @map("organization_id")
+  name           String   @db.VarChar(120)
+  runtime        String   @default("node:20-alpine") @db.VarChar(80)
+  cpuLimit       Float    @default(0.5) @map("cpu_limit")
+  memoryMb       Int      @default(512) @map("memory_mb")
+  containerId    String?  @map("container_id") @db.VarChar(120)
+  status         String   @default("RUNNING") @db.VarChar(30)
+  expiresAt      DateTime @map("expires_at")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@index([organizationId])
+  @@map("cloud_pods")
+}
+
+model PersistentVolume {
+  id             String   @id @default(uuid())
+  organizationId String?  @map("organization_id")
+  name           String   @db.VarChar(120)
+  sizeGb         Int      @default(10) @map("size_gb")
+  mountPath      String   @default("/data") @map("mount_path") @db.VarChar(200)
+  hostPath       String?  @map("host_path") @db.VarChar(500)
+  attachedTo     String?  @map("attached_to") @db.VarChar(120)
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@index([organizationId])
+  @@map("persistent_volumes")
+}
+
+model BackgroundWorker {
+  id             String   @id @default(uuid())
+  organizationId String?  @map("organization_id")
+  projectId      String   @map("project_id")
+  projectName    String   @map("project_name") @db.VarChar(150)
+  name           String   @db.VarChar(120)
+  command        String   @db.VarChar(255)
+  status         String   @default("RUNNING") @db.VarChar(30)
+  pid            Int?
+  restarts       Int      @default(0)
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@index([organizationId])
+  @@map("background_workers")
+}
+
+model DurablePipeline {
+  id             String   @id @default(uuid())
+  organizationId String?  @map("organization_id")
+  name           String   @db.VarChar(150)
+  status         String   @db.VarChar(30) // 'SUCCEEDED' | 'FAILED' | 'RETRYING'
+  steps          Json
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  @@index([organizationId, createdAt])
+  @@map("durable_pipelines")
+}
+
+model MediaDomainRule {
+  id             String   @id @default(uuid())
+  organizationId String?  @map("organization_id")
+  hostname       String   @db.VarChar(255)
+  formats        String[] @default(["webp", "avif"])
+  maxWidth       Int      @default(1920) @map("max_width")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@index([organizationId])
+  @@map("media_domain_rules")
+}
+
+model PrivateLinkConfig {
+  id             String   @id @default(uuid())
+  organizationId String?  @map("organization_id")
+  projectId      String   @unique @map("project_id")
+  projectName    String   @map("project_name") @db.VarChar(150)
+  staticIp       String   @map("static_ip") @db.VarChar(64)
+  vpcPeerId      String?  @map("vpc_peer_id") @db.VarChar(120)
+  enabled        Boolean  @default(true)
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  @@index([organizationId])
+  @@map("private_link_configs")
+}
+
+model SupportTicket {
+  id             String   @id @default(uuid())
+  organizationId String?  @map("organization_id")
+  userId         String   @map("user_id")
+  subject        String   @db.VarChar(200)
+  description    String   @db.Text
+  deploymentId   String?  @map("deployment_id") @db.VarChar(100)
+  priority       String   @default("NORMAL") @db.VarChar(20)
+  status         String   @default("OPEN") @db.VarChar(30)
+  resolutionNote String?  @map("resolution_note") @db.Text
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @default(now()) @updatedAt @map("updated_at")
+
+  @@index([organizationId, createdAt])
+  @@map("support_tickets")
+}
+
+model PlatformAnnouncement {
+  id          String    @id @default(uuid())
+  title       String    @db.VarChar(200)
+  message     String    @db.Text
+  severity    String    @default("INFO") @db.VarChar(20)
+  active      Boolean   @default(true)
+  startsAt    DateTime? @map("starts_at")
+  endsAt      DateTime? @map("ends_at")
+  createdById String?   @map("created_by_id")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  @@index([active, createdAt])
+  @@map("platform_announcements")
+}
+
+model SystemSetting {
+  key         String   @id @db.VarChar(100)
+  value       Json
+  description String?  @db.VarChar(255)
+  updatedById String?  @map("updated_by_id")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@map("system_settings")
 }

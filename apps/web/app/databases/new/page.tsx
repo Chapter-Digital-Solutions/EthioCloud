@@ -1,186 +1,324 @@
 "use client";
 
-import { useState } from "react";
-import axios from "axios";
+import { useEffect, useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, Database, Sparkles, Check } from "lucide-react";
-
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001/api/v1";
+import { ArrowRight, AlertCircle, Lock, Globe } from "lucide-react";
+import { api } from "../../../lib/api";
+import { PageContainer } from "../../../components/console/PageContainer";
+import { PageHeader } from "../../../components/console/PageHeader";
+import { useOrgRole } from "../../../hooks/useOrgRole";
 
 type EngineType = "POSTGRES" | "REDIS" | "MYSQL" | "MONGODB";
 
+const ENGINES: Array<{
+  id: EngineType;
+  name: string;
+  tag: string;
+  versions: string[];
+  defaultVersion: string;
+  desc: string;
+}> = [
+  {
+    id: "POSTGRES",
+    name: "PostgreSQL",
+    tag: "Relational",
+    versions: ["16", "15"],
+    defaultVersion: "16",
+    desc: "ACID relational engine with pg_hba.conf CIDR enforcement and MinIO snapshots.",
+  },
+  {
+    id: "REDIS",
+    name: "Redis",
+    tag: "In-Memory",
+    versions: ["7"],
+    defaultVersion: "7",
+    desc: "Sub-millisecond key-value cache, sessions, and BullMQ queues.",
+  },
+  {
+    id: "MYSQL",
+    name: "MySQL",
+    tag: "Relational",
+    versions: ["8"],
+    defaultVersion: "8",
+    desc: "High-throughput relational store on an isolated Docker bridge network.",
+  },
+  {
+    id: "MONGODB",
+    name: "MongoDB",
+    tag: "Document",
+    versions: ["7"],
+    defaultVersion: "7",
+    desc: "Flexible JSON document store for rapid iteration.",
+  },
+];
+
 export default function NewDatabase() {
+  const { canMutate } = useOrgRole();
   const [name, setName] = useState("");
   const [type, setType] = useState<EngineType>("POSTGRES");
+  const [engineVersion, setEngineVersion] = useState("16");
+  const [region, setRegion] = useState("addis-ababa-1");
+  const [cpuLimit, setCpuLimit] = useState(0.5);
+  const [memoryLimitMb, setMemoryLimitMb] = useState(512);
+  const [publicAccess, setPublicAccess] = useState(false);
+  const [ipWhitelist, setIpWhitelist] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
-  const engines = [
-    {
-      id: "POSTGRES",
-      name: "PostgreSQL",
-      icon: "🐘",
-      desc: "Enterprise-grade relational database engine with JSON & vector capabilities.",
-      badge: "Recommended",
-      activeBorder: "border-blue-500 bg-blue-500/10",
-      badgeColor: "bg-blue-500/20 text-blue-300 border-blue-500/30",
-    },
-    {
-      id: "REDIS",
-      name: "Redis",
-      icon: "⚡",
-      desc: "Ultra-fast in-memory key-value data store for caching, pub/sub, and queues.",
-      badge: "Cache & Store",
-      activeBorder: "border-red-500 bg-red-500/10",
-      badgeColor: "bg-red-500/20 text-red-300 border-red-500/30",
-    },
-    {
-      id: "MYSQL",
-      name: "MySQL",
-      icon: "🐬",
-      desc: "Battle-tested relational database engine with high read throughput.",
-      badge: "Relational",
-      activeBorder: "border-amber-500 bg-amber-500/10",
-      badgeColor: "bg-amber-500/20 text-amber-300 border-amber-500/30",
-    },
-    {
-      id: "MONGODB",
-      name: "MongoDB",
-      icon: "🍃",
-      desc: "Flexible document-based NoSQL database for rapid iterative development.",
-      badge: "NoSQL",
-      activeBorder: "border-emerald-500 bg-emerald-500/10",
-      badgeColor: "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
-    },
-  ];
+  useEffect(() => {
+    if (!localStorage.getItem("user")) {
+      window.location.href = "/login";
+    }
+  }, []);
+
+  const currentEngine = ENGINES.find((e) => e.id === type) || ENGINES[0];
+
+  const handleEngineSelect = (eng: (typeof ENGINES)[number]) => {
+    setType(eng.id);
+    setEngineVersion(eng.defaultVersion);
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) {
-      setError("Database name is required");
+      setError("Database name is required.");
       return;
     }
     setSubmitting(true);
     setError("");
-
-    const token = localStorage.getItem("token");
     try {
-      const res = await axios.post(
-        `${API_URL}/databases`,
-        { name, type },
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
-      window.location.href = `/databases/${res.data.id}`;
-    } catch (err: any) {
-      setError(err.response?.data?.message || "Failed to provision database");
+      const res = await api.post("/databases", {
+        name: name.trim(),
+        type,
+        engineVersion,
+        region,
+        cpuLimit: Number(cpuLimit),
+        memoryLimitMb: Number(memoryLimitMb),
+        publicAccess,
+        ipWhitelist: publicAccess ? ipWhitelist.trim() : "",
+      });
+      const id = res.data?.id ?? res.data?.data?.id;
+      window.location.href = `/databases/${id}`;
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string | string[] } } })
+        ?.response?.data?.message;
+      setError(Array.isArray(msg) ? msg.join(", ") : msg || "Failed to provision database.");
     } finally {
       setSubmitting(false);
     }
   };
 
   return (
-    <div className="min-h-screen bg-[#070c18] text-slate-100 font-sans py-8 px-4 sm:px-6 lg:px-8 antialiased">
-      <div className="max-w-4xl mx-auto space-y-6">
-        
-        {/* Header */}
-        <div className="flex items-center justify-between pb-6 border-b border-slate-800/80">
-          <div className="flex items-center gap-4">
+    <PageContainer>
+      <div className="max-w-3xl space-y-6">
+        <PageHeader
+          title="Provision database"
+          description="Select an engine, allocate compute & RAM, and configure private/public network isolation."
+          action={
             <Link
               href="/databases"
-              className="p-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-400 hover:text-white transition"
-              title="Back to Databases"
+              className="h-9 px-3.5 rounded-md semay-btn-secondary inline-flex items-center text-xs font-mono text-[var(--text-muted)]"
             >
-              <ArrowLeft className="w-4 h-4" />
+              &larr; Databases
             </Link>
-            <div>
-              <h1 className="text-2xl font-bold text-white tracking-tight flex items-center gap-2">
-                <Database className="w-6 h-6 text-blue-400" />
-                Provision Cloud Database
-              </h1>
-              <p className="text-xs text-slate-400 mt-1">
-                Select an engine and configure your isolated cloud database cluster.
-              </p>
+          }
+        />
+
+        <form
+          onSubmit={handleSubmit}
+          className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-6"
+        >
+          {error && (
+            <div className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-400 flex items-center gap-2.5">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{error}</span>
             </div>
-          </div>
-          <Link
-            href="/databases"
-            className="px-4 py-2 rounded-xl border border-slate-800 bg-slate-900/60 hover:bg-slate-800/60 text-slate-300 font-semibold text-xs transition"
-          >
-            Cancel
-          </Link>
-        </div>
+          )}
 
-        {error && (
-          <div className="bg-red-500/10 border border-red-500/30 text-red-300 p-4 rounded-2xl text-xs font-semibold">
-            ⚠️ {error}
-          </div>
-        )}
+          {!canMutate && (
+            <div className="rounded-md border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-400">
+              Read-only VIEWER role cannot provision new databases.
+            </div>
+          )}
 
-        <form onSubmit={handleSubmit} className="space-y-6">
-          
-          {/* Engine Selector Cards */}
-          <div>
-            <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-3">
-              1. Select Database Engine
+          <div className="space-y-2">
+            <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+              Select Engine
             </label>
-
-            <div className="grid sm:grid-cols-2 gap-3.5">
-              {engines.map((eng) => {
-                const isSelected = type === eng.id;
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {ENGINES.map((eng) => {
+                const active = type === eng.id;
                 return (
-                  <div
+                  <button
                     key={eng.id}
-                    onClick={() => setType(eng.id as EngineType)}
-                    className={`p-4 rounded-2xl border-2 cursor-pointer transition-all ${
-                      isSelected
-                        ? `${eng.activeBorder} shadow-lg shadow-blue-500/10`
-                        : "bg-[#0b1325] border-slate-800/80 hover:border-slate-700 hover:bg-slate-900/60"
+                    type="button"
+                    onClick={() => handleEngineSelect(eng)}
+                    className={`p-4 rounded-md border text-left transition-colors cursor-pointer space-y-1 ${
+                      active
+                        ? "border-[#10B981] bg-[#10B981]/10"
+                        : "border-[var(--border-hairline)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)]"
                     }`}
                   >
-                    <div className="flex justify-between items-center mb-2">
-                      <span className="text-2xl">{eng.icon}</span>
-                      <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full border ${eng.badgeColor}`}>
-                        {eng.badge}
+                    <div className="flex items-center justify-between">
+                      <span className="font-display font-semibold text-sm text-[var(--text-primary)]">
+                        {eng.name}
+                      </span>
+                      <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                        {eng.tag}
                       </span>
                     </div>
-                    <h3 className="font-bold text-white text-base mb-1">{eng.name}</h3>
-                    <p className="text-xs text-slate-400 leading-relaxed">{eng.desc}</p>
-                  </div>
+                    <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+                      {eng.desc}
+                    </p>
+                  </button>
                 );
               })}
             </div>
           </div>
 
-          {/* Database Configuration Card */}
-          <div className="bg-[#0b1325] border border-slate-800/80 rounded-2xl p-6 shadow-xl space-y-5">
-            <div>
-              <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
-                2. Database Instance Name
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="sm:col-span-1 space-y-1.5">
+              <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                Instance Name
               </label>
               <input
                 type="text"
-                placeholder="e.g. production-postgres"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                className="w-full bg-[#070c18] border border-slate-800 text-sm text-slate-200 placeholder-slate-500 rounded-xl px-4 py-3 font-semibold focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500/30 transition"
+                placeholder="online_shop_db"
+                required
+                className="w-full h-10 px-3.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)]/60 focus:outline-none focus:border-[var(--border-strong)]"
               />
-              <p className="text-[11px] text-slate-500 mt-2">
-                A unique identifier for your cluster. Alphanumeric characters and hyphens only.
-              </p>
             </div>
 
-            <button
-              type="submit"
-              disabled={submitting}
-              className="w-full bg-blue-600 hover:bg-blue-500 text-white font-bold py-3.5 rounded-xl text-xs transition shadow-lg shadow-blue-600/30 disabled:opacity-50 cursor-pointer"
-            >
-              {submitting ? "Provisioning Database Cluster..." : "Provision Managed Database"}
-            </button>
+            <div className="space-y-1.5">
+              <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                Version
+              </label>
+              <select
+                value={engineVersion}
+                onChange={(e) => setEngineVersion(e.target.value)}
+                className="w-full h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+              >
+                {currentEngine.versions.map((v) => (
+                  <option key={v} value={v}>
+                    {currentEngine.name} {v}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                Region
+              </label>
+              <select
+                value={region}
+                onChange={(e) => setRegion(e.target.value)}
+                className="w-full h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+              >
+                <option value="addis-ababa-1">Addis Ababa (et-addis-1)</option>
+              </select>
+            </div>
           </div>
 
-        </form>
+          <div className="border-t border-[var(--border-hairline)] pt-4 space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="space-y-1">
+                <label className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                  Compute (vCPU Limit)
+                </label>
+                <select
+                  value={cpuLimit}
+                  onChange={(e) => setCpuLimit(parseFloat(e.target.value))}
+                  className="w-full h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                >
+                  <option value={0.25}>0.25 vCPU (Dev / Micro)</option>
+                  <option value={0.5}>0.5 vCPU (Standard)</option>
+                  <option value={1.0}>1.0 vCPU (Pro)</option>
+                  <option value={2.0}>2.0 vCPU (High Performance)</option>
+                </select>
+              </div>
 
+              <div className="space-y-1">
+                <label className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                  RAM Allocation
+                </label>
+                <select
+                  value={memoryLimitMb}
+                  onChange={(e) => setMemoryLimitMb(parseInt(e.target.value, 10))}
+                  className="w-full h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                >
+                  <option value={256}>256 MB RAM</option>
+                  <option value={512}>512 MB RAM (Standard)</option>
+                  <option value={1024}>1024 MB (1 GB) RAM</option>
+                  <option value={2048}>2048 MB (2 GB) RAM</option>
+                  <option value={4096}>4096 MB (4 GB) RAM</option>
+                </select>
+              </div>
+            </div>
+
+            {/* Network Access Policy (Private by Default) */}
+            <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <span className="font-mono text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5">
+                    {publicAccess ? (
+                      <Globe className="w-3.5 h-3.5 text-amber-400" />
+                    ) : (
+                      <Lock className="w-3.5 h-3.5 text-[#10B981]" />
+                    )}
+                    <span>Public Network Access</span>
+                  </span>
+                  <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                    {publicAccess
+                      ? "Publishes a host port and enforces your IP/CIDR whitelist on external connections."
+                      : "Disabled (recommended). Database is only reachable privately by attached Semay apps."}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPublicAccess(!publicAccess)}
+                  className={`h-8 px-3 rounded-md border font-mono text-[11px] cursor-pointer shrink-0 ${
+                    publicAccess
+                      ? "border-amber-500/40 bg-amber-500/10 text-amber-400"
+                      : "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]"
+                  }`}
+                >
+                  {publicAccess ? "Enabled (Public + Whitelist)" : "Disabled (Private Only)"}
+                </button>
+              </div>
+
+              {publicAccess && (
+                <div className="space-y-1 pt-2 border-t border-[var(--border-hairline)]">
+                  <label className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                    Allowed External IPs / CIDRs
+                  </label>
+                  <input
+                    type="text"
+                    value={ipWhitelist}
+                    onChange={(e) => setIpWhitelist(e.target.value)}
+                    placeholder="203.0.113.10, 198.51.100.0/24 (leave empty to deny all external IPs)"
+                    className="w-full h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono text-xs text-[var(--text-primary)]"
+                  />
+                  <span className="text-[10px] text-[var(--text-muted)] block">
+                    Enforced via Docker network isolation{type === "POSTGRES" ? " and PostgreSQL pg_hba.conf" : ""}. Attached Semay apps always connect privately.
+                  </span>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            disabled={submitting || !canMutate}
+            className="w-full h-11 rounded-md semay-btn-primary inline-flex items-center justify-center gap-2 text-xs font-semibold cursor-pointer disabled:opacity-50"
+          >
+            <span>{submitting ? "Provisioning..." : "Create Database"}</span>
+            {!submitting && <ArrowRight className="w-4 h-4" />}
+          </button>
+        </form>
       </div>
-    </div>
+    </PageContainer>
   );
 }

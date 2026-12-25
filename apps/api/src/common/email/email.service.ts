@@ -1,6 +1,7 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Resend } from 'resend';
 import * as nodemailer from 'nodemailer';
+import { PrismaService } from '../prisma/prisma.service';
 
 @Injectable()
 export class EmailService {
@@ -8,30 +9,45 @@ export class EmailService {
   private resend: Resend | null = null;
   private transporter: nodemailer.Transporter | null = null;
 
-  constructor() {
+  constructor(@Optional() private readonly prisma?: PrismaService) {
     const smtpUser = process.env.SMTP_USER;
     const smtpPass = process.env.SMTP_PASS;
     if (smtpUser && smtpPass) {
       const host = process.env.SMTP_HOST || 'smtp.gmail.com';
       const port = Number(process.env.SMTP_PORT || 465);
+      const secure = process.env.SMTP_SECURE === 'true' || port === 465;
       this.transporter = nodemailer.createTransport({
         host,
         port,
-        secure: port === 465,
+        secure,
         auth: { user: smtpUser, pass: smtpPass },
+        tls: {
+          rejectUnauthorized: process.env.NODE_ENV === 'production',
+        },
       });
-      this.logger.log(`EmailService configured with SMTP (${host}:${port} as ${smtpUser})`);
+      this.logger.log(
+        `EmailService configured with SMTP (${host}:${port} as ${smtpUser})`,
+      );
     } else if (process.env.RESEND_API_KEY) {
       this.resend = new Resend(process.env.RESEND_API_KEY);
     } else {
-      this.logger.warn('Neither SMTP nor RESEND_API_KEY is set. EmailService will run in MOCK mode.');
+      this.logger.warn(
+        'Neither SMTP nor RESEND_API_KEY is set. EmailService will run in MOCK mode.',
+      );
     }
   }
 
-  private async sendEmail(to: string, subject: string, html: string, mockNote: string) {
+  private async sendEmail(
+    to: string,
+    subject: string,
+    html: string,
+    mockNote: string,
+  ) {
     if (this.transporter) {
       const fromEmail = process.env.EMAIL_FROM || process.env.SMTP_USER;
-      const from = fromEmail?.includes('<') ? fromEmail : `"Stacklift" <${fromEmail}>`;
+      const from = fromEmail?.includes('<')
+        ? fromEmail
+        : `"Semay" <${fromEmail}>`;
       await this.transporter.sendMail({ from, to, subject, html });
       this.logger.log(`Email sent to ${to} via SMTP (${subject})`);
       return;
@@ -52,12 +68,14 @@ export class EmailService {
       return;
     }
 
-    this.logger.log(`[MOCK EMAIL] To: ${to} | Subject: ${subject} | ${mockNote}`);
+    this.logger.log(
+      `[MOCK EMAIL] To: ${to} | Subject: ${subject} | ${mockNote}`,
+    );
   }
 
   async sendVerificationEmail(email: string, otp: string) {
-    const verificationUrl = `${process.env.FRONTEND_URL || 'http://localhost:3000'}/verify-email?email=${encodeURIComponent(email)}`;
-    const subject = 'Your Stacklift Verification Code';
+    const verificationUrl = `${process.env.FRONTEND_URL || 'http://localhost:3000'}/verify-email?token=${otp}&email=${encodeURIComponent(email)}`;
+    const subject = 'Your Semay Verification Code';
     const html = `
       <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px;">
         <h2 style="color: #7c3aed; margin-top: 0;">Verify your account</h2>
@@ -65,7 +83,7 @@ export class EmailService {
         <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 18px; text-align: center; margin: 20px 0;">
           <span style="font-size: 32px; font-weight: 800; letter-spacing: 8px; color: #0f172a; font-family: monospace;">${otp}</span>
         </div>
-        <p style="font-size: 14px; color: #475569;">This code expires in <strong>15 minutes</strong>. You can also verify at <a href="${verificationUrl}">${verificationUrl}</a>.</p>
+        <p style="font-size: 14px; color: #475569;">This code expires in <strong>15 minutes</strong>. You can also verify automatically by clicking <a href="${verificationUrl}">${verificationUrl}</a>.</p>
         <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 20px 0;" />
         <p style="font-size: 12px; color: #64748b;">If you did not request this email, you can safely ignore it.</p>
       </div>
@@ -74,8 +92,8 @@ export class EmailService {
   }
 
   async sendPasswordResetEmail(email: string, otp: string) {
-    const resetUrl = `${process.env.FRONTEND_URL || 'http://localhost:3000'}/reset-password?email=${encodeURIComponent(email)}`;
-    const subject = 'Your Stacklift Password Reset Code';
+    const resetUrl = `${process.env.FRONTEND_URL || 'http://localhost:3000'}/reset-password?token=${otp}&email=${encodeURIComponent(email)}`;
+    const subject = 'Your Semay Password Reset Code';
     const html = `
       <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px;">
         <h2 style="color: #7c3aed; margin-top: 0;">Reset Your Password</h2>
@@ -83,9 +101,77 @@ export class EmailService {
         <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 18px; text-align: center; margin: 20px 0;">
           <span style="font-size: 32px; font-weight: 800; letter-spacing: 8px; color: #0f172a; font-family: monospace;">${otp}</span>
         </div>
-        <p style="color: #64748b; font-size: 14px;">This code expires in <strong>15 minutes</strong>. Or open <a href="${resetUrl}">${resetUrl}</a>. If you did not request this, ignore this email.</p>
+        <p style="color: #64748b; font-size: 14px;">This code expires in <strong>15 minutes</strong>. You can also reset by opening <a href="${resetUrl}">${resetUrl}</a>. If you did not request this, ignore this email.</p>
       </div>
     `;
     await this.sendEmail(email, subject, html, `Password Reset OTP: ${otp}`);
+  }
+
+  async sendOrganizationInviteEmail(
+    email: string,
+    orgName: string,
+    role: string,
+    token: string,
+  ) {
+    const acceptUrl = `${process.env.FRONTEND_URL || 'http://localhost:3000'}/invite/accept?token=${encodeURIComponent(token)}`;
+    const subject = `You are invited to join ${orgName} on Semay`;
+    const html = `
+      <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px;">
+        <h2 style="color: #10B981; margin-top: 0;">Workspace Invitation</h2>
+        <p>You have been invited to join <strong>${orgName}</strong> on Semay as a <strong>${role}</strong>.</p>
+        <p>Accept the invitation in your Settings page or use token:</p>
+        <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 14px; text-align: center; margin: 16px 0;">
+          <code style="font-size: 14px; color: #0f172a;">${token}</code>
+        </div>
+        <p><a href="${acceptUrl}">${acceptUrl}</a></p>
+      </div>
+    `;
+    await this.sendEmail(email, subject, html, `Org Invite Token: ${token}`);
+  }
+
+  private escapeHtml(str: string): string {
+    return str
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  async sendContactInquiry(payload: {
+    name: string;
+    email: string;
+    subject: string;
+    message: string;
+  }) {
+    const configuredSupport = await this.prisma?.systemSetting
+      ?.findUnique?.({ where: { key: 'supportEmail' } })
+      ?.catch(() => null);
+    const dynamicSupportEmail =
+      typeof configuredSupport?.value === 'string' &&
+      configuredSupport.value.trim().includes('@')
+        ? configuredSupport.value.trim()
+        : null;
+    const supportEmail =
+      dynamicSupportEmail ||
+      process.env.SUPPORT_EMAIL ||
+      process.env.EMAIL_FROM ||
+      process.env.SMTP_USER ||
+      'support@semay.et';
+    const subject = `[Semay Contact] ${payload.subject.trim()}`;
+    const html = `
+      <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px;">
+        <h2 style="color: #0EA5E9; margin-top: 0;">New Contact Inquiry</h2>
+        <p><strong>From:</strong> ${this.escapeHtml(payload.name)} (${this.escapeHtml(payload.email)})</p>
+        <p><strong>Subject:</strong> ${this.escapeHtml(payload.subject)}</p>
+        <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 16px; white-space: pre-wrap;">${this.escapeHtml(payload.message)}</div>
+      </div>
+    `;
+    await this.sendEmail(
+      supportEmail,
+      subject,
+      html,
+      `Contact from ${payload.email}: ${payload.subject}`,
+    );
   }
 }

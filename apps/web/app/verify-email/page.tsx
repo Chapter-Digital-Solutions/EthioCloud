@@ -1,14 +1,25 @@
 "use client";
 
 import { useEffect, useRef, useState, Suspense } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import axios from "axios";
 import Link from "next/link";
+import { ArrowRight, CheckCircle2, AlertCircle } from "lucide-react";
+import { AuthShell } from "../../components/auth/AuthShell";
+import { OtpCodeInput } from "../../components/auth/AuthPrimitives";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001/api/v1";
 
+function getErrorMessage(err: unknown, fallback: string): string {
+  if (axios.isAxiosError(err)) {
+    const msg = err.response?.data?.message;
+    if (Array.isArray(msg)) return msg.join(", ");
+    if (typeof msg === "string") return msg;
+  }
+  return fallback;
+}
+
 function VerifyEmailContent() {
-  const router = useRouter();
   const searchParams = useSearchParams();
   const token = searchParams.get("token");
   const code = searchParams.get("code");
@@ -19,62 +30,68 @@ function VerifyEmailContent() {
   const [otpInput, setOtpInput] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [status, setStatus] = useState<"loading" | "otp" | "success" | "error">(
-    token || (oauth === "true" && code) ? "loading" : "otp",
+    token || (oauth === "true" && code) ? "loading" : "otp"
   );
   const [errorMsg, setErrorMsg] = useState("");
   const ranRef = useRef(false);
 
   useEffect(() => {
     if (ranRef.current) return;
-    if (!token && !(oauth === "true" && code)) {
-      return;
-    }
+    if (!token && !(oauth === "true" && code)) return;
     ranRef.current = true;
 
     const verify = async () => {
       try {
         if (oauth === "true" && code) {
-          const response = await axios.post(`${API_URL}/auth/oauth/exchange`, { code });
-          const { access_token, refresh_token, user } = response.data.data;
-
-          localStorage.setItem("token", access_token);
-          if (refresh_token) localStorage.setItem("refresh_token", refresh_token);
+          const response = await axios.post(
+            `${API_URL}/auth/oauth/exchange`,
+            { code },
+            { withCredentials: true },
+          );
+          const payload = response.data.data;
+          if (payload?.requiresTwoFactor && payload?.twoFactorToken) {
+            window.location.href = `/login?twoFactorToken=${encodeURIComponent(payload.twoFactorToken)}`;
+            return;
+          }
+          const { user } = payload;
+          localStorage.removeItem("semay_org_id");
+          localStorage.removeItem("semay_org_role");
+          sessionStorage.removeItem("semay_shell_cache");
           localStorage.setItem("user", JSON.stringify(user));
-
+          const targetUrl =
+            user?.role === "SUPER_ADMIN" ? "/admin" : "/dashboard";
           setStatus("success");
           setTimeout(() => {
-            window.location.href = "/dashboard";
-          }, 1500);
+            window.location.href = targetUrl;
+          }, 900);
         } else if (oauth === "true" && token) {
           const res = await axios.get(`${API_URL}/auth/profile`, {
-            headers: { Authorization: `Bearer ${token}` }
+            headers: { Authorization: `Bearer ${token}` },
+            withCredentials: true,
           });
-
-          if (res.data.success) {
-            localStorage.setItem("token", token);
-            localStorage.setItem("user", JSON.stringify(res.data.data));
-            setStatus("success");
-            setTimeout(() => {
-              window.location.href = "/dashboard";
-            }, 1500);
-          } else {
-            throw new Error("Invalid OAuth Profile response");
-          }
+          localStorage.removeItem("semay_org_id");
+          localStorage.removeItem("semay_org_role");
+          sessionStorage.removeItem("semay_shell_cache");
+          const oauthUser = res.data.data;
+          localStorage.setItem("user", JSON.stringify(oauthUser));
+          const targetUrl =
+            oauthUser?.role === "SUPER_ADMIN" ? "/admin" : "/dashboard";
+          setStatus("success");
+          setTimeout(() => {
+            window.location.href = targetUrl;
+          }, 900);
         } else {
-          // Standard verification link click
           await axios.get(`${API_URL}/auth/verify?token=${token}`);
-
           setStatus("success");
           setTimeout(() => {
             window.location.href = "/login?verified=true";
-          }, 1500);
+          }, 1100);
         }
-      } catch (err: any) {
+      } catch (err: unknown) {
         setStatus("error");
-        setErrorMsg(err.response?.data?.message || "Failed to verify email. The link may have expired.");
+        setErrorMsg(getErrorMessage(err, "Failed to verify. The code or link may have expired."));
       }
     };
-
     verify();
   }, [token, code, oauth]);
 
@@ -90,124 +107,141 @@ function VerifyEmailContent() {
       setStatus("success");
       setTimeout(() => {
         window.location.href = "/login?verified=true";
-      }, 1200);
-    } catch (err: any) {
-      setErrorMsg(err.response?.data?.message || "Invalid or expired OTP code.");
+      }, 900);
+    } catch (err: unknown) {
+      setErrorMsg(getErrorMessage(err, "Invalid or expired OTP code."));
     } finally {
       setSubmitting(false);
     }
   };
 
   return (
-    <div className="min-h-[calc(100vh-4rem)] bg-slate-50 flex flex-col justify-center items-center p-6">
-      <div className="w-full max-w-md bg-white border border-slate-200 rounded-3xl p-8 sm:p-12 text-center shadow-xl shadow-slate-200/50">
+    <AuthShell>
+      <div className="space-y-6">
+        {status === "loading" && (
+          <div className="space-y-4 py-8 font-mono text-xs">
+            <div className="inline-flex items-center gap-2.5 text-[#10B981]">
+              <span className="w-2 h-2 rounded-full bg-[#10B981] animate-ping" />
+              <span>AUTHENTICATING SESSION...</span>
+            </div>
+            <h1 className="font-display text-2xl font-bold text-[var(--text-primary)]">
+              Exchanging secure credentials.
+            </h1>
+            <p className="text-[var(--text-muted)]">
+              Redirecting to your Semay workspace shortly.
+            </p>
+          </div>
+        )}
+
+        {status === "success" && (
+          <div className="space-y-4 py-8">
+            <div className="inline-flex items-center gap-2 font-mono text-xs text-[#10B981]">
+              <CheckCircle2 className="w-4 h-4" />
+              <span>VERIFIED</span>
+            </div>
+            <h1 className="font-display text-2xl font-bold text-[var(--text-primary)]">
+              Identity confirmed.
+            </h1>
+            <p className="text-sm text-[var(--text-muted)] font-mono">
+              Redirecting to your workspace...
+            </p>
+          </div>
+        )}
+
+        {status === "error" && (
+          <div className="space-y-5 py-6">
+            <div className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-400 flex items-start gap-2.5">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{errorMsg}</span>
+            </div>
+            <div className="flex items-center gap-4 font-mono text-xs">
+              <button
+                type="button"
+                onClick={() => setStatus("otp")}
+                className="h-10 px-5 rounded-md semay-btn-primary cursor-pointer"
+              >
+                Enter OTP manually
+              </button>
+              <Link href="/login" className="text-[var(--text-muted)] hover:text-[var(--text-primary)]">
+                Back to Sign in
+              </Link>
+            </div>
+          </div>
+        )}
 
         {status === "otp" && (
-          <div className="text-left">
-            <h1 className="text-2xl font-extrabold text-slate-900 mb-2 text-center">Verify your email</h1>
-            <p className="text-slate-500 text-sm mb-6 text-center">Enter your email and the 6-digit OTP we sent you.</p>
+          <>
+            <div className="space-y-2">
+              <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-[#10B981]">
+                Email Verification
+              </p>
+              <h1
+                className="font-display font-bold tracking-tight text-[var(--text-primary)]"
+                style={{ fontSize: "clamp(1.85rem, 3.2vw, 2.4rem)", letterSpacing: "-0.03em" }}
+              >
+                Verify your{" "}
+                <span className="font-serif italic font-normal text-[#10B981]">email</span>.
+              </h1>
+              <p className="text-sm text-[var(--text-muted)]">
+                Enter your work email and the 6-digit OTP sent to your inbox.
+              </p>
+            </div>
+
             {errorMsg && (
-              <div className="mb-4 bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-xl text-sm font-medium">
-                {errorMsg}
+              <div className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-400 flex items-start gap-2.5">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{errorMsg}</span>
               </div>
             )}
-            <form onSubmit={handleOtpSubmit} className="space-y-4">
-              <div>
-                <label className="block text-sm font-semibold text-slate-700 mb-1.5">Email</label>
+
+            <form onSubmit={handleOtpSubmit} className="space-y-5">
+              <div className="space-y-1.5">
+                <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                  Work Email
+                </label>
                 <input
                   type="email"
                   placeholder="abebe@company.et"
                   value={emailInput}
                   onChange={(e) => setEmailInput(e.target.value)}
                   required
-                  className="block w-full h-11 px-4 rounded-xl border border-slate-300 bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-purple-500"
+                  className="w-full h-11 px-3.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-sm text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)] transition-colors"
                 />
               </div>
-              <div>
-                <label className="block text-sm font-semibold text-slate-700 mb-1.5">6-Digit OTP</label>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={6}
-                  placeholder="482910"
-                  value={otpInput}
-                  onChange={(e) => setOtpInput(e.target.value.replace(/\D/g, ""))}
-                  required
-                  className="block w-full h-12 px-4 text-center text-2xl font-mono tracking-[0.4em] rounded-xl border border-slate-300 bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-purple-500"
-                />
+
+              <div className="space-y-1.5">
+                <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                  6-Digit OTP Code
+                </label>
+                <OtpCodeInput value={otpInput} onChange={setOtpInput} />
               </div>
+
               <button
                 type="submit"
                 disabled={submitting || otpInput.length < 6}
-                className="w-full h-11 rounded-xl bg-purple-600 text-white font-bold text-sm hover:bg-purple-700 transition-colors disabled:opacity-60"
+                className="w-full h-11 rounded-md semay-btn-primary inline-flex items-center justify-center gap-2 text-sm font-semibold cursor-pointer disabled:opacity-50"
               >
-                {submitting ? "Verifying..." : "Verify Account"}
+                <span>{submitting ? "Verifying..." : "Verify & Continue"}</span>
+                {!submitting && <ArrowRight className="w-4 h-4" />}
               </button>
             </form>
-          </div>
-        )}
 
-        {status === "loading" && (
-          <div className="flex flex-col items-center">
-            <svg className="animate-spin h-12 w-12 text-purple-600 mb-6" viewBox="0 0 24 24" fill="none">
-              <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-              <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z" />
-            </svg>
-            <h1 className="text-2xl font-extrabold text-slate-900 mb-2">Verifying your account</h1>
-            <p className="text-slate-500 text-base">Please wait while we activate your account...</p>
-          </div>
-        )}
-
-        {status === "success" && (
-          <div className="flex flex-col items-center">
-            <div className="w-16 h-16 bg-emerald-100 rounded-full flex items-center justify-center text-3xl mb-6">✅</div>
-            <h1 className="text-2xl font-extrabold text-slate-900 mb-2">Email Verified!</h1>
-            <p className="text-slate-500 text-base mb-6">Redirecting you to the dashboard...</p>
-          </div>
-        )}
-
-        {status === "error" && (
-          <div className="flex flex-col items-center">
-            <div className="w-16 h-16 bg-red-100 rounded-full flex items-center justify-center text-3xl mb-6">❌</div>
-            <h1 className="text-2xl font-extrabold text-slate-900 mb-2">Verification Failed</h1>
-            <p className="text-red-600 text-sm font-medium mb-8 bg-red-50 border border-red-100 rounded-xl px-4 py-3 w-full">
-              {errorMsg}
+            <p className="text-xs text-[var(--text-muted)] font-mono">
+              Already verified?{" "}
+              <Link href="/login" className="text-[var(--text-primary)] hover:text-[#10B981] underline underline-offset-4">
+                Sign in
+              </Link>
             </p>
-            <div className="flex flex-col gap-3 w-full">
-              <Link
-                href="/register"
-                className="w-full h-11 rounded-xl bg-purple-600 text-white font-bold text-sm flex items-center justify-center hover:bg-purple-700 transition-colors shadow-md shadow-purple-500/10"
-              >
-                Create another account
-              </Link>
-              <Link
-                href="/login"
-                className="w-full h-11 rounded-xl border border-slate-300 bg-white text-slate-700 font-bold text-sm flex items-center justify-center hover:bg-slate-50 transition-colors shadow-sm"
-              >
-                Back to Sign In
-              </Link>
-            </div>
-          </div>
+          </>
         )}
-
       </div>
-    </div>
+    </AuthShell>
   );
 }
 
-export default function VerifyEmailPage() {
+export default function VerifyEmail() {
   return (
-    <Suspense fallback={
-      <div className="min-h-[calc(100vh-4rem)] bg-slate-50 flex flex-col justify-center items-center p-6">
-        <div className="w-full max-w-md bg-white border border-slate-200 rounded-3xl p-8 sm:p-12 text-center shadow-xl shadow-slate-200/50">
-          <svg className="animate-spin h-12 w-12 text-purple-600 mb-6 mx-auto" viewBox="0 0 24 24" fill="none">
-            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z" />
-          </svg>
-          <h1 className="text-2xl font-extrabold text-slate-900 mb-2">Loading verification page</h1>
-        </div>
-      </div>
-    }>
+    <Suspense fallback={<div className="min-h-screen bg-[var(--bg-canvas)]" />}>
       <VerifyEmailContent />
     </Suspense>
   );

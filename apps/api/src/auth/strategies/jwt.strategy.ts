@@ -1,15 +1,24 @@
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import { PassportStrategy } from '@nestjs/passport';
-import { Injectable, UnauthorizedException } from '@nestjs/common';
+import { Injectable, Optional, UnauthorizedException } from '@nestjs/common';
+import { Request } from 'express';
 import { UsersService } from '../../users/users.service';
+import { PrismaService } from '../../common/prisma/prisma.service';
+import { resolveJwtSecret } from '../../common/config/secrets';
 
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy) {
-  constructor(private usersService: UsersService) {
+  constructor(
+    private usersService: UsersService,
+    @Optional() private readonly prisma?: PrismaService,
+  ) {
     super({
-      jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
+      jwtFromRequest: ExtractJwt.fromExtractors([
+        (req: Request) => req?.cookies?.access_token || null,
+        ExtractJwt.fromAuthHeaderAsBearerToken(),
+      ]),
       ignoreExpiration: false,
-      secretOrKey: process.env.JWT_SECRET || 'your-super-secret-jwt-key-change-this-in-production',
+      secretOrKey: resolveJwtSecret(),
     });
   }
 
@@ -17,6 +26,20 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     const user = await this.usersService.user({ id: payload.sub });
     if (!user || user.status !== 'ACTIVE') {
       throw new UnauthorizedException();
+    }
+    if (payload?.sid && this.prisma?.refreshToken) {
+      const activeSession = await this.prisma.refreshToken.findFirst({
+        where: {
+          id: String(payload.sid),
+          userId: user.id,
+          revokedAt: null,
+          expiresAt: { gt: new Date() },
+        },
+        select: { id: true },
+      });
+      if (!activeSession) {
+        throw new UnauthorizedException('Session has been revoked.');
+      }
     }
     const { passwordHash, ...safeUser } = user;
     return safeUser;

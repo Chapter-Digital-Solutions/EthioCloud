@@ -1,0 +1,285 @@
+import {
+  IsArray,
+  IsBoolean,
+  IsIn,
+  IsInt,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  Matches,
+  Max,
+  MaxLength,
+  Min,
+} from 'class-validator';
+
+export class RunQualityCheckDto {
+  @IsString()
+  @IsNotEmpty()
+  projectId: string;
+
+  @IsString()
+  @IsIn(['TYPECHECK', 'LINT', 'UNIT_TESTS'])
+  checkType: string;
+
+  @IsString()
+  @IsOptional()
+  @MaxLength(120)
+  branch?: string;
+}
+
+export class SampleTraceDto {
+  @IsString()
+  @IsNotEmpty()
+  projectId: string;
+
+  @IsString()
+  @IsOptional()
+  @MaxLength(200)
+  path?: string;
+
+  @IsString()
+  @IsOptional()
+  @IsIn(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'])
+  method?: string;
+}
+
+export class CreateToggleDto {
+  @IsString()
+  @IsNotEmpty()
+  projectId: string;
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(100)
+  key: string;
+
+  @IsString()
+  @IsOptional()
+  @MaxLength(300)
+  description?: string;
+
+  @IsBoolean()
+  @IsOptional()
+  enabled?: boolean;
+
+  @IsInt()
+  @Min(0)
+  @Max(100)
+  @IsOptional()
+  rolloutPercent?: number;
+
+  @IsArray()
+  @IsString({ each: true })
+  @IsOptional()
+  targetEmails?: string[];
+}
+
+export class UpdateToggleDto {
+  @IsString()
+  @IsOptional()
+  @MaxLength(300)
+  description?: string;
+
+  @IsBoolean()
+  @IsOptional()
+  enabled?: boolean;
+
+  @IsInt()
+  @Min(0)
+  @Max(100)
+  @IsOptional()
+  rolloutPercent?: number;
+
+  @IsArray()
+  @IsString({ each: true })
+  @IsOptional()
+  targetEmails?: string[];
+}
+
+export class DiagnoseDeploymentDto {
+  @IsString()
+  @IsNotEmpty()
+  deploymentId: string;
+}
+
+export class RunSecurityScanDto {
+  @IsString()
+  @IsNotEmpty()
+  projectId: string;
+}
+
+export class TestModelRouterDto {
+  @IsString()
+  @IsOptional()
+  @MaxLength(80)
+  provider?: string;
+
+  @IsString()
+  @IsOptional()
+  @MaxLength(120)
+  model?: string;
+
+  @IsString()
+  @IsOptional()
+  @MaxLength(2000)
+  prompt?: string;
+
+  @IsBoolean()
+  @IsOptional()
+  simulateFallback?: boolean;
+}
+
+export class CreatePodDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(120)
+  name: string;
+
+  @IsString()
+  @IsOptional()
+  @Matches(/^[a-z0-9][a-z0-9._:/-]{0,100}$/i, {
+    message: 'Invalid container runtime image name.',
+  })
+  runtime?: string;
+
+  @IsInt()
+  @Min(10)
+  @Max(1440)
+  @IsOptional()
+  ttlMinutes?: number;
+
+  @IsString()
+  @IsOptional()
+  @MaxLength(100)
+  volumeId?: string;
+
+  @IsString()
+  @IsOptional()
+  @Matches(/^\/[a-zA-Z0-9._/-]{1,180}$/, {
+    message: 'mountPath must be an absolute container path like /data.',
+  })
+  mountPath?: string;
+}
+
+export class CreateVolumeDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(120)
+  name: string;
+
+  @IsInt()
+  @Min(1)
+  @Max(500)
+  @IsOptional()
+  sizeGb?: number;
+
+  @IsString()
+  @IsOptional()
+  @Matches(/^\/[a-zA-Z0-9._/-]{1,180}$/, {
+    message: 'mountPath must be an absolute container path like /data.',
+  })
+  mountPath?: string;
+}
+
+export class CreateWorkerDto {
+  @IsString()
+  @IsNotEmpty()
+  projectId: string;
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(120)
+  name: string;
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(255)
+  command: string;
+
+  @IsString()
+  @IsOptional()
+  @MaxLength(100)
+  volumeId?: string;
+
+  @IsString()
+  @IsOptional()
+  @Matches(/^\/[a-zA-Z0-9._/-]{1,180}$/, {
+    message: 'mountPath must be an absolute container path like /data.',
+  })
+  mountPath?: string;
+}
+
+export class AttachVolumeDto {
+  @IsString()
+  @IsIn(['pod', 'worker', 'project'])
+  targetKind: 'pod' | 'worker' | 'project';
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(100)
+  targetId: string;
+
+  @IsString()
+  @IsOptional()
+  @Matches(/^\/[a-zA-Z0-9._/-]{1,180}$/, {
+    message: 'mountPath must be an absolute container path like /data.',
+  })
+  mountPath?: string;
+}
+
+export class CreatePipelineDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(150)
+  name: string;
+
+  @IsBoolean()
+  @IsOptional()
+  simulateFailStep3?: boolean;
+}
+
+export class UpsertPrivateLinkDto {
+  @IsString()
+  @IsNotEmpty()
+  projectId: string;
+
+  @IsString()
+  @IsOptional()
+  @MaxLength(120)
+  vpcPeerId?: string;
+}
+
+export class AddMediaDomainDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(200)
+  hostname: string;
+
+  @IsInt()
+  @Min(64)
+  @Max(8192)
+  @IsOptional()
+  maxWidth?: number;
+}
+
+export class CreateSupportTicketDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(200)
+  subject: string;
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(4000)
+  description: string;
+
+  @IsString()
+  @IsOptional()
+  @MaxLength(100)
+  deploymentId?: string;
+
+  @IsString()
+  @IsOptional()
+  @IsIn(['LOW', 'NORMAL', 'HIGH', 'URGENT'])
+  priority?: string;
+}
