@@ -223,4 +223,131 @@ describe('ProjectsService Database Attach Ordering', () => {
       '2026-12-06T12:00:00Z server listening',
     ]);
   });
+
+  it('skips overlapping collectAllContainerMetrics ticks while an earlier tick is in flight', async () => {
+    let releaseFindMany!: () => void;
+    const findManyPromise = new Promise<any[]>((resolve) => {
+      releaseFindMany = () => resolve([]);
+    });
+    const projectFindMany = jest
+      .fn()
+      .mockReturnValueOnce(findManyPromise)
+      .mockResolvedValueOnce([]);
+
+    const svc = new ProjectsService(
+      { project: { findMany: projectFindMany } } as any,
+      { encrypt: (v: string) => v } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+
+    const firstTick = svc.collectAllContainerMetrics();
+    const secondTick = svc.collectAllContainerMetrics();
+    await secondTick;
+    expect(projectFindMany).toHaveBeenCalledTimes(1);
+
+    releaseFindMany();
+    await firstTick;
+
+    await svc.collectAllContainerMetrics();
+    expect(projectFindMany).toHaveBeenCalledTimes(2);
+  });
+
+  it('scopes env vars by [projectId, key, environment], supports DEVELOPMENT, and masks secrets in findOne', async () => {
+    const envStore: any[] = [];
+    const prismaMock: any = {
+      user: {
+        findUnique: jest.fn().mockResolvedValue({ id: 'u1', role: 'USER' }),
+      },
+      project: {
+        findFirst: jest.fn().mockImplementation(async () => ({
+          id: 'proj-env-1',
+          name: 'env-app',
+          ownerId: 'u1',
+          organizationId: 'org-1',
+          deployments: [],
+          domains: [],
+          envVars: envStore,
+        })),
+      },
+      environmentVariable: {
+        upsert: jest.fn(async ({ where, create, update }: any) => {
+          const existing = envStore.find(
+            (e) =>
+              e.projectId === where.projectId_key_environment.projectId &&
+              e.key === where.projectId_key_environment.key &&
+              e.environment === where.projectId_key_environment.environment,
+          );
+          if (existing) {
+            Object.assign(existing, update);
+            return existing;
+          }
+          const created = { id: `ev-${envStore.length + 1}`, ...create };
+          envStore.push(created);
+          return created;
+        }),
+      },
+    };
+    const encMock: any = {
+      encrypt: (v: string) => `enc:v1:${v}`,
+      decrypt: (v: string) => v.replace('enc:v1:', ''),
+    };
+
+    const svc = new ProjectsService(
+      prismaMock,
+      encMock,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+
+    const devSaved = await svc.addOrUpdateEnvVar(
+      'u1',
+      'proj-env-1',
+      'API_URL',
+      'http://localhost:4000',
+      true,
+      'DEVELOPMENT',
+      'org-1',
+    );
+    expect(devSaved.environment).toBe('DEVELOPMENT');
+    expect(devSaved.value).toBe('••••••••');
+
+    await svc.addOrUpdateEnvVar(
+      'u1',
+      'proj-env-1',
+      'API_URL',
+      'https://api.semay.et',
+      true,
+      'PRODUCTION',
+      'org-1',
+    );
+    await svc.addOrUpdateEnvVar(
+      'u1',
+      'proj-env-1',
+      'PUBLIC_FLAG',
+      'enabled',
+      false,
+      'ALL',
+      'org-1',
+    );
+
+    expect(envStore).toHaveLength(3);
+    const project = await svc.findOne('u1', 'proj-env-1', 'org-1');
+    const devEntry = project.envVars.find(
+      (v: any) => v.environment === 'DEVELOPMENT',
+    );
+    const prodEntry = project.envVars.find(
+      (v: any) => v.environment === 'PRODUCTION',
+    );
+    const publicEntry = project.envVars.find(
+      (v: any) => v.key === 'PUBLIC_FLAG',
+    );
+    expect(devEntry?.value).toBe('••••••••');
+    expect(devEntry?.masked).toBe(true);
+    expect(prodEntry?.value).toBe('••••••••');
+    expect(publicEntry?.value).toBe('enabled');
+    expect(publicEntry?.masked).toBe(false);
+  });
 });

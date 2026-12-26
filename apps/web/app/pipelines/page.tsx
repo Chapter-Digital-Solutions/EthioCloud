@@ -20,6 +20,7 @@ import { ConsoleShell } from "../../components/console/ConsoleShell";
 import { PageContainer } from "../../components/console/PageContainer";
 import { PageHeader } from "../../components/console/PageHeader";
 import { api, getApiErrorMessage } from "../../lib/api";
+import { useOrgRole } from "../../hooks/useOrgRole";
 
 interface PipelineStep {
   key: string;
@@ -65,6 +66,7 @@ const DEFAULT_STEPS = ["prepare", "checkpoint", "notify"];
 const ACTIVE_STATUSES = ["QUEUED", "RUNNING", "RETRYING"];
 
 export default function DurablePipelinesPage() {
+  const { canMutate } = useOrgRole();
   const [runs, setRuns] = useState<PipelineRun[]>([]);
   const [name, setName] = useState("");
   const [steps, setSteps] = useState<string[]>(DEFAULT_STEPS);
@@ -280,9 +282,12 @@ export default function DurablePipelinesPage() {
 
           <label className="inline-flex items-center gap-2 text-xs text-[var(--text-secondary)]">
             <input
-              type="checkbox"
-              checked={simulateFail}
-              onChange={(e) => setSimulateFail(e.target.checked)}
+              type="text"
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Generate Invoice PDF -> Email"
+              className="flex-1 min-w-[220px] h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)]"
             />
             <span>Make the last step fail on purpose (to test retry)</span>
           </label>

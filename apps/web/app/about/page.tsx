@@ -1,109 +1,188 @@
-const team = [
-  { name: "Selam Tesfaye", role: "CEO & Co-Founder", initials: "ST" },
-  { name: "Dawit Haile", role: "CTO & Co-Founder", initials: "DH" },
-  { name: "Marta Alemu", role: "Head of Engineering", initials: "MA" },
-  { name: "Yonas Girma", role: "Head of Product", initials: "YG" },
-];
+import Link from "next/link";
+import {
+  ArrowRight,
+  Boxes,
+  CreditCard,
+  Database,
+  Gauge,
+  HardDrive,
+  Shield,
+} from "lucide-react";
 
 const values = [
-  { icon: "🌍", title: "Africa-First", desc: "We build for the African developer ecosystem first, solving real local problems." },
-  { icon: "⚡", title: "Speed", desc: "We move fast, ship often, and iterate relentlessly based on user feedback." },
-  { icon: "🔒", title: "Trust", desc: "Security and reliability are non-negotiable. We earn trust through uptime." },
-  { icon: "🤝", title: "Community", desc: "We invest in the developer community through open source and education." },
+  {
+    title: "Local first",
+    desc: "We solve problems that Ethiopian developers face every day: local payments, local latency, and local support.",
+  },
+  {
+    title: "Simple tools",
+    desc: "One console for apps, databases, storage, domains, and logs. No extra service to learn.",
+  },
+  {
+    title: "Clear billing",
+    desc: "Plan limits and usage are visible in the console. Prices are in Ethiopian Birr.",
+  },
+  {
+    title: "Honest claims",
+    desc: "We only describe features that work. When something is still in progress, we say so.",
+  },
+];
+
+const capabilities = [
+  {
+    icon: Boxes,
+    title: "Apps & containers",
+    desc: "Deploy from Git or a ZIP archive, run Docker containers, and see build logs and runtime logs.",
+  },
+  {
+    icon: Database,
+    title: "Managed databases",
+    desc: "Create PostgreSQL, MySQL, MongoDB, or Redis instances with backup and restore.",
+  },
+  {
+    icon: HardDrive,
+    title: "S3 storage",
+    desc: "Create storage buckets, upload files, and control access with scoped keys.",
+  },
+  {
+    icon: Gauge,
+    title: "Monitoring",
+    desc: "Read CPU, memory, and network samples from your running containers.",
+  },
+  {
+    icon: Shield,
+    title: "Security center",
+    desc: "Enable two-factor sign-in, manage sessions, API keys, and workspace roles.",
+  },
+  {
+    icon: CreditCard,
+    title: "ETB billing",
+    desc: "Choose a plan and pay in Ethiopian Birr through Chapa or Telebirr Direct.",
+  },
 ];
 
 export default function About() {
   return (
-    <div className="min-h-screen">
+    <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       {/* ── Hero ── */}
       <section className="relative py-24 px-4 text-center overflow-hidden">
         <div
           className="pointer-events-none absolute -top-32 left-1/2 -translate-x-1/2 w-[600px] h-[600px] rounded-full opacity-10"
-          style={{ background: "radial-gradient(circle, var(--primary), var(--secondary))" }}
+          style={{ background: "radial-gradient(circle, #0EA5E9, #10B981)" }}
         />
-        <div className="relative max-w-3xl mx-auto space-y-5 animate-fade-in-up">
-          <span className="inline-flex items-center gap-2 bg-purple-50 text-purple-700 border border-purple-200 rounded-full px-4 py-1.5 text-sm font-semibold">
+        <div className="relative max-w-3xl mx-auto space-y-5">
+          <span className="inline-flex items-center gap-2 bg-[#0EA5E9]/10 text-[#0EA5E9] border border-[#0EA5E9]/30 rounded-full px-4 py-1.5 text-sm font-semibold">
             Our Story
           </span>
-          <h1 className="text-5xl font-extrabold text-slate-900 leading-tight">
-            We&apos;re building the cloud<br />
-            <span className="gradient-text">Africa deserves</span>
+          <h1 className="font-display text-4xl sm:text-5xl font-bold text-[var(--text-primary)] leading-tight tracking-tight">
+            Cloud tools built for
+            <br />
+            <span className="text-[#10B981]">Ethiopian developers</span>
           </h1>
-          <p className="text-xl text-slate-500 leading-relaxed">
-            Semay was founded in Addis Ababa with a simple mission: make world-class cloud infrastructure
-            accessible to every African developer and business.
+          <p className="text-lg sm:text-xl text-[var(--text-muted)] leading-relaxed">
+            Semay is a developer cloud platform built in Addis Ababa. It brings app
+            hosting, managed databases, S3 storage, and Ethiopian Birr billing into
+            one console.
           </p>
         </div>
       </section>
 
       {/* ── Mission ── */}
-      <section className="py-20 px-4 bg-white border-y border-slate-100">
-        <div className="max-w-5xl mx-auto grid md:grid-cols-2 gap-12 items-center">
-          <div className="space-y-5">
-            <h2 className="text-3xl font-bold text-slate-900">Our Mission</h2>
-            <p className="text-slate-500 leading-relaxed">
-              We believe that the next generation of great software companies will come from Africa.
-              Our job is to give those companies the same infrastructure advantages that Silicon Valley
-              companies take for granted — but built for our network conditions, compliance requirements,
-              and local payment systems.
-            </p>
-            <p className="text-slate-500 leading-relaxed">
-              From our edge nodes in Addis Ababa, Nairobi, and Lagos to our developer-first API design,
-              every decision we make starts with a single question: does this help African developers move faster?
-            </p>
-          </div>
-          <div className="grid grid-cols-2 gap-4">
-            {[
-              { num: "2021", label: "Founded" },
-              { num: "500+", label: "Customers" },
-              { num: "10K+", label: "Deployments" },
-              { num: "3", label: "Data Centres" },
-            ].map((s) => (
-              <div key={s.label} className="p-6 bg-slate-50 rounded-2xl border border-slate-200 text-center">
-                <p className="text-3xl font-extrabold gradient-text">{s.num}</p>
-                <p className="text-sm text-slate-500 mt-1">{s.label}</p>
-              </div>
-            ))}
+      <section className="py-20 px-4 bg-[var(--bg-surface)] border-y border-[var(--border-hairline)]">
+        <div className="max-w-3xl mx-auto space-y-5 text-center">
+          <h2 className="font-display text-3xl font-bold text-[var(--text-primary)]">
+            Our mission
+          </h2>
+          <p className="text-[var(--text-muted)] leading-relaxed">
+            Developers in Ethiopia often pay for foreign cloud services with cards
+            that do not work locally, and they wait for support in other time zones.
+            Semay gives them a local option: deploy apps, create databases, store
+            files, and pay in Birr through Chapa or Telebirr Direct.
+          </p>
+          <p className="text-[var(--text-muted)] leading-relaxed">
+            The platform is under active development. Every feature listed on this
+            page is implemented in the current version.
+          </p>
+        </div>
+      </section>
+
+      {/* ── What the platform does ── */}
+      <section className="py-24 px-4">
+        <div className="max-w-5xl mx-auto">
+          <h2 className="font-display text-3xl font-bold text-[var(--text-primary)] text-center mb-12">
+            What Semay does
+          </h2>
+          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-6">
+            {capabilities.map((c) => {
+              const Icon = c.icon;
+              return (
+                <div
+                  key={c.title}
+                  className="p-6 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] space-y-3"
+                >
+                  <span className="inline-flex w-10 h-10 rounded-lg bg-[#0EA5E9]/10 text-[#0EA5E9] items-center justify-center">
+                    <Icon className="w-5 h-5" />
+                  </span>
+                  <h3 className="font-semibold text-[var(--text-primary)]">
+                    {c.title}
+                  </h3>
+                  <p className="text-sm text-[var(--text-muted)] leading-relaxed">
+                    {c.desc}
+                  </p>
+                </div>
+              );
+            })}
           </div>
         </div>
       </section>
 
       {/* ── Values ── */}
-      <section className="py-24 px-4">
+      <section className="py-24 px-4 bg-[var(--bg-surface)] border-y border-[var(--border-hairline)]">
         <div className="max-w-5xl mx-auto">
-          <h2 className="text-3xl font-bold text-slate-900 text-center mb-12">What we stand for</h2>
-          <div className="grid md:grid-cols-4 gap-6">
-            {values.map((v, i) => (
+          <h2 className="font-display text-3xl font-bold text-[var(--text-primary)] text-center mb-12">
+            What we stand for
+          </h2>
+          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-6">
+            {values.map((v) => (
               <div
                 key={v.title}
-                className="p-6 rounded-2xl border border-slate-200 bg-white hover:border-purple-300 hover:shadow-md transition-all animate-fade-in-up"
-                style={{ animationDelay: `${i * 80}ms` }}
+                className="p-6 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] space-y-2"
               >
-                <span className="text-3xl block mb-3">{v.icon}</span>
-                <h3 className="font-bold text-slate-900 mb-2">{v.title}</h3>
-                <p className="text-sm text-slate-500 leading-relaxed">{v.desc}</p>
+                <h3 className="font-semibold text-[var(--text-primary)]">
+                  {v.title}
+                </h3>
+                <p className="text-sm text-[var(--text-muted)] leading-relaxed">
+                  {v.desc}
+                </p>
               </div>
             ))}
           </div>
         </div>
       </section>
 
-      {/* ── Team ── */}
-      <section className="py-24 px-4 bg-white border-t border-slate-100">
-        <div className="max-w-4xl mx-auto">
-          <h2 className="text-3xl font-bold text-slate-900 text-center mb-12">Meet the team</h2>
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-6">
-            {team.map((m) => (
-              <div key={m.name} className="text-center space-y-3">
-                <div className="w-20 h-20 mx-auto rounded-2xl gradient-bg flex items-center justify-center text-white font-bold text-xl">
-                  {m.initials}
-                </div>
-                <div>
-                  <p className="font-semibold text-slate-900 text-sm">{m.name}</p>
-                  <p className="text-xs text-slate-500 mt-0.5">{m.role}</p>
-                </div>
-              </div>
-            ))}
+      {/* ── CTA ── */}
+      <section className="py-24 px-4">
+        <div className="max-w-2xl mx-auto text-center space-y-6">
+          <h2 className="font-display text-3xl font-bold text-[var(--text-primary)]">
+            Try the console
+          </h2>
+          <p className="text-[var(--text-muted)]">
+            Create an account, deploy a project, and watch it run.
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            <Link
+              href="/register"
+              className="h-11 px-6 rounded-md semay-btn-primary inline-flex items-center gap-2 text-sm font-semibold"
+            >
+              <span>Create account</span>
+              <ArrowRight className="w-4 h-4" />
+            </Link>
+            <Link
+              href="/contact"
+              className="h-11 px-6 rounded-md semay-btn-secondary inline-flex items-center gap-2 text-sm font-semibold"
+            >
+              Contact us
+            </Link>
           </div>
         </div>
       </section>

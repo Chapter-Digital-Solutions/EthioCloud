@@ -43,16 +43,16 @@ const SIM_LOGS = [
 type VaultTab = "postgres" | "mongo" | "s3" | "autolink";
 
 const CITIES: { id: OriginCityId; name: string; rtt: string; hop: string }[] = [
-  { id: "addis", name: "Addis Ababa", rtt: "< 4ms", hop: "Direct Local Peering (Ethio-IX)" },
-  { id: "nairobi", name: "Nairobi", rtt: "38ms", hop: "East Africa Fiber Backbone" },
-  { id: "london", name: "London", rtt: "162ms", hop: "Subsea Europe -> Djibouti -> Addis" },
-  { id: "frankfurt", name: "Frankfurt", rtt: "184ms", hop: "EU-Central -> Djibouti -> Addis" },
+  { id: "addis", name: "Addis Ababa", rtt: "Live", hop: "Semay runs from this server today" },
+  { id: "nairobi", name: "Nairobi", rtt: "Planned", hop: "Illustrative map — not a live region" },
+  { id: "london", name: "London", rtt: "Planned", hop: "Illustrative map — not a live region" },
+  { id: "frankfurt", name: "Frankfurt", rtt: "Planned", hop: "Illustrative map — not a live region" },
 ];
 
 const ETB_PLANS = [
   { id: "free", label: "Free", etb: 0, note: "2 Services · 512MB · 1GB S3" },
-  { id: "starter", label: "Starter", etb: 450, note: "5 Services · PG/Mongo · 20GB S3" },
-  { id: "pro", label: "Pro Team", etb: 1800, note: "Unlimited · Daily Backups · 100GB S3" },
+  { id: "starter", label: "Starter", etb: 450, note: "10 Services · 5 DBs · 20GB S3" },
+  { id: "pro", label: "Pro", etb: 1800, note: "50 Services · 20 DBs · 100GB S3" },
 ];
 
 function SpringNumber({ value }: { value: number }) {
@@ -358,7 +358,7 @@ export function PreziTrack({
                         <CheckCircle2 className="w-3.5 h-3.5" /> 200 OK · 4ms
                       </div>
                       <pre className="text-[11px] text-[var(--text-primary)] whitespace-pre-wrap">
-                        {`{ "status": "operational", "edge": "addis-pop-01", "etb": true }`}
+                        {`{ "status": "ok", "service": "semay-api", "etb": true }`}
                       </pre>
                     </div>
                   ) : (

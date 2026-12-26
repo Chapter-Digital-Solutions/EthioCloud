@@ -130,6 +130,75 @@ export class StorageService {
     });
   }
 
+  private async runMcFallbackContainer(
+    args: string[],
+    stdinContent?: string,
+  ): Promise<string> {
+    const helperImage = process.env.MINIO_MC_IMAGE || 'minio/mc:latest';
+    const dockerArgs = [
+      'run',
+      '--rm',
+      ...(stdinContent !== undefined ? ['-i'] : []),
+      '--network',
+      `container:${this.minioContainerName}`,
+      '--entrypoint',
+      'sh',
+      '-e',
+      `MC_HOST_semay=${this.getMcHostEnv()}`,
+      helperImage,
+      '-c',
+      args.join(' '),
+    ];
+    if (stdinContent === undefined) {
+      const directArgs = [
+        'run',
+        '--rm',
+        '--network',
+        `container:${this.minioContainerName}`,
+        '-e',
+        `MC_HOST_semay=${this.getMcHostEnv()}`,
+        helperImage,
+        ...args,
+      ];
+      const { stdout } = await execFileAsync('docker', directArgs, {
+        timeout: 30000,
+      });
+      return stdout;
+    }
+
+    return new Promise((resolve, reject) => {
+      const child = spawn('docker', dockerArgs, {
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      let stdout = '';
+      let stderr = '';
+      const timer = setTimeout(() => {
+        child.kill();
+        reject(new Error('MinIO mc helper container timed out'));
+      }, 30000);
+      child.stdout.on('data', (c) => {
+        stdout += c.toString();
+      });
+      child.stderr.on('data', (c) => {
+        stderr += c.toString();
+      });
+      child.on('error', (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+      child.on('close', (code) => {
+        clearTimeout(timer);
+        if (code === 0) resolve(stdout);
+        else
+          reject(
+            new Error(stderr.trim() || `mc helper exited with code ${code}`),
+          );
+      });
+      child.stdin.write(stdinContent);
+      child.stdin.end();
+    });
+  }
+
   private async provisionBucketCredentials(
     bucketName: string,
     accessKey: string,
@@ -153,44 +222,55 @@ export class StorageService {
       ],
     });
 
-    await this.runMinioMc(['tee', tmpPolicyPath], policyDoc);
     try {
-      await this.runMinioMc([
-        'mc',
-        '--config-dir',
-        '/tmp/semay-mc',
-        'admin',
-        'user',
-        'add',
-        'semay',
-        accessKey,
-        secretKey,
-      ]);
-      await this.runMinioMc([
-        'mc',
-        '--config-dir',
-        '/tmp/semay-mc',
-        'admin',
-        'policy',
-        'create',
-        'semay',
-        policyName,
-        tmpPolicyPath,
-      ]);
-      await this.runMinioMc([
-        'mc',
-        '--config-dir',
-        '/tmp/semay-mc',
-        'admin',
-        'policy',
-        'attach',
-        'semay',
-        policyName,
-        '--user',
-        accessKey,
-      ]);
-    } finally {
-      await this.runMinioMc(['rm', '-f', tmpPolicyPath]).catch(() => {});
+      await this.runMinioMc(['tee', tmpPolicyPath], policyDoc);
+      try {
+        await this.runMinioMc([
+          'mc',
+          '--config-dir',
+          '/tmp/semay-mc',
+          'admin',
+          'user',
+          'add',
+          'semay',
+          accessKey,
+          secretKey,
+        ]);
+        await this.runMinioMc([
+          'mc',
+          '--config-dir',
+          '/tmp/semay-mc',
+          'admin',
+          'policy',
+          'create',
+          'semay',
+          policyName,
+          tmpPolicyPath,
+        ]);
+        await this.runMinioMc([
+          'mc',
+          '--config-dir',
+          '/tmp/semay-mc',
+          'admin',
+          'policy',
+          'attach',
+          'semay',
+          policyName,
+          '--user',
+          accessKey,
+        ]);
+      } finally {
+        await this.runMinioMc(['rm', '-f', tmpPolicyPath]).catch(() => {});
+      }
+    } catch {
+      // Fallback for distroless / Chainguard MinIO images lacking mc/tee/rm inside the container
+      const script = [
+        `cat > ${tmpPolicyPath}`,
+        `mc --config-dir /tmp/semay-mc admin user add semay '${accessKey}' '${secretKey}'`,
+        `mc --config-dir /tmp/semay-mc admin policy create semay '${policyName}' ${tmpPolicyPath}`,
+        `mc --config-dir /tmp/semay-mc admin policy attach semay '${policyName}' --user '${accessKey}'`,
+      ].join(' && ');
+      await this.runMcFallbackContainer([script], policyDoc);
     }
   }
 
@@ -199,34 +279,55 @@ export class StorageService {
     accessKey: string,
   ): Promise<void> {
     const policyName = `semay-bucket-${bucketName}`;
-    await this.runMinioMc([
-      'mc',
-      '--config-dir',
-      '/tmp/semay-mc',
-      'admin',
-      'user',
-      'rm',
-      'semay',
-      accessKey,
-    ]).catch((err) =>
-      this.logger.warn(
-        `Failed to remove MinIO user ${accessKey}: ${err.message}`,
-      ),
-    );
-    await this.runMinioMc([
-      'mc',
-      '--config-dir',
-      '/tmp/semay-mc',
-      'admin',
-      'policy',
-      'rm',
-      'semay',
-      policyName,
-    ]).catch((err) =>
-      this.logger.warn(
-        `Failed to remove MinIO policy ${policyName}: ${err.message}`,
-      ),
-    );
+    try {
+      await this.runMinioMc([
+        'mc',
+        '--config-dir',
+        '/tmp/semay-mc',
+        'admin',
+        'user',
+        'rm',
+        'semay',
+        accessKey,
+      ]);
+      await this.runMinioMc([
+        'mc',
+        '--config-dir',
+        '/tmp/semay-mc',
+        'admin',
+        'policy',
+        'rm',
+        'semay',
+        policyName,
+      ]);
+    } catch {
+      await this.runMcFallbackContainer([
+        '--config-dir',
+        '/tmp/semay-mc',
+        'admin',
+        'user',
+        'rm',
+        'semay',
+        accessKey,
+      ]).catch((err) =>
+        this.logger.warn(
+          `Failed to remove MinIO user ${accessKey}: ${err.message}`,
+        ),
+      );
+      await this.runMcFallbackContainer([
+        '--config-dir',
+        '/tmp/semay-mc',
+        'admin',
+        'policy',
+        'rm',
+        'semay',
+        policyName,
+      ]).catch((err) =>
+        this.logger.warn(
+          `Failed to remove MinIO policy ${policyName}: ${err.message}`,
+        ),
+      );
+    }
   }
 
   private async listAllObjects(bucketName: string) {
@@ -367,7 +468,7 @@ export class StorageService {
   async findAll(userId: string, organizationId?: string) {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     const where =
-      user?.role === 'ADMIN' && !organizationId
+      user?.role === 'SUPER_ADMIN' && !organizationId
         ? {}
         : workspaceWhere(userId, organizationId);
 
@@ -400,7 +501,7 @@ export class StorageService {
   ) {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     const where =
-      user?.role === 'ADMIN' && !organizationId
+      user?.role === 'SUPER_ADMIN' && !organizationId
         ? { id }
         : { id, ...workspaceWhere(userId, organizationId) };
 

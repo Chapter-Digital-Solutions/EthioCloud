@@ -31,7 +31,7 @@ const PRESETS: Record<
       {
         path: "GET /api/health",
         status: "200 OK · 4ms",
-        payload: `{ "status": "operational", "edge": "addis-pop-01", "uptime": "99.98%" }`,
+        payload: `{ "status": "ok", "service": "semay-api" }`,
       },
       {
         path: "POST /api/payments/chapa",

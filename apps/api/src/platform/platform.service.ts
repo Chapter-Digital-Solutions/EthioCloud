@@ -11,13 +11,49 @@ import * as crypto from 'crypto';
 import * as http from 'http';
 import * as fs from 'fs';
 import * as path from 'path';
-import { spawn } from 'child_process';
+import { execFile, spawn } from 'child_process';
+import { promisify } from 'util';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { ActivityService } from '../activity/activity.service';
 import { workspaceWhere } from '../common/workspace/workspace-scope';
+import { redactSecrets } from '../common/util/redact.util';
 import { EmailService } from '../common/email/email.service';
 import { QualityCheckService } from './quality-check.service';
 import { EdgeCacheService } from './edge-cache.service';
+import { SecurityScanService } from './security-scan.service';
+import {
+  GeminiClientError,
+  generateAnthropicContent,
+  generateGeminiContent,
+  sanitizeGeminiModel,
+} from './gemini-client.util';
+
+export function evaluateFeatureToggle(
+  toggle: {
+    id: string;
+    enabled: boolean;
+    rolloutPercent?: number | null;
+    targetEmails?: string[] | null;
+  },
+  email?: string | null,
+): boolean {
+  if (!toggle.enabled) return false;
+  const cleanEmail = email?.trim().toLowerCase();
+  const targets = (toggle.targetEmails || [])
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+  if (cleanEmail && targets.includes(cleanEmail)) return true;
+  const pct = Math.min(100, Math.max(0, Number(toggle.rolloutPercent ?? 100)));
+  if (pct >= 100) return true;
+  if (pct <= 0) return false;
+  if (!cleanEmail) return false;
+  const digest = crypto
+    .createHash('sha256')
+    .update(`${toggle.id}:${cleanEmail}`)
+    .digest();
+  const bucket = digest.readUInt16BE(0) % 100;
+  return bucket < pct;
+}
 
 type PipelineStepKey = 'prepare' | 'checkpoint' | 'result' | 'notify';
 
@@ -62,6 +98,7 @@ export class PlatformService {
     private readonly prisma: PrismaService,
     private readonly qualityChecks: QualityCheckService,
     @Optional() private readonly activity?: ActivityService,
+    @Optional() private readonly securityScan?: SecurityScanService,
     @Optional() private readonly email?: EmailService,
     @Optional() private readonly edgeCache?: EdgeCacheService,
   ) {}
@@ -178,6 +215,11 @@ export class PlatformService {
       where: { id: dto.projectId, ...workspaceWhere(userId, organizationId) },
     });
     if (!project) throw new NotFoundException('Project not found');
+    if (!project.containerId) {
+      throw new BadRequestException(
+        'Project has no running container to trace. Deploy or start the service first.',
+      );
+    }
 
     const containerId =
       project.containerId ||
@@ -360,6 +402,40 @@ export class PlatformService {
     return { projects, toggles };
   }
 
+  async evaluateToggles(
+    userId: string,
+    organizationId: string | undefined,
+    query: { projectId: string; key?: string; email?: string },
+  ) {
+    if (!query.projectId) {
+      throw new BadRequestException('projectId query parameter is required.');
+    }
+    const project = await this.prisma.project.findFirst({
+      where: { id: query.projectId, ...workspaceWhere(userId, organizationId) },
+      select: { id: true, name: true },
+    });
+    if (!project) throw new NotFoundException('Project not found');
+
+    const toggles = await this.prisma.featureToggle.findMany({
+      where: {
+        projectId: project.id,
+        ...(query.key ? { key: query.key.trim().toLowerCase() } : {}),
+      },
+      orderBy: { key: 'asc' },
+    });
+
+    const flags: Record<string, boolean> = {};
+    for (const toggle of toggles) {
+      flags[toggle.key] = evaluateFeatureToggle(toggle, query.email);
+    }
+    return {
+      projectId: project.id,
+      projectName: project.name,
+      email: query.email?.trim().toLowerCase() || null,
+      flags,
+    };
+  }
+
   async createToggle(
     userId: string,
     organizationId: string | undefined,
@@ -407,7 +483,12 @@ export class PlatformService {
 
   async updateToggle(
     id: string,
-    dto: { enabled?: boolean; rolloutPercent?: number },
+    dto: {
+      description?: string;
+      enabled?: boolean;
+      rolloutPercent?: number;
+      targetEmails?: string[];
+    },
     organizationId?: string,
   ) {
     const existing = await this.prisma.featureToggle.findUnique({
@@ -418,9 +499,19 @@ export class PlatformService {
     return this.prisma.featureToggle.update({
       where: { id },
       data: {
+        ...(dto.description !== undefined
+          ? { description: dto.description.trim() || null }
+          : {}),
         ...(dto.enabled !== undefined ? { enabled: dto.enabled } : {}),
         ...(dto.rolloutPercent !== undefined
           ? { rolloutPercent: Math.min(100, Math.max(0, dto.rolloutPercent)) }
+          : {}),
+        ...(dto.targetEmails !== undefined
+          ? {
+              targetEmails: dto.targetEmails
+                .map((e) => e.trim().toLowerCase())
+                .filter(Boolean),
+            }
           : {}),
       },
     });
@@ -457,21 +548,7 @@ export class PlatformService {
     return { failedDeployments };
   }
 
-  async diagnoseFailure(
-    userId: string,
-    organizationId: string | undefined,
-    deploymentId: string,
-  ) {
-    const deployment = await this.prisma.deployment.findFirst({
-      where: {
-        id: deploymentId,
-        project: workspaceWhere(userId, organizationId),
-      },
-      include: { project: true },
-    });
-    if (!deployment) throw new NotFoundException('Deployment not found');
-
-    const logs = `${deployment.failureReason || ''}\n${deployment.buildLogs || ''}`;
+  private diagnoseLogsHeuristically(logs: string) {
     let rootCause = 'Build command exited with a non-zero status code.';
     let suggestedFix =
       'Inspect the last 20 lines of build logs, verify dependencies in package.json, and redeploy.';
@@ -501,12 +578,93 @@ export class PlatformService {
         'Run `npx tsc --noEmit` locally to resolve the reported type mismatch, then push again.';
     }
 
-    return {
-      deploymentId: deployment.id,
-      projectName: deployment.project.name,
-      rootCause,
-      suggestedFix,
-    };
+    return { rootCause, suggestedFix };
+  }
+
+  async diagnoseFailure(
+    userId: string,
+    organizationId: string | undefined,
+    deploymentId: string,
+  ) {
+    const deployment = await this.prisma.deployment.findFirst({
+      where: {
+        id: deploymentId,
+        project: workspaceWhere(userId, organizationId),
+      },
+      include: { project: true },
+    });
+    if (!deployment) throw new NotFoundException('Deployment not found');
+
+    const rawLogs = `${deployment.failureReason || ''}\n${deployment.buildLogs || ''}`;
+    const safeLogs = redactSecrets(rawLogs).slice(-6000);
+
+    try {
+      const ai = await generateGeminiContent({
+        systemInstruction:
+          'You are Semay Copilot, a senior cloud deployment debugger. Analyze build/runtime failure logs and return strict JSON with keys "rootCause" (1-2 concise sentences) and "suggestedFix" (concrete actionable steps). Do not include markdown formatting.',
+        prompt: [
+          `Project: ${deployment.project.name} (${deployment.project.framework})`,
+          `Branch: ${deployment.project.branch}`,
+          `Build command: ${deployment.project.buildCommand || 'default'}`,
+          `Start command: ${deployment.project.startCommand || 'default'}`,
+          `Failure reason: ${deployment.failureReason || 'none'}`,
+          'Build logs tail:',
+          safeLogs || '(empty)',
+        ].join('\n'),
+        responseMimeType: 'application/json',
+        temperature: 0.1,
+        maxOutputTokens: 512,
+      });
+
+      const cleaned = ai.text
+        .replace(/^```json\s*/i, '')
+        .replace(/```$/i, '')
+        .trim();
+      let rootCause = '';
+      let suggestedFix = '';
+      try {
+        const parsed = JSON.parse(cleaned);
+        rootCause = String(parsed?.rootCause || '').trim();
+        suggestedFix = String(parsed?.suggestedFix || '').trim();
+      } catch {
+        rootCause = cleaned.slice(0, 400);
+        suggestedFix =
+          'Review the root cause above, update configuration or code, and trigger a new deployment.';
+      }
+
+      if (!rootCause || !suggestedFix) {
+        const fallback = this.diagnoseLogsHeuristically(safeLogs);
+        rootCause = rootCause || fallback.rootCause;
+        suggestedFix = suggestedFix || fallback.suggestedFix;
+      }
+
+      return {
+        deploymentId: deployment.id,
+        projectName: deployment.project.name,
+        rootCause,
+        suggestedFix,
+        provider: ai.provider,
+        model: ai.model,
+        tokensUsed: ai.tokensUsed,
+        latencyMs: ai.latencyMs,
+      };
+    } catch (err: any) {
+      const fallback = this.diagnoseLogsHeuristically(safeLogs);
+      return {
+        deploymentId: deployment.id,
+        projectName: deployment.project.name,
+        rootCause: fallback.rootCause,
+        suggestedFix: fallback.suggestedFix,
+        provider: 'heuristic-fallback',
+        model: 'log-pattern-analyzer',
+        tokensUsed: 0,
+        latencyMs: err instanceof GeminiClientError ? err.latencyMs : 0,
+        note:
+          err instanceof GeminiClientError
+            ? err.message
+            : 'Gemini diagnostic unavailable; used log pattern analyzer.',
+      };
+    }
   }
 
   // 6. Security Audits & Dependency CVEs
@@ -532,6 +690,13 @@ export class PlatformService {
       include: {
         domains: true,
         firewallConfig: true,
+        owner: { include: { accounts: true } },
+        deployments: {
+          where: { status: 'READY' },
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+          select: { imageName: true },
+        },
       },
     });
     if (!project) throw new NotFoundException('Project not found');
@@ -570,7 +735,20 @@ export class PlatformService {
       });
     }
 
-    findings.push(...(await this.scanNpmDependencies(project)));
+    const latestImage = project.deployments?.[0]?.imageName || null;
+    if (
+      this.securityScan &&
+      typeof this.securityScan.scanProjectDependenciesAndImage === 'function'
+    ) {
+      findings.push(
+        ...(await this.securityScan.scanProjectDependenciesAndImage(
+          project,
+          latestImage,
+        )),
+      );
+    } else {
+      findings.push(...(await this.scanNpmDependencies(project)));
+    }
 
     const created = await Promise.all(
       findings.map((f) =>
@@ -1031,7 +1209,30 @@ export class PlatformService {
     const forceFail = Boolean(dto.simulateFallback || dto.forceFailPrimary);
     const order = this.routerOrder(dto.provider);
     if (order.length === 0) {
-      throw new BadRequestException(
+      const requestedProvider = (dto.provider || '').trim().toLowerCase();
+      const provider =
+        requestedProvider ||
+        ((dto.model || '').trim().toLowerCase().startsWith('claude-')
+          ? 'anthropic-claude'
+          : 'google-gemini');
+      const model =
+        (dto.model || '').trim() ||
+        (provider === 'anthropic-claude'
+          ? 'claude-3-5-sonnet-latest'
+          : 'gemini-2.5-flash');
+      await this.prisma.modelRouterLog.create({
+        data: {
+          organizationId: organizationId ?? null,
+          provider,
+          model,
+          fallbackUsed: false,
+          tokensUsed: 0,
+          latencyMs: 0,
+          costUsd: 0,
+          status: 'MISSING_API_KEY',
+        },
+      });
+      throw new ServiceUnavailableException(
         'No AI provider is set up. Add GEMINI_API_KEY, ANTHROPIC_API_KEY or OPENAI_API_KEY to apps/api/.env, then restart the API.',
       );
     }
@@ -1086,6 +1287,14 @@ export class PlatformService {
         });
         return {
           log,
+          status: '200 OK',
+          provider: step.id,
+          model: result.model,
+          fallbackUsed,
+          tokensUsed,
+          latencyMs,
+          costUsd,
+          outputText: result.text,
           reply: {
             text: result.text,
             provider: step.id,
@@ -1475,11 +1684,240 @@ export class PlatformService {
     });
   }
 
+  private normalizeSafeMountPath(raw?: string): string {
+    const input = (raw || '/data').trim();
+    const normalized = path.posix.normalize(input);
+    if (
+      !normalized.startsWith('/') ||
+      normalized === '/' ||
+      normalized.includes('..') ||
+      normalized.includes(':') ||
+      /[\s"'`$\\]/.test(normalized)
+    ) {
+      throw new BadRequestException(
+        'Invalid mountPath. Use an absolute container path like /data or /app/uploads.',
+      );
+    }
+    const forbiddenExact = ['/usr', '/var'];
+    const forbiddenPrefixes = [
+      '/etc',
+      '/proc',
+      '/sys',
+      '/dev',
+      '/var/run',
+      '/boot',
+      '/root',
+      '/bin',
+      '/sbin',
+      '/lib',
+      '/lib64',
+    ];
+    if (
+      forbiddenExact.includes(normalized) ||
+      forbiddenPrefixes.some(
+        (prefix) =>
+          normalized === prefix || normalized.startsWith(prefix + '/'),
+      )
+    ) {
+      throw new BadRequestException(
+        `mountPath '${normalized}' targets a protected system directory.`,
+      );
+    }
+    return normalized;
+  }
+
+  private resolveWorkerImage(runtimeVersion?: string | null): string {
+    const raw = (runtimeVersion || '').trim();
+    if (!raw || !/^[a-z0-9][a-z0-9._:/-]{0,100}$/i.test(raw)) {
+      return 'node:20-alpine';
+    }
+    const lower = raw.toLowerCase();
+    const [repoPart, tagPart] = lower.split(':');
+    const tag = tagPart || '';
+
+    if (repoPart === 'python') {
+      return tag
+        ? tag.includes('alpine') || tag.includes('slim')
+          ? raw
+          : `python:${tag}-slim`
+        : 'python:3.12-slim';
+    }
+    if (repoPart === 'php') {
+      return tag
+        ? tag.includes('alpine') || tag.includes('cli')
+          ? raw
+          : `php:${tag}-cli-alpine`
+        : 'php:8.3-cli-alpine';
+    }
+    if (repoPart === 'java') {
+      const jdkVer = tag || '21';
+      return `eclipse-temurin:${jdkVer.replace(/-jdk|-jre|-alpine/g, '')}-jre-alpine`;
+    }
+    if (repoPart === 'dotnet') {
+      const netVer = (tag || '8.0').replace(/-alpine/g, '');
+      return `mcr.microsoft.com/dotnet/aspnet:${netVer}-alpine`;
+    }
+    if (repoPart === 'go' || repoPart === 'golang') {
+      const goVer = tag || '1.23';
+      return `golang:${goVer.replace(/-alpine/g, '')}-alpine`;
+    }
+    if (repoPart === 'node') {
+      return tag
+        ? tag.includes('-')
+          ? raw
+          : `node:${tag}-alpine`
+        : 'node:20-alpine';
+    }
+    return raw;
+  }
+
+  private ensureVolumeHostPath(vol: { id: string; hostPath?: string | null }) {
+    const hostPath =
+      vol.hostPath || path.resolve(this.computeRoot, 'volumes', vol.id);
+    fs.mkdirSync(hostPath, { recursive: true });
+    return hostPath;
+  }
+
+  private buildVolumeFlags(
+    volumes: Array<{ id: string; hostPath?: string | null; mountPath: string }>,
+  ): string[] {
+    const flags: string[] = [];
+    for (const vol of volumes) {
+      const hostPath = this.ensureVolumeHostPath(vol).replace(/\\/g, '/');
+      const mountPath = this.normalizeSafeMountPath(vol.mountPath);
+      flags.push('-v', `${hostPath}:${mountPath}`);
+    }
+    return flags;
+  }
+
+  private async prepareAttachableVolume(
+    volumeId: string,
+    organizationId: string | undefined,
+    overrideMountPath?: string,
+  ) {
+    const volume = this.assertWorkspaceRecord(
+      await this.prisma.persistentVolume.findUnique({
+        where: { id: volumeId },
+      }),
+      organizationId,
+      'Persistent volume',
+    );
+    if (volume.attachedTo) {
+      throw new BadRequestException(
+        `Volume '${volume.name}' is already attached to ${volume.attachedTo}. Detach it first.`,
+      );
+    }
+    const mountPath = this.normalizeSafeMountPath(
+      overrideMountPath || volume.mountPath,
+    );
+    const hostPath = this.ensureVolumeHostPath(volume);
+    return { volume, mountPath, hostPath };
+  }
+
+  private async launchPodContainer(
+    pod: {
+      id: string;
+      cpuLimit: number;
+      memoryMb: number;
+      runtime: string;
+    },
+    volumeFlags: string[],
+  ): Promise<string> {
+    const containerName = `semay-pod-${pod.id}`;
+    const run = await this.docker(
+      [
+        'run',
+        '-d',
+        '--name',
+        containerName,
+        '--cpus',
+        String(pod.cpuLimit),
+        '--memory',
+        `${pod.memoryMb}m`,
+        '--memory-swap',
+        `${pod.memoryMb}m`,
+        '--pids-limit',
+        '128',
+        '--cap-drop=ALL',
+        '--security-opt=no-new-privileges:true',
+        ...volumeFlags,
+        pod.runtime,
+        'sh',
+        '-c',
+        'tail -f /dev/null',
+      ],
+      120000,
+    );
+    if (run.code !== 0) {
+      throw new Error(
+        (run.stderr || run.stdout || `docker exited ${run.code}`).trim(),
+      );
+    }
+    return run.stdout.trim() || containerName;
+  }
+
+  private async launchWorkerContainer(
+    worker: { id: string; command: string },
+    runtimeImage: string,
+    volumeFlags: string[],
+    workspaceDir: string | null,
+  ): Promise<void> {
+    const containerName = `semay-worker-${worker.id}`;
+    const run = await this.docker(
+      [
+        'run',
+        '-d',
+        '--name',
+        containerName,
+        '--cpus',
+        '0.5',
+        '--memory',
+        '512m',
+        '--memory-swap',
+        '512m',
+        '--pids-limit',
+        '128',
+        '--cap-drop=ALL',
+        '--security-opt=no-new-privileges:true',
+        '--restart',
+        'unless-stopped',
+        ...(workspaceDir
+          ? ['-v', `${workspaceDir.replace(/\\/g, '/')}:/app`, '-w', '/app']
+          : []),
+        ...volumeFlags,
+        runtimeImage,
+        'sh',
+        '-c',
+        worker.command,
+      ],
+      120000,
+    );
+    if (run.code !== 0) {
+      throw new Error(
+        (run.stderr || run.stdout || `docker exited ${run.code}`).trim(),
+      );
+    }
+  }
+
   async createPod(
     organizationId: string | undefined,
-    dto: { name: string; runtime?: string; ttlMinutes?: number },
+    dto: {
+      name: string;
+      runtime?: string;
+      ttlMinutes?: number;
+      volumeId?: string;
+      mountPath?: string;
+    },
   ) {
     this.ensureComputeRoot();
+    const volSpec = dto.volumeId
+      ? await this.prepareAttachableVolume(
+          dto.volumeId,
+          organizationId,
+          dto.mountPath,
+        )
+      : null;
+
     const ttl = Math.min(Math.max(dto.ttlMinutes || 60, 10), 1440);
     const pod = await this.prisma.cloudPod.create({
       data: {
@@ -1494,39 +1932,31 @@ export class PlatformService {
     });
 
     const containerName = `semay-pod-${pod.id}`;
+    const volumeFlags = volSpec
+      ? this.buildVolumeFlags([
+          {
+            id: volSpec.volume.id,
+            hostPath: volSpec.hostPath,
+            mountPath: volSpec.mountPath,
+          },
+        ])
+      : [];
+
     try {
-      const run = await this.docker(
-        [
-          'run',
-          '-d',
-          '--name',
-          containerName,
-          '--cpus',
-          String(pod.cpuLimit),
-          '--memory',
-          `${pod.memoryMb}m`,
-          '--memory-swap',
-          `${pod.memoryMb}m`,
-          '--pids-limit',
-          '128',
-          '--cap-drop=ALL',
-          '--security-opt=no-new-privileges:true',
-          pod.runtime,
-          'sh',
-          '-c',
-          'tail -f /dev/null',
-        ],
-        120000,
-      );
-      if (run.code !== 0) {
-        throw new Error(
-          (run.stderr || run.stdout || `docker exited ${run.code}`).trim(),
-        );
+      const containerId = await this.launchPodContainer(pod, volumeFlags);
+      if (volSpec) {
+        await this.prisma.persistentVolume.update({
+          where: { id: volSpec.volume.id },
+          data: {
+            attachedTo: `pod:${pod.id}`,
+            mountPath: volSpec.mountPath,
+            hostPath: volSpec.hostPath,
+          },
+        });
       }
-      const containerId = run.stdout.trim();
       return await this.prisma.cloudPod.update({
         where: { id: pod.id },
-        data: { containerId: containerId || containerName, status: 'RUNNING' },
+        data: { containerId, status: 'RUNNING' },
       });
     } catch (err: any) {
       await this.removeContainer(containerName);
@@ -1545,12 +1975,13 @@ export class PlatformService {
   ) {
     this.ensureComputeRoot();
     const sizeGb = Math.min(Math.max(dto.sizeGb || 10, 1), 500);
+    const mountPath = this.normalizeSafeMountPath(dto.mountPath);
     const volume = await this.prisma.persistentVolume.create({
       data: {
         organizationId: organizationId ?? null,
         name: dto.name.trim(),
         sizeGb,
-        mountPath: dto.mountPath || '/data',
+        mountPath,
         hostPath: null,
       },
     });
@@ -1578,7 +2009,13 @@ export class PlatformService {
   async createWorker(
     userId: string,
     organizationId: string | undefined,
-    dto: { projectId: string; name: string; command: string },
+    dto: {
+      projectId: string;
+      name: string;
+      command: string;
+      volumeId?: string;
+      mountPath?: string;
+    },
   ) {
     this.ensureComputeRoot();
     const project = await this.prisma.project.findFirst({
@@ -1589,6 +2026,14 @@ export class PlatformService {
 
     const command = dto.command.trim();
     if (!command) throw new BadRequestException('Command is required.');
+
+    const volSpec = dto.volumeId
+      ? await this.prepareAttachableVolume(
+          dto.volumeId,
+          organizationId,
+          dto.mountPath,
+        )
+      : null;
 
     // Put the project code on disk so the worker container can run it.
     let workspaceDir: string | null = null;
@@ -1618,47 +2063,33 @@ export class PlatformService {
     });
 
     const containerName = `semay-worker-${worker.id}`;
-    const runtimeImage =
-      project.runtimeVersion &&
-      /^[a-z0-9][a-z0-9._:/-]{0,100}$/i.test(project.runtimeVersion)
-        ? project.runtimeVersion.includes('alpine')
-          ? project.runtimeVersion
-          : `${project.runtimeVersion}-alpine`
-        : 'node:20-alpine';
+    const runtimeImage = this.resolveWorkerImage(project.runtimeVersion);
+    const volumeFlags = volSpec
+      ? this.buildVolumeFlags([
+          {
+            id: volSpec.volume.id,
+            hostPath: volSpec.hostPath,
+            mountPath: volSpec.mountPath,
+          },
+        ])
+      : [];
 
     try {
-      const run = await this.docker(
-        [
-          'run',
-          '-d',
-          '--name',
-          containerName,
-          '--cpus',
-          '0.5',
-          '--memory',
-          '512m',
-          '--memory-swap',
-          '512m',
-          '--pids-limit',
-          '128',
-          '--cap-drop=ALL',
-          '--security-opt=no-new-privileges:true',
-          '--restart',
-          'unless-stopped',
-          ...(workspaceDir
-            ? ['-v', `${workspaceDir.replace(/\\/g, '/')}:/app`, '-w', '/app']
-            : []),
-          runtimeImage,
-          'sh',
-          '-c',
-          command,
-        ],
-        120000,
+      await this.launchWorkerContainer(
+        worker,
+        runtimeImage,
+        volumeFlags,
+        workspaceDir,
       );
-      if (run.code !== 0) {
-        throw new Error(
-          (run.stderr || run.stdout || `docker exited ${run.code}`).trim(),
-        );
+      if (volSpec) {
+        await this.prisma.persistentVolume.update({
+          where: { id: volSpec.volume.id },
+          data: {
+            attachedTo: `worker:${worker.id}`,
+            mountPath: volSpec.mountPath,
+            hostPath: volSpec.hostPath,
+          },
+        });
       }
       return await this.prisma.backgroundWorker.update({
         where: { id: worker.id },
@@ -1675,6 +2106,168 @@ export class PlatformService {
     }
   }
 
+  private async remountComputeTarget(
+    target: string,
+    organizationId: string | undefined,
+  ) {
+    const scope = this.orgWhere(organizationId);
+    const volumes = await this.prisma.persistentVolume.findMany({
+      where: { ...scope, attachedTo: target },
+    });
+    const flags = this.buildVolumeFlags(volumes);
+
+    if (target.startsWith('pod:')) {
+      const podId = target.slice(4);
+      const pod = await this.prisma.cloudPod.findUnique({
+        where: { id: podId },
+      });
+      if (!pod || pod.status !== 'RUNNING') return;
+      await this.removeContainer(pod.containerId || `semay-pod-${pod.id}`);
+      const containerId = await this.launchPodContainer(pod, flags);
+      await this.prisma.cloudPod.update({
+        where: { id: pod.id },
+        data: { containerId, status: 'RUNNING' },
+      });
+    } else if (target.startsWith('worker:')) {
+      const workerId = target.slice(7);
+      const worker = await this.prisma.backgroundWorker.findUnique({
+        where: { id: workerId },
+      });
+      if (!worker || worker.status !== 'RUNNING') return;
+      const project = await this.prisma.project.findUnique({
+        where: { id: worker.projectId },
+        include: { owner: { include: { accounts: true } } },
+      });
+      const runtimeImage = this.resolveWorkerImage(project?.runtimeVersion);
+      let workspaceDir: string | null = null;
+      if (
+        project?.repositoryUrl &&
+        typeof this.qualityChecks?.prepareWorkerWorkspace === 'function'
+      ) {
+        workspaceDir = await this.qualityChecks
+          .prepareWorkerWorkspace(project)
+          .catch(() => null);
+      }
+      await this.removeContainer(`semay-worker-${worker.id}`);
+      await this.launchWorkerContainer(
+        worker,
+        runtimeImage,
+        flags,
+        workspaceDir,
+      );
+    }
+  }
+
+  async attachVolume(
+    userId: string,
+    organizationId: string | undefined,
+    volumeId: string,
+    dto: {
+      targetKind: 'pod' | 'worker' | 'project';
+      targetId: string;
+      mountPath?: string;
+    },
+  ) {
+    this.ensureComputeRoot();
+    const { volume, mountPath, hostPath } = await this.prepareAttachableVolume(
+      volumeId,
+      organizationId,
+      dto.mountPath,
+    );
+
+    const target = `${dto.targetKind}:${dto.targetId}`;
+
+    if (dto.targetKind === 'pod') {
+      const pod = this.assertWorkspaceRecord(
+        await this.prisma.cloudPod.findUnique({ where: { id: dto.targetId } }),
+        organizationId,
+        'Cloud pod',
+      );
+      if (pod.status !== 'RUNNING') {
+        throw new BadRequestException('Cloud pod is not currently running.');
+      }
+      if (new Date(pod.expiresAt).getTime() <= Date.now()) {
+        throw new BadRequestException('Cloud pod has expired.');
+      }
+    } else if (dto.targetKind === 'worker') {
+      const worker = this.assertWorkspaceRecord(
+        await this.prisma.backgroundWorker.findUnique({
+          where: { id: dto.targetId },
+        }),
+        organizationId,
+        'Background worker',
+      );
+      if (worker.status !== 'RUNNING') {
+        throw new BadRequestException(
+          'Background worker is not currently running.',
+        );
+      }
+    } else {
+      const project = await this.prisma.project.findFirst({
+        where: { id: dto.targetId, ...workspaceWhere(userId, organizationId) },
+        select: { id: true },
+      });
+      if (!project) throw new NotFoundException('Project not found');
+    }
+
+    const updated = await this.prisma.persistentVolume.update({
+      where: { id: volume.id },
+      data: { attachedTo: target, mountPath, hostPath },
+    });
+
+    if (dto.targetKind === 'pod' || dto.targetKind === 'worker') {
+      try {
+        await this.remountComputeTarget(target, organizationId);
+      } catch (err: any) {
+        await this.prisma.persistentVolume
+          .update({
+            where: { id: volume.id },
+            data: { attachedTo: null },
+          })
+          .catch(() => {});
+        throw new BadRequestException(
+          `Failed to mount volume into ${dto.targetKind}: ${err?.message || err}`,
+        );
+      }
+    }
+
+    return {
+      attached: true,
+      volume: updated,
+      dockerMount: `${hostPath.replace(/\\/g, '/')}:${mountPath}`,
+    };
+  }
+
+  async detachVolume(organizationId: string | undefined, volumeId: string) {
+    const volume = this.assertWorkspaceRecord(
+      await this.prisma.persistentVolume.findUnique({
+        where: { id: volumeId },
+      }),
+      organizationId,
+      'Persistent volume',
+    );
+    const previousTarget = volume.attachedTo;
+    if (!previousTarget) {
+      return { detached: true, previousTarget: null, volume };
+    }
+
+    const updated = await this.prisma.persistentVolume.update({
+      where: { id: volume.id },
+      data: { attachedTo: null },
+    });
+
+    if (
+      previousTarget.startsWith('pod:') ||
+      previousTarget.startsWith('worker:')
+    ) {
+      await this.remountComputeTarget(previousTarget, organizationId).catch(
+        () => {},
+      );
+    }
+
+    return { detached: true, previousTarget, volume: updated };
+  }
+
   async deleteCompute(kind: string, id: string, organizationId?: string) {
     if (kind === 'pod') {
       const pod = this.assertWorkspaceRecord(
@@ -1684,6 +2277,12 @@ export class PlatformService {
       );
       if (pod.containerId) await this.removeContainer(pod.containerId);
       else await this.removeContainer(`semay-pod-${id}`);
+      await this.prisma.persistentVolume
+        .updateMany({
+          where: { ...this.orgWhere(organizationId), attachedTo: `pod:${id}` },
+          data: { attachedTo: null },
+        })
+        .catch(() => {});
       await this.prisma.cloudPod.delete({ where: { id } }).catch(() => {});
     } else if (kind === 'volume') {
       const volume = this.assertWorkspaceRecord(
@@ -1691,6 +2290,11 @@ export class PlatformService {
         organizationId,
         'Persistent volume',
       );
+      if (volume.attachedTo) {
+        throw new BadRequestException(
+          `Volume '${volume.name}' is attached to ${volume.attachedTo}. Detach it before deleting.`,
+        );
+      }
       const hostPath =
         volume.hostPath || path.resolve(this.computeRoot, 'volumes', id);
       try {
@@ -1706,6 +2310,15 @@ export class PlatformService {
         'Background worker',
       );
       await this.removeContainer(`semay-worker-${id}`);
+      await this.prisma.persistentVolume
+        .updateMany({
+          where: {
+            ...this.orgWhere(organizationId),
+            attachedTo: `worker:${id}`,
+          },
+          data: { attachedTo: null },
+        })
+        .catch(() => {});
       if (worker.pid) {
         try {
           if (process.platform === 'win32') {

@@ -6,6 +6,7 @@ import { ConsoleShell } from "../../components/console/ConsoleShell";
 import { PageContainer } from "../../components/console/PageContainer";
 import { PageHeader } from "../../components/console/PageHeader";
 import { api, getApiErrorMessage } from "../../lib/api";
+import { useOrgRole } from "../../hooks/useOrgRole";
 
 interface ToggleItem {
   id: string;
@@ -90,6 +91,7 @@ function ToggleRow({
 }
 
 export default function FeatureTogglesPage() {
+  const { canMutate } = useOrgRole();
   const [projects, setProjects] = useState<Array<{ id: string; name: string }>>([]);
   const [toggles, setToggles] = useState<ToggleItem[]>([]);
   const [projectId, setProjectId] = useState("");
@@ -201,47 +203,49 @@ if (toggles["${exampleKey}"]) {
           </div>
         )}
 
-        <form
-          onSubmit={handleCreate}
-          className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 flex flex-wrap items-center gap-2.5"
-        >
-          <select
-            value={projectId}
-            onChange={(e) => setProjectId(e.target.value)}
-            className="h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)]"
+        {canMutate && (
+          <form
+            onSubmit={handleCreate}
+            className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 flex flex-wrap items-center gap-2.5"
           >
-            {projects.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-          <input
-            type="text"
-            required
-            value={key}
-            onChange={(e) => setKey(e.target.value)}
-            placeholder="new-checkout-ui"
-            className="flex-1 min-w-[180px] h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
-          />
-          <label className="inline-flex items-center gap-2 text-xs text-[var(--text-secondary)]">
-            <span>Rollout {rolloutPercent}%</span>
+            <select
+              value={projectId}
+              onChange={(e) => setProjectId(e.target.value)}
+              className="h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)]"
+            >
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
             <input
-              type="range"
-              min={0}
-              max={100}
-              value={rolloutPercent}
-              onChange={(e) => setRolloutPercent(Number(e.target.value))}
+              type="text"
+              required
+              value={key}
+              onChange={(e) => setKey(e.target.value)}
+              placeholder="new-checkout-ui"
+              className="flex-1 min-w-[180px] h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
             />
-          </label>
-          <button
-            type="submit"
-            className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-md semay-btn-primary text-xs font-semibold"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Add Toggle</span>
-          </button>
-        </form>
+            <label className="inline-flex items-center gap-2 text-xs text-[var(--text-secondary)]">
+              <span>Rollout {rolloutPercent}%</span>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={rolloutPercent}
+                onChange={(e) => setRolloutPercent(Number(e.target.value))}
+              />
+            </label>
+            <button
+              type="submit"
+              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-md semay-btn-primary text-xs font-semibold"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Add Toggle</span>
+            </button>
+          </form>
+        )}
 
         <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] divide-y divide-[var(--border-hairline)]">
           {toggles.length === 0 ? (

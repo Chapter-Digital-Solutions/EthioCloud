@@ -169,7 +169,7 @@ export function HorizontalTourSection() {
                   Customer accounts, orders, and uploaded files live in a private, encrypted vault right next to your server, with automatic daily backups.
                 </p>
                 <div className="font-mono text-[11px] sm:text-xs text-[#10B981] pt-1">
-                  PostgreSQL 16 &amp; MongoDB 7 · MinIO S3 Storage · Daily Backups
+                  PostgreSQL 16 &amp; MongoDB 7 · MinIO S3 Storage · Backup &amp; Restore
                 </div>
               </div>
             </motion.div>

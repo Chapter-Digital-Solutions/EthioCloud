@@ -21,7 +21,9 @@ import { resolveJwtSecret } from '../common/config/secrets';
       useFactory: () => ({
         secret: resolveJwtSecret(),
         signOptions: {
-          expiresIn: (process.env.JWT_ACCESS_EXPIRES_IN || '15m') as any,
+          expiresIn: (process.env.JWT_ACCESS_EXPIRES_IN ||
+            process.env.JWT_EXPIRES_IN ||
+            '15m') as any,
         },
       }),
     }),

@@ -51,6 +51,9 @@ export function SettingsSecurityTab({
   const [twoFaMsg, setTwoFaMsg] = useState("");
   const [twoFaErr, setTwoFaErr] = useState("");
   const [copiedCodes, setCopiedCodes] = useState(false);
+  const [showDisable2fa, setShowDisable2fa] = useState(false);
+  const [disableCode, setDisableCode] = useState("");
+  const [disablePassword, setDisablePassword] = useState("");
 
   // Active sessions
   const [sessions, setSessions] = useState<SessionRecord[]>([]);
@@ -151,13 +154,23 @@ export function SettingsSecurityTab({
     }
   };
 
-  const handleDisable2fa = async () => {
-    if (!confirm("Disable Two-Factor Authentication on your account?")) return;
+  const handleDisable2fa = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!disableCode.trim() && !disablePassword) {
+      setTwoFaErr("Enter a 6-digit 2FA/backup code or your current password.");
+      return;
+    }
     setTwoFaBusy(true);
     setTwoFaErr("");
     try {
-      await api.post("/auth/2fa/disable");
+      await api.post("/auth/2fa/disable", {
+        ...(disableCode.trim() ? { code: disableCode.trim() } : {}),
+        ...(disablePassword ? { password: disablePassword } : {}),
+      });
       setBackupCodes([]);
+      setShowDisable2fa(false);
+      setDisableCode("");
+      setDisablePassword("");
       setTwoFaMsg("Two-Factor Authentication disabled.");
       await onRefresh();
     } catch (err: any) {
@@ -282,7 +295,7 @@ export function SettingsSecurityTab({
                     </>
                   ) : (
                     <a
-                      href={`${API_URL}/auth/${provider.toLowerCase()}?next=/settings`}
+                      href={`${API_URL}/auth/${provider.toLowerCase()}?mode=link&next=${encodeURIComponent("/settings?tab=security")}`}
                       className="text-[#0EA5E9] hover:underline"
                     >
                       Connect
@@ -401,15 +414,66 @@ export function SettingsSecurityTab({
           </div>
         )}
 
-        {profile.twoFactorEnabled && (
+        {profile.twoFactorEnabled && !showDisable2fa && (
           <button
             type="button"
             disabled={twoFaBusy}
-            onClick={handleDisable2fa}
+            onClick={() => {
+              setTwoFaErr("");
+              setShowDisable2fa(true);
+            }}
             className="h-8 px-3 rounded-md border border-red-500/40 text-xs font-medium text-red-400 hover:bg-red-500/10"
           >
             Disable 2FA
           </button>
+        )}
+
+        {profile.twoFactorEnabled && showDisable2fa && (
+          <form
+            onSubmit={handleDisable2fa}
+            className="rounded-md border border-red-500/30 bg-[var(--bg-canvas)] p-4 space-y-3"
+          >
+            <p className="text-xs text-[var(--text-secondary)]">
+              Confirm disabling 2FA with an authenticator/backup code
+              {profile.hasPassword ? " or your current password" : ""}:
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                value={disableCode}
+                onChange={(e) => setDisableCode(e.target.value)}
+                placeholder="6-digit TOTP or backup code"
+                className="h-8 w-44 px-2.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono text-xs text-[var(--text-primary)]"
+              />
+              {profile.hasPassword && (
+                <input
+                  type="password"
+                  value={disablePassword}
+                  onChange={(e) => setDisablePassword(e.target.value)}
+                  placeholder="Or current password"
+                  className="h-8 w-44 px-2.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)]"
+                />
+              )}
+              <button
+                type="submit"
+                disabled={twoFaBusy}
+                className="h-8 px-3 rounded border border-red-500/50 bg-red-500/15 text-xs font-semibold text-red-300 hover:bg-red-500/25 disabled:opacity-50"
+              >
+                {twoFaBusy ? "Disabling..." : "Confirm Disable"}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowDisable2fa(false);
+                  setDisableCode("");
+                  setDisablePassword("");
+                }}
+                className="h-8 px-3 rounded border border-[var(--border-hairline)] text-xs text-[var(--text-muted)]"
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
         )}
 
         {activeOrg && (

@@ -176,4 +176,22 @@ describe('ApiKeysService & Scoped JwtAuthGuard', () => {
       ),
     ).resolves.toBe(true);
   });
+
+  it('rejects expired smy_live_ API keys with UnauthorizedException', async () => {
+    const expired = await service.createKey(
+      'org-1',
+      'user-1',
+      'Short-lived CI Key',
+      ['projects:read'],
+      1,
+    );
+    const stored = Object.values(keysStore).find((k) => k.id === expired.id);
+    stored.expiresAt = new Date(Date.now() - 60_000);
+
+    await expect(
+      guard.canActivate(
+        mockHttp(`Bearer ${expired.rawKey}`, 'GET', '/api/v1/projects'),
+      ),
+    ).rejects.toThrow(UnauthorizedException);
+  });
 });

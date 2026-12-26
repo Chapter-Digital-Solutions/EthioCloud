@@ -35,7 +35,7 @@ const PLANS = [
     etb: 450,
     compute: 270,
     data: 180,
-    note: "5 Services · Managed PG/Mongo · 20GB S3",
+    note: "10 Services · 5 DBs · 20GB S3",
   },
   {
     id: "pro",
@@ -43,7 +43,7 @@ const PLANS = [
     etb: 1800,
     compute: 1100,
     data: 700,
-    note: "Unlimited Services · Daily Backups · 100GB S3",
+    note: "50 Services · 20 DBs · 100GB S3",
   },
 ];
 
@@ -91,7 +91,7 @@ export function EtbEconomicsSection() {
                   </li>
                   <li className="flex items-center gap-2">
                     <X className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-                    <span>180ms+ overseas DB latency</span>
+                    <span>Overseas DB latency and USD bills</span>
                   </li>
                 </ul>
               </div>
@@ -111,7 +111,7 @@ export function EtbEconomicsSection() {
                   </li>
                   <li className="flex items-center gap-2">
                     <Check className="w-3.5 h-3.5 text-[#10B981] shrink-0" />
-                    <span>Sub-4ms Addis Ababa Edge peering</span>
+                    <span>Runs in Addis Ababa, Ethiopia</span>
                   </li>
                 </ul>
               </div>

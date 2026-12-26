@@ -28,9 +28,9 @@ export function SystemSummaryReport({ metrics: initialMetrics, loading: initialL
   const [loading, setLoading] = useState(initialLoading);
   const [transitioning, setTransitioning] = useState(false);
 
-  // Sync when parent finishes its initial load
+  // Sync when parent finishes its initial load (even if initialMetrics is null)
   useEffect(() => {
-    if (initialMetrics && !initialLoading) {
+    if (!initialLoading) {
       setMetrics(initialMetrics);
       setLoading(false);
     }

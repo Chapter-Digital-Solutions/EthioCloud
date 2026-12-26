@@ -20,9 +20,11 @@ const FULL_ACCESS_SCOPES = [
   "projects:read",
   "projects:deploy",
   "databases:read",
+  "databases:write",
+  "storage:read",
   "storage:write",
 ];
-const READ_ONLY_SCOPES = ["projects:read", "databases:read"];
+const READ_ONLY_SCOPES = ["projects:read", "databases:read", "storage:read"];
 
 export function SettingsApiKeysTab() {
   const { canMutate } = useOrgRole();

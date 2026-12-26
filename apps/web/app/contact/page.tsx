@@ -8,9 +8,7 @@ import { api } from "../../lib/api";
 
 const channels = [
   { icon: "📧", label: "Email", value: "support@semay.et" },
-  { icon: "💬", label: "Live Chat", value: "Available 9am – 6pm EAT" },
-  { icon: "📍", label: "Office", value: "Bole, Addis Ababa, Ethiopia" },
-  { icon: "🌐", label: "Platform", value: "status.semay.et" },
+  { icon: "📍", label: "Location", value: "Addis Ababa, Ethiopia" },
 ];
 
 export default function Contact() {
@@ -59,7 +57,7 @@ export default function Contact() {
           </span>
           <h1 className="text-4xl font-extrabold text-[var(--text-primary)]">How can we help?</h1>
           <p className="text-[var(--text-muted)] text-lg">
-            Our team typically responds within one business day.
+            Send a message and we will reply by email.
           </p>
         </div>
       </section>
@@ -82,15 +80,15 @@ export default function Contact() {
             </div>
 
             <div className="bg-[#0EA5E9]/10 rounded-2xl border border-[#0EA5E9]/25 p-6">
-              <h3 className="font-bold text-[var(--text-primary)] mb-2">Enterprise Support</h3>
+              <h3 className="font-bold text-[var(--text-primary)] mb-2">Support</h3>
               <p className="text-sm text-[var(--text-muted)] leading-relaxed">
-                Looking for dedicated support, custom SLAs, or an onboarding engineer? Talk to our sales team.
+                Have a question about the platform or your workspace? Use the form to send a message. We reply by email.
               </p>
               <a
-                href="mailto:sales@semay.et"
+                href="mailto:support@semay.et"
                 className="inline-block mt-4 text-sm font-semibold text-[#0EA5E9] hover:underline"
               >
-                Contact Sales →
+                Email support →
               </a>
             </div>
           </div>
@@ -101,8 +99,8 @@ export default function Contact() {
               {sent ? (
                 <div className="text-center py-12 space-y-4">
                   <CheckCircle2 className="w-12 h-12 text-[#10B981] mx-auto" />
-                  <h2 className="text-xl font-bold text-[var(--text-primary)]">Message Sent!</h2>
-                  <p className="text-[var(--text-muted)] text-sm">We&apos;ll get back to you within one business day.</p>
+                  <h2 className="text-xl font-bold text-[var(--text-primary)]">Message sent</h2>
+                  <p className="text-[var(--text-muted)] text-sm">We will get back to you by email.</p>
                   <Button variant="secondary" onClick={() => setSent(false)}>Send another</Button>
                 </div>
               ) : (

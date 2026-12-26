@@ -125,8 +125,13 @@ export class OrganizationsController {
   }
 
   @Post(':id/leave')
+  @OrgFromParam('id')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
   leaveOrg(@Request() req: any, @Param('id') id: string) {
-    return this.orgsService.leaveOrganization(id, req.user.id);
+    return this.orgsService.leaveOrganization(
+      this.resolveScopedOrgId(req, id),
+      req.user.id,
+    );
   }
 
   @Delete(':id')

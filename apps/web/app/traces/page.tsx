@@ -7,6 +7,7 @@ import { PageContainer } from "../../components/console/PageContainer";
 import { PageHeader } from "../../components/console/PageHeader";
 import { api, getApiErrorMessage } from "../../lib/api";
 import { formatRelativeTime } from "../../lib/format";
+import { useOrgRole } from "../../hooks/useOrgRole";
 
 interface TraceSpan {
   name: string;
@@ -34,6 +35,7 @@ function statusTone(code: number) {
 }
 
 export default function RequestTracesPage() {
+  const { canMutate } = useOrgRole();
   const [projects, setProjects] = useState<Array<{ id: string; name: string }>>([]);
   const [traces, setTraces] = useState<TraceItem[]>([]);
   const [projectId, setProjectId] = useState("");

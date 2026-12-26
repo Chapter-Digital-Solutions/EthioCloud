@@ -185,4 +185,36 @@ describe('Multi-Runtime Detection, Validation & Dockerfile Generation', () => {
       ),
     ).not.toThrow();
   });
+
+  it('includes pdo_pgsql + redis in PHP Dockerfile and guards Java Gradle JAR selection against missing target/ and gradle-wrapper.jar', () => {
+    const phpDir = path.join(tmpRoot, 'php-pg');
+    fs.mkdirSync(phpDir);
+    fs.writeFileSync(path.join(phpDir, 'index.php'), '<?php echo "hi";');
+
+    const phpDf = generateRuntimeDockerfile(
+      { framework: 'php', runtimeVersion: 'php:8.3' },
+      phpDir,
+      8080,
+      'php',
+    );
+    expect(phpDf).toContain('libpq-dev');
+    expect(phpDf).toContain('pdo_pgsql');
+    expect(phpDf).toContain('redis');
+
+    const gradleDir = path.join(tmpRoot, 'gradle-app');
+    fs.mkdirSync(path.join(gradleDir, 'gradle', 'wrapper'), {
+      recursive: true,
+    });
+    fs.writeFileSync(path.join(gradleDir, 'build.gradle'), 'plugins {}');
+    fs.writeFileSync(path.join(gradleDir, 'gradlew'), '#!/bin/sh\n');
+
+    const javaDf = generateRuntimeDockerfile(
+      { framework: 'springboot', runtimeVersion: 'java:21' },
+      gradleDir,
+      8080,
+      'java',
+    );
+    expect(javaDf).toContain('[ -d "$d" ]');
+    expect(javaDf).toContain('! -path "*/gradle/wrapper/*"');
+  });
 });

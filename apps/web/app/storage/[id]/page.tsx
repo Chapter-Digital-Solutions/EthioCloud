@@ -157,7 +157,7 @@ export default function BucketExplorer({ params }: { params: Promise<{ id: strin
 
   if (loading) {
     return (
-      <div className="min-h-screen flex flex-col justify-center items-center bg-[var(--bg-canvas)] text-white">
+      <div className="min-h-screen flex flex-col justify-center items-center bg-[var(--bg-canvas)] text-[var(--text-primary)]">
         <div className="w-10 h-10 rounded-full border-2 border-blue-500/20 border-t-blue-500 animate-spin" />
         <p className="mt-4 text-xs font-semibold text-[var(--text-muted)] tracking-wider">
           Loading bucket explorer...
@@ -382,7 +382,7 @@ export default function BucketExplorer({ params }: { params: Promise<{ id: strin
                   {bucket.secretKey && (
                     <button
                       onClick={() => setShowSecret(!showSecret)}
-                      className="text-[var(--text-muted)] hover:text-white"
+                      className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                       title={showSecret ? "Hide Secrets" : "Reveal Secrets"}
                     >
                       {showSecret ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}

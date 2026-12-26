@@ -2,6 +2,8 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  OnModuleInit,
+  OnModuleDestroy,
   Optional,
   Logger,
 } from '@nestjs/common';
@@ -64,9 +66,11 @@ const DEFAULT_ENGINE_VERSION: Record<string, string> = {
 };
 
 @Injectable()
-export class DatabasesService {
+export class DatabasesService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(DatabasesService.name);
   private s3: S3Client;
+  private backupTimer: NodeJS.Timeout | null = null;
+  private isRunningAutoBackups = false;
 
   constructor(
     private prisma: PrismaService,
@@ -96,6 +100,78 @@ export class DatabasesService {
       },
       forcePathStyle: true,
     });
+  }
+
+  onModuleInit() {
+    if (
+      process.env.NODE_ENV === 'test' ||
+      process.env.JEST_WORKER_ID !== undefined ||
+      process.env.DB_AUTO_BACKUP_ENABLED === 'false'
+    ) {
+      return;
+    }
+    const intervalMinutes = Math.max(
+      15,
+      Number(process.env.DB_AUTO_BACKUP_INTERVAL_MINUTES || 1440),
+    );
+    this.backupTimer = setInterval(() => {
+      this.runScheduledDatabaseBackups().catch((err) =>
+        this.logger.warn(`Scheduled DB backup tick failed: ${err?.message}`),
+      );
+    }, intervalMinutes * 60_000);
+    this.backupTimer.unref?.();
+  }
+
+  onModuleDestroy() {
+    if (this.backupTimer) {
+      clearInterval(this.backupTimer);
+      this.backupTimer = null;
+    }
+  }
+
+  async runScheduledDatabaseBackups() {
+    if (this.isRunningAutoBackups) return;
+    this.isRunningAutoBackups = true;
+    try {
+      const staleBefore = new Date(Date.now() - 23 * 60 * 60 * 1000);
+      const candidates = await this.prisma.databaseInstance.findMany({
+        where: {
+          status: 'ACTIVE',
+          containerId: { not: null },
+          OR: [{ lastBackupAt: null }, { lastBackupAt: { lt: staleBefore } }],
+        },
+        select: { id: true, ownerId: true, organizationId: true, name: true },
+        take: 25,
+      });
+      const retention = Math.max(1, Number(process.env.DB_BACKUP_RETENTION || 7));
+      for (const db of candidates) {
+        try {
+          await this.createBackup(
+            db.ownerId,
+            db.id,
+            db.organizationId ?? undefined,
+          );
+          const allBackups = await this.prisma.databaseBackup.findMany({
+            where: { databaseId: db.id },
+            orderBy: { createdAt: 'desc' },
+          });
+          for (const stale of allBackups.slice(retention)) {
+            await this.deleteBackup(
+              db.ownerId,
+              db.id,
+              stale.id,
+              db.organizationId ?? undefined,
+            ).catch(() => {});
+          }
+        } catch (err: any) {
+          this.logger.warn(
+            `Scheduled backup skipped for database ${db.name}: ${err?.message}`,
+          );
+        }
+      }
+    } finally {
+      this.isRunningAutoBackups = false;
+    }
   }
 
   private execDocker(command: string): Promise<string> {
@@ -131,18 +207,48 @@ export class DatabasesService {
 
   private execDockerArgsBuffer(args: string[]): Promise<Buffer> {
     return new Promise((resolve, reject) => {
-      execFile(
-        'docker',
-        args,
-        { encoding: 'buffer', maxBuffer: 64 * 1024 * 1024, timeout: 60_000 },
-        (err, stdout, stderr) => {
-          if (err) {
-            const msg = stderr?.toString('utf8').trim() || err.message;
-            return reject(new Error(msg || 'Docker command failed'));
-          }
-          resolve(Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout));
-        },
-      );
+      const child = spawn('docker', args, {
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      const chunks: Buffer[] = [];
+      let totalBytes = 0;
+      const maxBytes = 512 * 1024 * 1024; // 512 MiB stream ceiling
+      let errText = '';
+      const timer = setTimeout(() => {
+        child.kill();
+        reject(new Error('Docker dump command timed out'));
+      }, 180_000);
+
+      child.stdout?.on('data', (chunk) => {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        totalBytes += buf.length;
+        if (totalBytes > maxBytes) {
+          clearTimeout(timer);
+          child.kill();
+          reject(new Error('Database dump exceeded 512 MiB stream limit'));
+          return;
+        }
+        chunks.push(buf);
+      });
+      child.stderr?.on('data', (chunk) => {
+        errText += chunk.toString();
+      });
+      child.on('error', (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+      child.on('close', (code) => {
+        clearTimeout(timer);
+        if (code === 0) {
+          resolve(Buffer.concat(chunks));
+        } else {
+          reject(
+            new Error(
+              errText.trim() || `Docker command exited with code ${code}`,
+            ),
+          );
+        }
+      });
     });
   }
 
@@ -1254,15 +1360,17 @@ export class DatabasesService {
 
     await this.prisma.environmentVariable.upsert({
       where: {
-        projectId_key: {
+        projectId_key_environment: {
           projectId,
           key: keyName,
+          environment: 'ALL',
         },
       },
       create: {
         projectId,
         key: keyName,
         value: encryptedConn,
+        environment: 'ALL',
         isSecret: true,
       },
       update: {
@@ -1275,6 +1383,71 @@ export class DatabasesService {
       keyName,
       networkIsolated: true,
       message: `Private database connection attached to project "${project.name}" as ${keyName} (internal network only).`,
+    };
+  }
+
+  async detachFromProject(
+    userId: string,
+    dbId: string,
+    projectId: string,
+    organizationId?: string,
+  ) {
+    const scope = workspaceWhere(userId, organizationId);
+    const db = await this.prisma.databaseInstance.findFirst({
+      where: { id: dbId, ...scope },
+    });
+    if (!db) throw new NotFoundException('Database instance not found');
+
+    const project = await this.prisma.project.findFirst({
+      where: { id: projectId, ...scope },
+    });
+    if (!project) throw new NotFoundException('Project not found');
+
+    const keyName = db.type === 'REDIS' ? 'REDIS_URL' : 'DATABASE_URL';
+    const projNet = `semay-net-${projectId.toLowerCase().replace(/[^a-z0-9_-]/g, '')}`;
+    const dbNet = this.getPrivateDbNetwork(dbId);
+
+    if (db.containerId) {
+      await this.execDockerArgs([
+        'network',
+        'disconnect',
+        projNet,
+        db.containerId,
+      ]).catch(() => {});
+    }
+    const projectContainerIds = Array.from(
+      new Set(
+        [
+          ...(Array.isArray(project.containerIds) ? project.containerIds : []),
+          project.containerId,
+        ].filter((c): c is string => Boolean(c)),
+      ),
+    );
+    for (const cid of projectContainerIds) {
+      await this.execDockerArgs(['network', 'disconnect', dbNet, cid]).catch(
+        () => {},
+      );
+    }
+
+    await this.prisma.environmentVariable
+      .deleteMany({
+        where: { projectId, key: keyName, environment: 'ALL' },
+      })
+      .catch(() => {});
+
+    void this.activity?.recordAudit({
+      organizationId: db.organizationId,
+      actorUserId: userId,
+      category: 'database',
+      action: 'DATABASE_DETACHED',
+      title: 'Database detached from project',
+      subtitle: `${db.name} <- ${project.name}`,
+    });
+
+    return {
+      success: true,
+      keyName,
+      message: `Detached database "${db.name}" from project "${project.name}". Redeploy the project to drop ${keyName} from running containers.`,
     };
   }
 

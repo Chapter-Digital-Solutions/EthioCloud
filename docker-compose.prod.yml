@@ -82,7 +82,7 @@ services:
       - "3001:3001"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-      - builds_data:/app/apps/builds
+      - builds_data:/app/builds
     depends_on:
       postgres:
         condition: service_healthy

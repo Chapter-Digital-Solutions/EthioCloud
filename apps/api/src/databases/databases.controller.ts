@@ -171,6 +171,21 @@ export class DatabasesController {
     );
   }
 
+  @Post(':id/detach')
+  @RequireRole('OWNER', 'DEVELOPER')
+  detachFromProject(
+    @Request() req: any,
+    @Param('id') id: string,
+    @Body() dto: AttachDatabaseDto,
+  ) {
+    return this.databasesService.detachFromProject(
+      req.user.id,
+      id,
+      dto.projectId,
+      req.organizationId,
+    );
+  }
+
   @Delete(':id')
   @RequireRole('OWNER', 'DEVELOPER')
   remove(@Request() req: any, @Param('id') id: string) {

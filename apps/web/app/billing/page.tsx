@@ -1,7 +1,17 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
-import { Check, Loader2, ShieldCheck, Smartphone, CreditCard, X } from "lucide-react";
+import {
+  Check,
+  Loader2,
+  ShieldCheck,
+  Smartphone,
+  CreditCard,
+  X,
+  Download,
+  AlertTriangle,
+  Ban,
+} from "lucide-react";
 import { ConsoleShell } from "../../components/console/ConsoleShell";
 import { PageContainer } from "../../components/console/PageContainer";
 import { PageHeader } from "../../components/console/PageHeader";
@@ -40,6 +50,8 @@ interface SubscriptionSummary {
     status: string;
     provider: string;
     currentPeriodEnd: string | null;
+    gracePeriodEndsAt?: string | null;
+    cancelledAt?: string | null;
   };
   plan: PlanItem;
   usage: {
@@ -49,8 +61,8 @@ interface SubscriptionSummary {
     usedStorageMb: number;
   };
   providers?: {
-    chapa?: { mode: "live" | "test" | "sandbox" };
-    telebirr?: { mode: "live" | "sandbox" };
+    chapa?: { mode: "live" | "test" | "sandbox" | "disabled" };
+    telebirr?: { mode: "live" | "sandbox" | "disabled" };
   };
   payments?: PaymentItem[];
 }
@@ -100,7 +112,7 @@ export default function BillingPage() {
   const [errorMsg, setErrorMsg] = useState("");
   const [loadingPlan, setLoadingPlan] = useState<string | null>(null);
   const [selectedProvider, setSelectedProvider] = useState<"CHAPA" | "TELEBIRR">("CHAPA");
-  const [telebirrPhone, setTelebirrPhone] = useState("0911000000");
+  const [telebirrPhone, setTelebirrPhone] = useState("");
   const [pendingTx, setPendingTx] = useState<{
     txRef: string;
     planId: string;
@@ -109,6 +121,8 @@ export default function BillingPage() {
     provider: "CHAPA" | "TELEBIRR";
   } | null>(null);
   const [completingTxRef, setCompletingTxRef] = useState<string | null>(null);
+  const [cancellingSub, setCancellingSub] = useState(false);
+  const [downloadingInvoiceId, setDownloadingInvoiceId] = useState<string | null>(null);
 
   const loadBilling = useCallback(async () => {
     try {
@@ -118,8 +132,10 @@ export default function BillingPage() {
       ]);
       setPlans(plansRes.data);
       setSummary(subRes.data);
+      return plansRes.data;
     } catch (err: unknown) {
       setErrorMsg(extractErrorMessage(err, "Failed to load billing details."));
+      return [] as PlanItem[];
     }
   }, []);
 
@@ -157,12 +173,14 @@ export default function BillingPage() {
     } else if (sandboxTx) {
       const prov: "CHAPA" | "TELEBIRR" =
         urlProvider === "TELEBIRR" ? "TELEBIRR" : "CHAPA";
-      loadBilling().then(() => {
+      loadBilling().then((loadedPlans) => {
+        const targetPlanId = urlPlan || "starter";
+        const matchedPlan = loadedPlans.find((p) => p.id === targetPlanId);
         setPendingTx({
           txRef: sandboxTx,
-          planId: urlPlan || "starter",
-          planName: (urlPlan || "starter").toUpperCase(),
-          amountEtb: urlPlan === "pro" ? 1800 : 450,
+          planId: targetPlanId,
+          planName: matchedPlan?.name || targetPlanId.toUpperCase(),
+          amountEtb: matchedPlan?.priceEtb ?? 0,
           provider: prov,
         });
         window.history.replaceState({}, "", "/billing");
@@ -266,6 +284,47 @@ export default function BillingPage() {
     }
   };
 
+  const handleCancelSubscription = async () => {
+    setErrorMsg("");
+    setCheckoutMsg("");
+    setCancellingSub(true);
+    try {
+      const res = await api.post("/billing/cancel");
+      setCheckoutMsg(
+        `Subscription cancelled (${res.data?.previousPlanId || activePlanId} → Free). Workspace quotas have been updated.`,
+      );
+      await loadBilling();
+    } catch (err: unknown) {
+      setErrorMsg(extractErrorMessage(err, "Failed to cancel subscription."));
+    } finally {
+      setCancellingSub(false);
+    }
+  };
+
+  const handleDownloadInvoice = async (txId: string, txRef: string) => {
+    setErrorMsg("");
+    setDownloadingInvoiceId(txId);
+    try {
+      const res = await api.get(
+        `/billing/invoices/${encodeURIComponent(txId)}/download?format=pdf`,
+        { responseType: "blob" },
+      );
+      const blob = new Blob([res.data], { type: "application/pdf" });
+      const url = window.URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `semay-invoice-${txRef}.pdf`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (err: unknown) {
+      setErrorMsg(extractErrorMessage(err, "Failed to download invoice PDF."));
+    } finally {
+      setDownloadingInvoiceId(null);
+    }
+  };
+
   const activePlanId = summary?.subscription?.planId || "free";
   const chapaMode = summary?.providers?.chapa?.mode || "sandbox";
   const telebirrMode = summary?.providers?.telebirr?.mode || "sandbox";
@@ -295,6 +354,64 @@ export default function BillingPage() {
             />
           </section>
         )}
+
+        {summary?.subscription?.status === "PAST_DUE" && (
+          <div className="rounded-md border border-amber-500/40 bg-amber-500/10 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+              <div className="text-xs text-[var(--text-primary)] space-y-1">
+                <p className="font-medium text-amber-300">
+                  Subscription payment past due — grace period active
+                </p>
+                <p className="text-[var(--text-secondary)]">
+                  Your paid quotas remain active until{" "}
+                  <span className="font-mono text-[var(--text-primary)]">
+                    {summary.subscription.gracePeriodEndsAt
+                      ? formatFullDate(summary.subscription.gracePeriodEndsAt)
+                      : "the end of the 3-day grace window"}
+                  </span>
+                  . Renew below to avoid automatic downgrade to the Free plan.
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {isOwner &&
+          activePlanId !== "free" &&
+          (summary?.subscription?.status === "ACTIVE" ||
+            summary?.subscription?.status === "PAST_DUE") && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-3 text-xs">
+              <div className="text-[var(--text-secondary)]">
+                Subscription status:{" "}
+                <span className="font-mono text-[var(--text-primary)]">
+                  {summary.subscription.status}
+                </span>
+                {summary.subscription.currentPeriodEnd && (
+                  <>
+                    {" "}
+                    · Current period ends{" "}
+                    <span className="font-mono text-[var(--text-primary)]">
+                      {formatFullDate(summary.subscription.currentPeriodEnd)}
+                    </span>
+                  </>
+                )}
+              </div>
+              <button
+                type="button"
+                disabled={cancellingSub}
+                onClick={handleCancelSubscription}
+                className="inline-flex items-center gap-1.5 rounded border border-[#EF4444]/40 bg-[#EF4444]/10 px-3 py-1.5 text-xs font-medium text-[#EF4444] hover:bg-[#EF4444]/20 disabled:opacity-50 cursor-pointer"
+              >
+                {cancellingSub ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Ban className="w-3.5 h-3.5" />
+                )}
+                {cancellingSub ? "Cancelling..." : "Cancel subscription"}
+              </button>
+            </div>
+          )}
 
         {!isOwner && (
           <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-3 text-xs text-[var(--text-muted)]">
@@ -362,6 +479,24 @@ export default function BillingPage() {
               </span>
             </button>
           </div>
+          {selectedProvider === "TELEBIRR" && (
+            <div className="w-full sm:w-auto flex items-center gap-2">
+              <label
+                htmlFor="telebirr-phone-input"
+                className="text-[11px] text-[var(--text-muted)] whitespace-nowrap"
+              >
+                Telebirr MSISDN:
+              </label>
+              <input
+                id="telebirr-phone-input"
+                type="tel"
+                value={telebirrPhone}
+                onChange={(e) => setTelebirrPhone(e.target.value)}
+                placeholder="0911000000"
+                className="h-8 w-36 px-2.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+              />
+            </div>
+          )}
         </section>
 
         <section className="grid grid-cols-1 md:grid-cols-3 border border-[var(--border-hairline)] rounded-md bg-[var(--bg-surface)] divide-y md:divide-y-0 md:divide-x divide-[var(--border-hairline)]">
@@ -512,7 +647,21 @@ export default function BillingPage() {
                           {formatRelativeTime(tx.createdAt)}
                         </td>
                         <td className="px-5 py-3 text-right">
-                          {tx.status === "PENDING" && isOwner ? (
+                          {tx.status === "SUCCESS" ? (
+                            <button
+                              type="button"
+                              disabled={downloadingInvoiceId === tx.id}
+                              onClick={() => handleDownloadInvoice(tx.id, tx.txRef)}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-[#0EA5E9] hover:underline cursor-pointer disabled:opacity-50"
+                            >
+                              {downloadingInvoiceId === tx.id ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Download className="w-3.5 h-3.5" />
+                              )}
+                              {downloadingInvoiceId === tx.id ? "Downloading..." : "Invoice (PDF)"}
+                            </button>
+                          ) : tx.status === "PENDING" && isOwner ? (
                             isSandboxProvider ? (
                               <button
                                 type="button"

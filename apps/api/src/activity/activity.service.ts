@@ -1,5 +1,6 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../common/prisma/prisma.service';
+import { getCurrentRequestMeta } from '../common/util/request-meta.util';
 
 export type ActivityCategory =
   | 'auth'
@@ -20,6 +21,8 @@ export interface RecordAuditInput {
   action: string;
   title: string;
   subtitle: string;
+  ipAddress?: string | null;
+  userAgent?: string | null;
   metadata?: Record<string, any>;
 }
 
@@ -39,6 +42,7 @@ export class ActivityService {
 
   async recordAudit(input: RecordAuditInput): Promise<void> {
     try {
+      const reqMeta = getCurrentRequestMeta();
       await this.prisma.auditLog.create({
         data: {
           organizationId: input.organizationId ?? null,
@@ -48,6 +52,8 @@ export class ActivityService {
           action: input.action,
           title: input.title,
           subtitle: input.subtitle,
+          ipAddress: input.ipAddress ?? reqMeta.ipAddress ?? null,
+          userAgent: input.userAgent ?? reqMeta.userAgent ?? null,
           metadata: input.metadata ?? undefined,
         },
       });

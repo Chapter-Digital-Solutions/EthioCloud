@@ -566,7 +566,7 @@ export function generateRuntimeDockerfile(
     const lines = [
       `FROM ${baseImage}`,
       'WORKDIR /app',
-      'RUN apt-get update && apt-get install -y --no-install-recommends git unzip libzip-dev && rm -rf /var/lib/apt/lists/* && docker-php-ext-install zip pdo_mysql opcache',
+      'RUN apt-get update && apt-get install -y --no-install-recommends git unzip libzip-dev libpq-dev && rm -rf /var/lib/apt/lists/* && docker-php-ext-install zip pdo_mysql pdo_pgsql opcache && (pecl install redis && docker-php-ext-enable redis || true)',
       'COPY --from=composer:2 /usr/bin/composer /usr/bin/composer',
       'COPY . .',
       `RUN ${installCmd}`,
@@ -652,7 +652,7 @@ export function generateRuntimeDockerfile(
 
     const jarSelector =
       'mkdir -p /out && ' +
-      'JAR_FILE=$(find /src/target /src/build/libs /src -maxdepth 3 -type f -name "*.jar" ! -name "*-plain.jar" ! -name "*.original" | head -n 1) && ' +
+      'JAR_FILE=$({ for d in /src/target /src/build/libs /src; do [ -d "$d" ] && find "$d" -maxdepth 3 -type f -name "*.jar" ! -name "*-plain.jar" ! -name "*.original" ! -path "*/gradle/wrapper/*"; done; } | head -n 1) && ' +
       'if [ -z "$JAR_FILE" ]; then echo "No executable JAR produced in target/ or build/libs/" >&2; exit 1; fi && ' +
       'cp "$JAR_FILE" /out/app.jar';
 

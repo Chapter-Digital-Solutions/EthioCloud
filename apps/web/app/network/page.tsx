@@ -12,6 +12,7 @@ import { ConsoleShell } from "../../components/console/ConsoleShell";
 import { PageContainer } from "../../components/console/PageContainer";
 import { PageHeader } from "../../components/console/PageHeader";
 import { api, getApiErrorMessage } from "../../lib/api";
+import { useOrgRole } from "../../hooks/useOrgRole";
 
 interface LinkRow {
   id: string;

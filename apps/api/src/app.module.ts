@@ -1,4 +1,5 @@
-import { Module } from '@nestjs/common';
+import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
+import { APP_INTERCEPTOR } from '@nestjs/core';
 import { ConfigModule } from '@nestjs/config';
 import { BullModule } from '@nestjs/bullmq';
 import { AppController } from './app.controller';
@@ -19,15 +20,60 @@ import { OrganizationsModule } from './organizations/organizations.module';
 import { AdminModule } from './admin/admin.module';
 import { ActivityModule } from './activity/activity.module';
 import { PlatformModule } from './platform/platform.module';
+import {
+  extractRequestMeta,
+  runWithRequestMeta,
+} from './common/util/request-meta.util';
+import { MaintenanceInterceptor } from './common/interceptors/maintenance.interceptor';
+
+function resolveBullConnection() {
+  const rawUrl = process.env.REDIS_URL?.trim();
+  const rawHost = process.env.REDIS_HOST?.trim();
+  const urlCandidate =
+    rawUrl ||
+    (rawHost && /^rediss?:\/\//i.test(rawHost) ? rawHost : undefined);
+
+  if (urlCandidate) {
+    try {
+      const parsed = new URL(urlCandidate);
+      const isTls = parsed.protocol === 'rediss:';
+      return {
+        host: parsed.hostname || 'localhost',
+        port: Number(
+          parsed.port || process.env.REDIS_PORT || (isTls ? 6379 : 6379),
+        ),
+        ...(parsed.username
+          ? { username: decodeURIComponent(parsed.username) }
+          : {}),
+        ...(parsed.password
+          ? { password: decodeURIComponent(parsed.password) }
+          : process.env.REDIS_PASSWORD
+            ? { password: process.env.REDIS_PASSWORD }
+            : {}),
+        ...(isTls ? { tls: {} } : {}),
+      };
+    } catch {
+      // Fall back to explicit host/port parsing below
+    }
+  }
+
+  return {
+    host: (rawHost || 'localhost').replace(/^rediss?:\/\//i, '').split(':')[0],
+    port: Number(process.env.REDIS_PORT || 6381),
+    ...(process.env.REDIS_PASSWORD
+      ? { password: process.env.REDIS_PASSWORD }
+      : {}),
+  };
+}
 
 @Module({
   imports: [
-    ConfigModule.forRoot({ isGlobal: true }),
+    ConfigModule.forRoot({
+      isGlobal: true,
+      envFilePath: ['.env', '../../.env', '/etc/secrets/.env'],
+    }),
     BullModule.forRoot({
-      connection: {
-        host: process.env.REDIS_HOST || 'localhost',
-        port: Number(process.env.REDIS_PORT || 6381),
-      },
+      connection: resolveBullConnection(),
     }),
     PrismaModule,
     EncryptionModule,
@@ -47,6 +93,20 @@ import { PlatformModule } from './platform/platform.module';
     PlatformModule,
   ],
   controllers: [AppController],
-  providers: [AppService],
+  providers: [
+    AppService,
+    {
+      provide: APP_INTERCEPTOR,
+      useClass: MaintenanceInterceptor,
+    },
+  ],
 })
-export class AppModule {}
+export class AppModule implements NestModule {
+  configure(consumer: MiddlewareConsumer) {
+    consumer
+      .apply((req: any, _res: any, next: () => void) => {
+        runWithRequestMeta(extractRequestMeta(req), next);
+      })
+      .forRoutes('*');
+  }
+}

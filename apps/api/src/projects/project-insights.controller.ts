@@ -74,28 +74,40 @@ export class ProjectInsightsController {
 
   @Post('analytics/test-event')
   @RequireRole('OWNER', 'DEVELOPER')
-  async recordTestEvent(@Request() req: any, @Param('id') id: string) {
-    const paths = ['/', '/pricing', '/docs', '/api/health'];
-    const refs = ['Direct', 'google.com', 'github.com', 't.co'];
-    const countries = ['ET', 'US', 'DE', 'KE'];
-    const path = paths[Math.floor(Math.random() * paths.length)];
+  async recordTestEvent(
+    @Request() req: any,
+    @Param('id') id: string,
+    @Body()
+    body?: {
+      path?: string;
+      referrer?: string;
+      country?: string;
+      lcp?: number;
+      cls?: number;
+      inp?: number;
+      fcp?: number;
+      ttfb?: number;
+      device?: string;
+    },
+  ) {
+    const path = (body?.path || '/').trim() || '/';
     await this.insights.recordPageView({
       projectId: id,
       path,
-      referrer: refs[Math.floor(Math.random() * refs.length)],
-      country: countries[Math.floor(Math.random() * countries.length)],
+      referrer: body?.referrer || 'Direct',
+      country: body?.country || 'ET',
       ip: req.ip || '127.0.0.1',
-      userAgent: req.headers?.['user-agent'] || 'SemayTestAgent/1.0',
+      userAgent: req.headers?.['user-agent'] || 'SemayTelemetryProbe/1.0',
     });
     await this.insights.recordWebVital({
       projectId: id,
       path,
-      lcp: Math.round(900 + Math.random() * 1100),
-      cls: Math.round(Math.random() * 60) / 1000,
-      inp: Math.round(40 + Math.random() * 110),
-      fcp: Math.round(500 + Math.random() * 600),
-      ttfb: Math.round(80 + Math.random() * 180),
-      device: 'desktop',
+      lcp: typeof body?.lcp === 'number' ? body.lcp : 1200,
+      cls: typeof body?.cls === 'number' ? body.cls : 0.02,
+      inp: typeof body?.inp === 'number' ? body.inp : 65,
+      fcp: typeof body?.fcp === 'number' ? body.fcp : 620,
+      ttfb: typeof body?.ttfb === 'number' ? body.ttfb : 110,
+      device: body?.device || 'desktop',
     });
     return { recorded: true, path };
   }

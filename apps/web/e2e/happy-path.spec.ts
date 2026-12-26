@@ -90,7 +90,7 @@ test.describe('Semay Happy Path E2E', () => {
     });
 
     await page.goto('/new');
-    await expect(page.getByText('ONE-CLICK STARTER TEMPLATES')).toBeVisible();
+    await expect(page.getByText(/Starter templates/i)).toBeVisible();
     await expect(page.getByText('Next.js Fullstack')).toBeVisible();
     await expect(page.getByText('Node.js REST API')).toBeVisible();
     await expect(page.getByText('Static Landing Site')).toBeVisible();
@@ -119,7 +119,7 @@ test.describe('Semay Happy Path E2E', () => {
           firstName: 'Abebe',
           lastName: 'Kebede',
           email: 'abebe@semay.et',
-          role: 'ADMIN',
+          role: 'SUPER_ADMIN',
         }),
       );
     });
@@ -145,7 +145,7 @@ test.describe('Semay Happy Path E2E', () => {
         return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ subscription: { id: 'sub-1', planId: 'free', status: 'ACTIVE', provider: 'FREE', currentPeriodEnd: null }, plan: { id: 'free', name: 'Free', priceEtb: 0, maxProjects: 2, maxMemoryMb: 512, maxCpu: 0.5, maxStorageMb: 1024, maxDatabases: 1 }, usage: { projectsCount: 0, databasesCount: 0, allocatedStorageMb: 0, usedStorageMb: 0 }, payments: [] }) });
       }
       if (url.includes('/auth/profile')) {
-        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ data: { id: 'e2e-admin-1', firstName: 'Abebe', lastName: 'Kebede', email: 'abebe@semay.et', role: 'ADMIN', emailVerified: true, hasPassword: true, linkedProviders: [] } }) });
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ data: { id: 'e2e-admin-1', firstName: 'Abebe', lastName: 'Kebede', email: 'abebe@semay.et', role: 'SUPER_ADMIN', emailVerified: true, hasPassword: true, linkedProviders: [] } }) });
       }
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([]) });
     });

@@ -618,6 +618,12 @@ export class GithubService {
         environment: string;
       }> = [];
       for (const project of verifiedProjects) {
+        if (project.archivedAt || project.status === 'ARCHIVED') {
+          this.logger.log(
+            `Skipping archived project '${project.name}' for GitHub push event on ${repoFullName}.`,
+          );
+          continue;
+        }
         const isProduction = branch === (project.branch || 'main');
         const environment = isProduction ? 'PRODUCTION' : 'PREVIEW';
 
@@ -709,6 +715,12 @@ export class GithubService {
         deploymentId: string;
       }> = [];
       for (const project of verifiedProjects) {
+        if (project.archivedAt || project.status === 'ARCHIVED') {
+          this.logger.log(
+            `Skipping archived project '${project.name}' for GitHub PR #${prNumber} on ${repoFullName}.`,
+          );
+          continue;
+        }
         this.logger.log(
           `Received GitHub PR #${prNumber} (${action}) for repo ${repoFullName} -> project '${project.name}' branch ${branch} (${headSha.substring(0, 8)})`,
         );

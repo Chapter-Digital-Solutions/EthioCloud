@@ -89,13 +89,13 @@ export function ProjectsLedger({
           <table className="w-full text-left text-xs">
             <thead className="border-b border-[var(--border-hairline)] text-[11px] font-medium text-[var(--text-muted)]">
               <tr>
-                <th className="px-5 py-3">App name</th>
-                {showLiveUrl && <th className="px-5 py-3">Live URL</th>}
-                <th className="px-5 py-3">Framework</th>
-                <th className="px-5 py-3">Branch</th>
-                <th className="px-5 py-3">Status</th>
-                <th className="px-5 py-3">Last deployed</th>
-                <th className="px-5 py-3 text-right">Actions</th>
+                <th className="px-4 py-3">App name</th>
+                {showLiveUrl && <th className="px-4 py-3">Live URL</th>}
+                <th className="px-4 py-3">Framework</th>
+                <th className="px-4 py-3">Branch</th>
+                <th className="px-4 py-3">Status</th>
+                <th className="px-4 py-3">Last deployed</th>
+                <th className="px-4 py-3 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border-hairline)]">
@@ -116,7 +116,7 @@ export function ProjectsLedger({
 
                 return (
                   <tr key={proj.id} className="hover:bg-[var(--bg-elevated)]/40">
-                    <td className="px-5 py-3.5">
+                    <td className="px-4 py-3.5">
                       <div className="space-y-1">
                         <div className="flex items-center gap-2 flex-wrap">
                           <Link
@@ -153,7 +153,7 @@ export function ProjectsLedger({
                       </div>
                     </td>
                     {showLiveUrl && (
-                      <td className="px-5 py-3.5 font-mono text-[11px]">
+                      <td className="px-4 py-3.5 font-mono text-[11px]">
                         {liveUrl ? (
                           <a
                             href={liveUrl}
@@ -161,7 +161,7 @@ export function ProjectsLedger({
                             rel="noreferrer"
                             className="text-[#0EA5E9] hover:underline inline-flex items-center gap-1"
                           >
-                            <span className="truncate max-w-[220px]">{liveUrl}</span>
+                            <span className="truncate max-w-[180px]">{liveUrl}</span>
                             <ExternalLink className="w-3 h-3 shrink-0" />
                           </a>
                         ) : (
@@ -169,13 +169,13 @@ export function ProjectsLedger({
                         )}
                       </td>
                     )}
-                    <td className="px-5 py-3.5 text-[var(--text-muted)]">
+                    <td className="px-4 py-3.5 text-[var(--text-muted)]">
                       {formatFrameworkLabel(proj.framework)}
                     </td>
-                    <td className="px-5 py-3.5 font-mono text-[11px] text-[var(--text-muted)]">
+                    <td className="px-4 py-3.5 font-mono text-[11px] text-[var(--text-muted)]">
                       {latest?.branch || proj.branch || "main"}
                     </td>
-                    <td className="px-5 py-3.5">
+                    <td className="px-4 py-3.5">
                       <span
                         className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium border ${
                           isHealthy
@@ -197,12 +197,12 @@ export function ProjectsLedger({
                       )}
                     </td>
                     <td
-                      className="px-5 py-3 text-[var(--text-muted)] whitespace-nowrap"
+                      className="px-4 py-3 text-[var(--text-muted)] whitespace-nowrap"
                       title={formatFullDate(deployedAt)}
                     >
                       {formatRelativeTime(deployedAt)}
                     </td>
-                    <td className="px-5 py-3 text-right space-x-2 whitespace-nowrap">
+                    <td className="px-4 py-3 text-right space-x-2 whitespace-nowrap">
                       {!showLiveUrl && liveUrl && isHealthy && (
                         <a
                           href={liveUrl}

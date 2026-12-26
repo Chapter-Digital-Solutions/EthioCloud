@@ -17,6 +17,7 @@ import { PageContainer } from "../../components/console/PageContainer";
 import { PageHeader } from "../../components/console/PageHeader";
 import { api, getApiErrorMessage } from "../../lib/api";
 import { formatRelativeTime } from "../../lib/format";
+import { useOrgRole } from "../../hooks/useOrgRole";
 
 interface FailedDeploy {
   id: string;
@@ -35,6 +36,7 @@ interface Diagnosis {
 }
 
 export default function SemayCopilotPage() {
+  const { canMutate } = useOrgRole();
   const [failed, setFailed] = useState<FailedDeploy[]>([]);
   const [diagnosis, setDiagnosis] = useState<Diagnosis | null>(null);
   const [loading, setLoading] = useState(true);

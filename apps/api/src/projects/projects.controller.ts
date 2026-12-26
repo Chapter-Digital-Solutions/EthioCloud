@@ -347,11 +347,13 @@ export class ProjectsController {
     @Request() req: any,
     @Param('id') id: string,
     @Param('key') key: string,
+    @Query('environment') environment?: string,
   ) {
     return this.projectsService.removeEnvVar(
       req.user.id,
       id,
       key,
+      environment,
       req.organizationId,
     );
   }

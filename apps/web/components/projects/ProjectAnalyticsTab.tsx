@@ -56,7 +56,7 @@ export function ProjectAnalyticsTab({
   };
 
   const apiBase =
-    process.env.NEXT_PUBLIC_API_URL || "http://localhost:3011/api/v1";
+    process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001/api/v1";
   const snippet = `<script>
 fetch('${apiBase}/telemetry/pageview',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({projectId:'${projectId}',path:location.pathname,referrer:document.referrer})});
 </script>`;

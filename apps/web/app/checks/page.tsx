@@ -7,6 +7,7 @@ import { PageContainer } from "../../components/console/PageContainer";
 import { PageHeader } from "../../components/console/PageHeader";
 import { api } from "../../lib/api";
 import { formatRelativeTime } from "../../lib/format";
+import { useOrgRole } from "../../hooks/useOrgRole";
 
 function formatDuration(ms: number) {
   if (!ms) return "0s";
@@ -25,6 +26,7 @@ interface CheckRun {
 }
 
 export default function QualityChecksPage() {
+  const { canMutate } = useOrgRole();
   const [projects, setProjects] = useState<Array<{ id: string; name: string }>>([]);
   const [runs, setRuns] = useState<CheckRun[]>([]);
   const [projectId, setProjectId] = useState("");
@@ -68,37 +70,39 @@ export default function QualityChecksPage() {
           title="Quality Checks"
           description="Real TypeScript, lint and test runs on your repository, inside an isolated Docker container. No environment variables are passed to the check."
           action={
-            <div className="flex flex-wrap items-center gap-2">
-              <select
-                value={projectId}
-                onChange={(e) => setProjectId(e.target.value)}
-                className="h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)]"
-              >
-                {projects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={checkType}
-                onChange={(e) => setCheckType(e.target.value)}
-                className="h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)]"
-              >
-                <option value="TYPECHECK">TypeScript Check</option>
-                <option value="LINT">ESLint Audit</option>
-                <option value="UNIT_TESTS">Unit Test Suite</option>
-              </select>
-              <button
-                type="button"
-                disabled={running || !projectId}
-                onClick={handleRun}
-                className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-md semay-btn-primary text-xs font-semibold disabled:opacity-50"
-              >
-                <Play className="w-3.5 h-3.5" />
-                <span>{running ? "Running..." : "Run Check"}</span>
-              </button>
-            </div>
+            canMutate ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={projectId}
+                  onChange={(e) => setProjectId(e.target.value)}
+                  className="h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)]"
+                >
+                  {projects.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={checkType}
+                  onChange={(e) => setCheckType(e.target.value)}
+                  className="h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)]"
+                >
+                  <option value="TYPECHECK">TypeScript Check</option>
+                  <option value="LINT">ESLint Audit</option>
+                  <option value="UNIT_TESTS">Unit Test Suite</option>
+                </select>
+                <button
+                  type="button"
+                  disabled={running || !projectId}
+                  onClick={handleRun}
+                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-md semay-btn-primary text-xs font-semibold disabled:opacity-50"
+                >
+                  <Play className="w-3.5 h-3.5" />
+                  <span>{running ? "Running..." : "Run Check"}</span>
+                </button>
+              </div>
+            ) : undefined
           }
         />
 

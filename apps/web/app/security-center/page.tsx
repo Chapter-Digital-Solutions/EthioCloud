@@ -15,6 +15,7 @@ import { PageContainer } from "../../components/console/PageContainer";
 import { PageHeader } from "../../components/console/PageHeader";
 import { api, getApiErrorMessage } from "../../lib/api";
 import { formatRelativeTime } from "../../lib/format";
+import { useOrgRole } from "../../hooks/useOrgRole";
 
 interface AuditFinding {
   id: string;
@@ -36,6 +37,7 @@ function severityTone(severity: string) {
 }
 
 export default function SecurityCenterPage() {
+  const { canMutate } = useOrgRole();
   const [projects, setProjects] = useState<Array<{ id: string; name: string }>>([]);
   const [reports, setReports] = useState<AuditFinding[]>([]);
   const [projectId, setProjectId] = useState("");

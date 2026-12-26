@@ -11,6 +11,7 @@
     "typescript": "^5.0.0"
   },
   "scripts": {
+    "build": "node ./generate.js",
     "generate": "prisma generate",
     "push": "prisma db push"
   }

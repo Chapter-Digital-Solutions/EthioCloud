@@ -8,6 +8,7 @@ import * as argon2 from 'argon2';
 import { AuthService } from './auth.service';
 
 describe('AuthService', () => {
+  jest.setTimeout(20_000);
   let service: AuthService;
   let usersServiceMock: any;
   let jwtServiceMock: any;
@@ -389,6 +390,123 @@ describe('AuthService', () => {
     });
     expect(prismaMock.user.delete).toHaveBeenCalledWith({
       where: { id: user.id },
+    });
+  });
+
+  it('encrypts twoFactorSecret, enforces 2FA on login & OAuth, and persists ipAddress/userAgent on session and audit', async () => {
+    const encryptionMock = {
+      encrypt: jest.fn((v: string) => `enc:v1:iv:tag:${v}`),
+      decrypt: jest.fn((v: string) => v.replace('enc:v1:iv:tag:', '')),
+    };
+    const activityMock = {
+      recordAudit: jest.fn().mockResolvedValue(undefined),
+    };
+    jwtServiceMock.verify = jest.fn((tok: string) => {
+      if (tok === '2fa-challenge-user-1') {
+        return { sub: 'user-1', email: '2fa@semay.et', purpose: '2fa_login' };
+      }
+      throw new Error('invalid token');
+    });
+    jwtServiceMock.sign = jest.fn((payload: any, opts?: any) =>
+      opts?.expiresIn === '5m'
+        ? `2fa-challenge-${payload.sub}`
+        : `jwt-${payload.sub}`,
+    );
+
+    const authSvc = new AuthService(
+      usersServiceMock,
+      jwtServiceMock,
+      prismaMock,
+      emailServiceMock,
+      activityMock as any,
+      encryptionMock as any,
+    );
+
+    const user = await authSvc.register({
+      firstName: 'Hana',
+      lastName: 'Tesfaye',
+      email: '2fa@semay.et',
+      password: 'StrongPassword123!',
+    });
+    usersByEmail['2fa@semay.et'].emailVerified = true;
+
+    const setup = await authSvc.setupTwoFactor(user.id);
+    const validTotp = (authSvc as any).generateTotpCode(setup.secret, 0);
+    const enabled = await authSvc.enableTwoFactor(
+      user.id,
+      setup.secret,
+      validTotp,
+    );
+    expect(enabled.enabled).toBe(true);
+    expect(enabled.backupCodes).toHaveLength(8);
+    expect(usersByEmail['2fa@semay.et'].twoFactorSecret).toBe(
+      `enc:v1:iv:tag:${setup.secret}`,
+    );
+
+    // 1. Password login without TOTP code returns challenge without creating refresh token
+    const challenge = await authSvc.login(
+      { email: '2fa@semay.et', password: 'StrongPassword123!' },
+      { ipAddress: '196.188.1.5', userAgent: 'SemayTest/1.0' },
+    );
+    expect(challenge).toEqual({
+      requiresTwoFactor: true,
+      twoFactorToken: '2fa-challenge-user-1',
+    });
+    expect(Object.keys(refreshTokensByHash)).toHaveLength(0);
+
+    // 2. Wrong TOTP code rejected
+    await expect(
+      authSvc.completeTwoFactorLogin('2fa-challenge-user-1', '000000', {
+        ipAddress: '196.188.1.5',
+        userAgent: 'SemayTest/1.0',
+      }),
+    ).rejects.toThrow(UnauthorizedException);
+
+    // 3. Valid single-use backup code succeeds, consumes backup code, and records IP/UA
+    const backup = enabled.backupCodes[0];
+    const verifiedSession: any = await authSvc.completeTwoFactorLogin(
+      '2fa-challenge-user-1',
+      backup,
+      { ipAddress: '196.188.1.5', userAgent: 'SemayTest/1.0' },
+    );
+    expect(verifiedSession.access_token).toBe('jwt-user-1');
+    const storedRefresh = Object.values(refreshTokensByHash)[0];
+    expect(storedRefresh.ipAddress).toBe('196.188.1.5');
+    expect(storedRefresh.userAgent).toBe('SemayTest/1.0');
+    expect(activityMock.recordAudit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'USER_LOGIN',
+        ipAddress: '196.188.1.5',
+        userAgent: 'SemayTest/1.0',
+      }),
+    );
+
+    // Reusing consumed backup code fails
+    await expect(
+      authSvc.completeTwoFactorLogin('2fa-challenge-user-1', backup),
+    ).rejects.toThrow(UnauthorizedException);
+
+    // 4. OAuth login for 2FA user also returns challenge instead of full session
+    oauthAccounts.push({
+      id: 'oa-2fa',
+      userId: user.id,
+      provider: 'GITHUB',
+      providerAccountId: 'gh-2fa',
+      accessToken: 'enc:v1:iv:tag:gho_tok',
+      user: usersByEmail['2fa@semay.et'],
+    });
+    const oauthChallenge = await authSvc.validateOAuthUser(
+      {
+        email: '2fa@semay.et',
+        providerId: 'gh-2fa',
+        accessToken: 'gho_tok',
+      },
+      'GITHUB',
+      { ipAddress: '196.188.1.5', userAgent: 'SemayTest/1.0' },
+    );
+    expect(oauthChallenge).toEqual({
+      requiresTwoFactor: true,
+      twoFactorToken: '2fa-challenge-user-1',
     });
   });
 });

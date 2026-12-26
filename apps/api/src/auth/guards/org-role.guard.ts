@@ -114,24 +114,58 @@ export class OrgRoleGuard implements CanActivate {
       )
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, '-');
-      const org = await this.prisma.organization.create({
-        data: {
-          ownerId: userId,
-          name: `${user.firstName || 'Personal'}'s Workspace`,
-          slug: `${baseSlug}-${userId.slice(0, 6)}`,
-        },
-      });
-      membership = await this.prisma.organizationMember.create({
-        data: {
-          organizationId: org.id,
-          userId,
-          role: 'OWNER',
-        },
-      });
+      try {
+        const org = await this.prisma.organization.create({
+          data: {
+            ownerId: userId,
+            name: `${user.firstName || 'Personal'}'s Workspace`,
+            slug: `${baseSlug}-${userId.slice(0, 6)}`,
+          },
+        });
+        membership = await this.prisma.organizationMember.create({
+          data: {
+            organizationId: org.id,
+            userId,
+            role: 'OWNER',
+          },
+        });
+      } catch (err: any) {
+        if (err?.code !== 'P2002') throw err;
+        membership = await this.prisma.organizationMember.findFirst({
+          where: { userId },
+          orderBy: { joinedAt: 'asc' },
+        });
+        if (!membership) throw err;
+      }
     }
 
     req.organizationId = membership.organizationId;
     req.orgRole = membership.role as OrgRole;
+
+    const isLeaveOrgRoute =
+      isOrganizationsRoute &&
+      (req.route?.path?.includes('leave') ||
+        String(req.originalUrl || req.url || '').includes('/leave'));
+
+    // Enforce workspace-wide 2FA requirement for interactive users when enabled
+    // Always allow users to leave an organization so lack of 2FA cannot trap them.
+    if (!req.user?.apiKeyId && !isLeaveOrgRoute) {
+      const orgPolicy = await this.prisma.organization?.findUnique({
+        where: { id: membership.organizationId },
+        select: { require2fa: true },
+      });
+      if (orgPolicy?.require2fa) {
+        const memberUser = await this.prisma.user?.findUnique({
+          where: { id: userId },
+          select: { twoFactorEnabled: true },
+        });
+        if (!memberUser?.twoFactorEnabled) {
+          throw new ForbiddenException(
+            'This workspace enforces Two-Factor Authentication (2FA). Please enable 2FA in Settings -> Security to continue.',
+          );
+        }
+      }
+    }
 
     // Ensure legacy resources (organizationId: null) are attached to the user's personal org
     await ensureLegacyResourcesBackfilled(this.prisma, userId);

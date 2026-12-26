@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   Logger,
@@ -207,6 +208,22 @@ export class OrganizationsService {
           'This user is already a member of the organization.',
         );
       }
+    }
+
+    const existingPending =
+      await this.prisma.organizationInvitation.findFirst?.({
+        where: {
+          organizationId: orgId,
+          email: cleanEmail,
+          acceptedAt: null,
+          expiresAt: { gt: new Date() },
+        },
+        select: { id: true },
+      });
+    if (existingPending) {
+      throw new ConflictException(
+        'A pending invitation already exists for this email. Resend or revoke it instead.',
+      );
     }
 
     const token = crypto.randomBytes(24).toString('hex');
@@ -463,7 +480,19 @@ export class OrganizationsService {
       data.slug = cleanSlug;
     }
     if (dto.require2fa !== undefined) {
-      data.require2fa = Boolean(dto.require2fa);
+      const nextRequire2fa = Boolean(dto.require2fa);
+      if (nextRequire2fa) {
+        const actor = await this.prisma.user.findUnique({
+          where: { id: userId },
+          select: { twoFactorEnabled: true },
+        });
+        if (!actor?.twoFactorEnabled) {
+          throw new BadRequestException(
+            'Enable Two-Factor Authentication on your own account before enforcing 2FA for this workspace.',
+          );
+        }
+      }
+      data.require2fa = nextRequire2fa;
     }
     if (dto.webhookUrl !== undefined) {
       data.webhookUrl = dto.webhookUrl ? dto.webhookUrl.trim() : null;
@@ -538,21 +567,72 @@ export class OrganizationsService {
       );
     }
 
-    const [projectCount, dbCount, domainCount] = await Promise.all([
+    const [
+      projectCount,
+      dbCount,
+      domainCount,
+      bucketCount,
+      podCount,
+      volumeCount,
+      workerCount,
+    ] = await Promise.all([
       this.prisma.project.count({ where: { organizationId: orgId } }),
       this.prisma.databaseInstance.count({ where: { organizationId: orgId } }),
       this.prisma.customDomain.count({
         where: { project: { organizationId: orgId } },
       }),
+      (this.prisma as any).storageBucket?.count?.({
+        where: { organizationId: orgId },
+      }) ?? 0,
+      (this.prisma as any).cloudPod?.count?.({
+        where: { organizationId: orgId },
+      }) ?? 0,
+      (this.prisma as any).persistentVolume?.count?.({
+        where: { organizationId: orgId },
+      }) ?? 0,
+      (this.prisma as any).backgroundWorker?.count?.({
+        where: { organizationId: orgId },
+      }) ?? 0,
     ]);
 
-    if (projectCount > 0 || dbCount > 0 || domainCount > 0) {
+    if (
+      projectCount > 0 ||
+      dbCount > 0 ||
+      domainCount > 0 ||
+      bucketCount > 0 ||
+      podCount > 0 ||
+      volumeCount > 0 ||
+      workerCount > 0
+    ) {
       throw new BadRequestException(
-        `Delete or transfer all resources first (${projectCount} project(s), ${dbCount} database(s), ${domainCount} domain(s) remaining).`,
+        `Delete or transfer all resources first (${projectCount} project(s), ${dbCount} database(s), ${domainCount} domain(s), ${bucketCount} bucket(s), ${podCount} pod(s), ${volumeCount} volume(s), ${workerCount} worker(s) remaining).`,
       );
     }
 
-    await this.prisma.organization.delete({ where: { id: orgId } });
+    await this.prisma.$transaction(async (tx) => {
+      await (tx as any).apiKey?.deleteMany?.({
+        where: { organizationId: orgId },
+      });
+      await (tx as any).subscription?.deleteMany?.({
+        where: { organizationId: orgId },
+      });
+      await (tx as any).paymentTransaction?.deleteMany?.({
+        where: { organizationId: orgId },
+      });
+      await (tx as any).supportTicket?.deleteMany?.({
+        where: { organizationId: orgId },
+      });
+      await (tx as any).durablePipeline?.deleteMany?.({
+        where: { organizationId: orgId },
+      });
+      await (tx as any).mediaDomainRule?.deleteMany?.({
+        where: { organizationId: orgId },
+      });
+      await (tx as any).privateLinkConfig?.deleteMany?.({
+        where: { organizationId: orgId },
+      });
+      await tx.organization.delete({ where: { id: orgId } });
+    });
 
     void this.activity?.recordAudit({
       actorUserId: userId,

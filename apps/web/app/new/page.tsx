@@ -22,7 +22,7 @@ import {
   FileArchive,
   Tag,
 } from "lucide-react";
-import { api } from "../../lib/api";
+import { api, clearClientSessionStorage } from "../../lib/api";
 import { ConsoleShell } from "../../components/console/ConsoleShell";
 import { PageContainer } from "../../components/console/PageContainer";
 import { PageHeader } from "../../components/console/PageHeader";
@@ -190,7 +190,7 @@ export default function NewProject() {
     } catch (err: unknown) {
       const status = (err as { response?: { status?: number } })?.response?.status;
       if (status === 401) {
-        localStorage.clear();
+        clearClientSessionStorage();
         window.location.href = "/login";
         return;
       }
@@ -668,7 +668,9 @@ export default function NewProject() {
                   </label>
                   <div className="flex gap-2">
                     <input
-                      type="url"
+                      type="text"
+                      autoComplete="off"
+                      spellCheck={false}
                       value={manualRepoUrl}
                       onChange={(e) => setManualRepoUrl(e.target.value)}
                       placeholder="owner/repository or https://github.com/owner/repository"

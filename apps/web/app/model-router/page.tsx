@@ -7,6 +7,7 @@ import { PageContainer } from "../../components/console/PageContainer";
 import { PageHeader } from "../../components/console/PageHeader";
 import { api, getApiErrorMessage } from "../../lib/api";
 import { formatRelativeTime } from "../../lib/format";
+import { useOrgRole } from "../../hooks/useOrgRole";
 
 interface RouterLog {
   id: string;
@@ -39,6 +40,7 @@ interface Reply {
 }
 
 export default function ModelRouterPage() {
+  const { canMutate } = useOrgRole();
   const [logs, setLogs] = useState<RouterLog[]>([]);
   const [providers, setProviders] = useState<ProviderState[]>([]);
   const [routing, setRouting] = useState<{
@@ -55,7 +57,6 @@ export default function ModelRouterPage() {
 
   const load = useCallback(async () => {
     try {
-      setError("");
       const res = await api.get("/platform/model-router");
       setLogs(res.data?.logs || []);
       setProviders(res.data?.providers || []);
@@ -118,6 +119,21 @@ export default function ModelRouterPage() {
             </button>
           }
         />
+
+        {canMutate && (
+          <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 space-y-2">
+            <label className="block text-[11px] font-mono uppercase tracking-wider text-[var(--text-muted)]">
+              Test Prompt
+            </label>
+            <input
+              type="text"
+              value={prompt}
+              onChange={(e) => setPrompt(e.target.value)}
+              placeholder="Enter prompt to route to AI provider..."
+              className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)]"
+            />
+          </div>
+        )}
 
         {error && (
           <div className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-400">

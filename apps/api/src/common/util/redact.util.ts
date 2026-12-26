@@ -1,3 +1,5 @@
+import { inspect } from 'node:util';
+
 /**
  * Removes secrets from text before it is logged, shown or stored.
  *
@@ -17,7 +19,7 @@ const AUTH_HEADER = /(authorization:\s*(?:basic|bearer)\s+)[^\s"']+/gi;
 export function redactSecrets(input: unknown): string {
   if (input === null || input === undefined) return '';
 
-  let output = typeof input === 'string' ? input : String(input);
+  let output = typeof input === 'string' ? input : inspect(input);
 
   output = output.replace(URL_CREDENTIALS, '$1***@');
   output = output.replace(GITHUB_PAT, '***');

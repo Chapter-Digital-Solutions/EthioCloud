@@ -9,6 +9,7 @@ import {
 import { IsEmail, IsNotEmpty, IsString, MaxLength } from 'class-validator';
 import { AppService } from './app.service';
 import { EmailService } from './common/email/email.service';
+import { PrismaService } from './common/prisma/prisma.service';
 import { AuthRateLimitGuard } from './auth/guards/rate-limit.guard';
 
 export class ContactDto {
@@ -36,6 +37,7 @@ export class AppController {
   constructor(
     private readonly appService: AppService,
     @Optional() private readonly emailService?: EmailService,
+    @Optional() private readonly prisma?: PrismaService,
   ) {}
 
   @Get()
@@ -49,6 +51,36 @@ export class AppController {
       status: 'ok',
       service: 'semay-api',
       timestamp: new Date().toISOString(),
+    };
+  }
+
+  @Get('announcements/active')
+  async getActiveAnnouncements() {
+    if (!this.prisma) {
+      return { maintenanceMode: false, announcements: [] };
+    }
+    const now = new Date();
+    const [announcements, maintenanceRow] = await Promise.all([
+      this.prisma.platformAnnouncement
+        .findMany({
+          where: {
+            active: true,
+            AND: [
+              { OR: [{ startsAt: null }, { startsAt: { lte: now } }] },
+              { OR: [{ endsAt: null }, { endsAt: { gt: now } }] },
+            ],
+          },
+          orderBy: { createdAt: 'desc' },
+          take: 5,
+        })
+        .catch(() => []),
+      this.prisma.systemSetting
+        .findUnique({ where: { key: 'maintenanceMode' } })
+        .catch(() => null),
+    ]);
+    return {
+      maintenanceMode: maintenanceRow?.value === true,
+      announcements,
     };
   }
 

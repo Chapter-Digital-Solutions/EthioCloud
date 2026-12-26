@@ -12,13 +12,13 @@ const PLANS = [
     name: "Free",
     price: "0 ETB",
     period: "/mo",
-    summary: "2 Services · 512 MB RAM · 1 GB S3",
-    desc: "For students, hackathons, and weekend prototypes.",
+    summary: "2 Services · 512 MB RAM · 1 DB · 1 GB S3",
+    desc: "For students, personal prototypes, and small tests.",
     features: [
-      "0.5 vCPU / 512 MB RAM per Service",
-      "2 Dockerized Services",
-      "1 GB MinIO S3 Object Storage",
-      "Auto-SSL & *.semay.app Subdomain",
+      "0.5 vCPU / 512 MB RAM per service",
+      "2 services",
+      "1 managed database",
+      "1 GB S3 storage",
     ],
     cta: "Start Free",
   },
@@ -27,30 +27,30 @@ const PLANS = [
     name: "Starter",
     price: "450 ETB",
     period: "/mo",
-    summary: "5 Services · 1 GB RAM · Managed PG/Mongo · 20 GB S3",
-    desc: "For solo Ethiopian founders shipping production apps.",
+    summary: "10 Services · 2 GB RAM · 5 DBs · 20 GB S3",
+    desc: "For developers shipping production apps.",
     features: [
-      "1 vCPU / 1 GB RAM per Container",
-      "5 Always-On Services",
-      "1 Managed PostgreSQL 16 or MongoDB 7",
-      "20 GB S3 Storage + Custom Domains",
+      "1 vCPU / 2 GB RAM per service",
+      "10 services",
+      "5 managed databases",
+      "20 GB S3 storage",
     ],
     cta: "Deploy Starter",
   },
   {
     num: "03",
-    name: "Pro Team",
+    name: "Pro",
     price: "1,800 ETB",
     period: "/mo",
-    summary: "Unlimited Services · 4 GB RAM · Daily Backups · 100 GB S3",
-    desc: "For growing teams scaling full-stack workloads.",
+    summary: "50 Services · 4 GB RAM · 20 DBs · 100 GB S3",
+    desc: "For startups and teams scaling full-stack.",
     features: [
-      "2 vCPU / 4 GB RAM per Container",
-      "Unlimited Services & Team RBAC",
-      "Automated Daily MinIO Backups",
-      "100 GB S3 + Chapa/Telebirr Invoices",
+      "2 vCPU / 4 GB RAM per service",
+      "50 services",
+      "20 managed databases",
+      "100 GB S3 storage",
     ],
-    cta: "Go Pro Team",
+    cta: "Go Pro",
   },
 ];
 
@@ -212,8 +212,8 @@ export function EdgeAndPricingSection() {
                 Build. Deploy. Manage. Scale.
               </p>
               <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-md semay-surface font-mono text-[11px] text-[var(--text-primary)]">
-                <span className="w-2 h-2 rounded-full bg-[#10B981] animate-pulse" />
-                <span>All Systems Operational — Addis Ababa Edge</span>
+                <span className="w-2 h-2 rounded-full bg-[#10B981]" />
+                <span>Built in Addis Ababa · ETB billing</span>
               </div>
             </div>
 
@@ -243,19 +243,16 @@ export function EdgeAndPricingSection() {
                 Developers
               </p>
               <Link href="/about" className="block text-[var(--text-muted)] hover:text-[var(--text-primary)]">
-                Documentation
+                About Semay
               </Link>
-              <Link href="/#ch-simulator" className="block text-[var(--text-muted)] hover:text-[var(--text-primary)]">
-                Quickstart Guides
+              <Link href="/login" className="block text-[var(--text-muted)] hover:text-[var(--text-primary)]">
+                Console Login
               </Link>
-              <Link href="/about" className="block text-[var(--text-muted)] hover:text-[var(--text-primary)]">
-                API Reference
+              <Link href="/register" className="block text-[var(--text-muted)] hover:text-[var(--text-primary)]">
+                Create Account
               </Link>
-              <Link href="/#ch-horizon" className="block text-[var(--text-muted)] hover:text-[var(--text-primary)]">
-                CLI
-              </Link>
-              <Link href="/#ch-edge" className="block text-[var(--text-muted)] hover:text-[var(--text-primary)]">
-                System Status
+              <Link href="/contact" className="block text-[var(--text-muted)] hover:text-[var(--text-primary)]">
+                Contact
               </Link>
             </div>
 
@@ -284,17 +281,14 @@ export function EdgeAndPricingSection() {
               <p className="text-[var(--text-primary)] font-semibold uppercase tracking-wider text-[11px]">
                 Legal
               </p>
-              <Link href="/about" className="block text-[var(--text-muted)] hover:text-[var(--text-primary)]">
+              <Link href="/privacy" className="block text-[var(--text-muted)] hover:text-[var(--text-primary)]">
                 Privacy Policy
               </Link>
-              <Link href="/about" className="block text-[var(--text-muted)] hover:text-[var(--text-primary)]">
+              <Link href="/terms" className="block text-[var(--text-muted)] hover:text-[var(--text-primary)]">
                 Terms of Service
               </Link>
-              <Link href="/about" className="block text-[var(--text-muted)] hover:text-[var(--text-primary)]">
-                SLA
-              </Link>
-              <Link href="/about" className="block text-[var(--text-muted)] hover:text-[var(--text-primary)]">
-                Acceptable Use
+              <Link href="/contact" className="block text-[var(--text-muted)] hover:text-[var(--text-primary)]">
+                Contact Support
               </Link>
             </div>
           </div>

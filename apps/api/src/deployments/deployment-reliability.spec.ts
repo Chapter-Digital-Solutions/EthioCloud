@@ -356,4 +356,34 @@ describe('Deployment Reliability, Auto-Detection & Rollback', () => {
     );
     expect(crashed).toBe(false);
   });
+
+  it('rejects rollback on archived projects (BR-PROJ-003)', async () => {
+    const mockPrisma = {
+      deployment: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 'dep-arch-1',
+          projectId: 'p-arch',
+          imageName: 'semay/archived:old',
+          project: {
+            id: 'p-arch',
+            name: 'archived-app',
+            ownerId: 'user-1',
+            status: 'ARCHIVED',
+            archivedAt: new Date(),
+          },
+        }),
+      },
+    } as any;
+    const svc = new DeploymentsService(
+      mockPrisma,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+
+    await expect(svc.rollback('user-1', 'dep-arch-1')).rejects.toThrow(
+      /archived/i,
+    );
+  });
 });

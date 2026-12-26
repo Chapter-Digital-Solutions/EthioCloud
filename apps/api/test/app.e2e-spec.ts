@@ -134,6 +134,8 @@ describe('Semay API (e2e)', () => {
 
   afterAll(async () => {
     if (prisma && testUserId) {
+      await prisma.paymentTransaction.deleteMany({ where: { organizationId: testOrgId } }).catch(() => {});
+      await prisma.subscription.deleteMany({ where: { organizationId: testOrgId } }).catch(() => {});
       await prisma.project.deleteMany({ where: { ownerId: testUserId } }).catch(() => {});
       await prisma.organization.deleteMany({ where: { id: testOrgId } }).catch(() => {});
       await prisma.user.deleteMany({ where: { id: testUserId } }).catch(() => {});
@@ -175,6 +177,12 @@ describe('Semay API (e2e)', () => {
       .expect(401);
     await request(app.getHttpServer())
       .post('/api/v1/projects/deploy-archive')
+      .expect(401);
+    await request(app.getHttpServer())
+      .get('/api/v1/billing/invoices')
+      .expect(401);
+    await request(app.getHttpServer())
+      .post('/api/v1/billing/cancel')
       .expect(401);
     await request(app.getHttpServer())
       .post('/api/v1/projects/00000000-0000-0000-0000-000000000000/scale')
@@ -305,5 +313,167 @@ describe('Semay API (e2e)', () => {
       .set(authHeaders)
       .expect(200);
     expect(activeRestored.body.some((p: any) => p.id === projectId)).toBe(true);
+  });
+
+  it('supports checkout, PDF invoice download, and subscription cancellation lifecycle', async () => {
+    const authHeaders = {
+      Authorization: `Bearer ${testToken}`,
+      'x-organization-id': testOrgId,
+    };
+
+    // Free plan cannot be cancelled
+    await request(app.getHttpServer())
+      .post('/api/v1/billing/cancel')
+      .set(authHeaders)
+      .expect(400);
+
+    // Checkout Starter via Telebirr sandbox & complete
+    const checkoutRes = await request(app.getHttpServer())
+      .post('/api/v1/billing/checkout')
+      .set(authHeaders)
+      .send({ planId: 'starter', provider: 'TELEBIRR' })
+      .expect(201);
+    expect(checkoutRes.body.txRef).toBeTruthy();
+
+    await request(app.getHttpServer())
+      .post(`/api/v1/billing/sandbox/complete/${checkoutRes.body.txRef}`)
+      .set(authHeaders)
+      .send({})
+      .expect(201);
+
+    // Settled invoice appears and downloads as valid PDF
+    const invoicesRes = await request(app.getHttpServer())
+      .get('/api/v1/billing/invoices')
+      .set(authHeaders)
+      .expect(200);
+    expect(Array.isArray(invoicesRes.body)).toBe(true);
+    const match = invoicesRes.body.find(
+      (inv: any) => inv.txRef === checkoutRes.body.txRef,
+    );
+    expect(match).toBeDefined();
+
+    const pdfRes = await request(app.getHttpServer())
+      .get(`/api/v1/billing/invoices/${match.id}/download?format=pdf`)
+      .set(authHeaders)
+      .expect(200);
+    expect(pdfRes.headers['content-type']).toContain('application/pdf');
+    expect(Buffer.from(pdfRes.body).toString('latin1').startsWith('%PDF-1.4')).toBe(true);
+
+    // Cancel reverts effective plan back to Free
+    const cancelRes = await request(app.getHttpServer())
+      .post('/api/v1/billing/cancel')
+      .set(authHeaders)
+      .expect(201);
+    expect(cancelRes.body.cancelled).toBe(true);
+    expect(cancelRes.body.effectivePlanId).toBe('free');
+  });
+
+  it('covers Auth/2FA, Orgs, Databases, Storage, Domains, Admin RBAC, and Platform evaluation routes', async () => {
+    const authHeaders = {
+      Authorization: `Bearer ${testToken}`,
+      'x-organization-id': testOrgId,
+    };
+
+    // 1. Public health + active announcements
+    const healthRes = await request(app.getHttpServer())
+      .get('/api/v1/health')
+      .expect(200);
+    expect(healthRes.body.status).toBe('ok');
+
+    await request(app.getHttpServer())
+      .get('/api/v1/announcements/active')
+      .expect(200);
+
+    // 2. Auth profile + 2FA disable confirmation requirement
+    const profileRes = await request(app.getHttpServer())
+      .get('/api/v1/auth/profile')
+      .set(authHeaders)
+      .expect(200);
+    expect(profileRes.body.data.id).toBe(testUserId);
+
+    // 3. Organizations list & resource-guarded delete
+    const orgsRes = await request(app.getHttpServer())
+      .get('/api/v1/organizations')
+      .set(authHeaders)
+      .expect(200);
+    expect(Array.isArray(orgsRes.body)).toBe(true);
+
+    // 4. Databases, Storage, Domains read routes
+    await request(app.getHttpServer())
+      .get('/api/v1/databases')
+      .set(authHeaders)
+      .expect(200);
+    await request(app.getHttpServer())
+      .get('/api/v1/storage/buckets')
+      .set(authHeaders)
+      .expect(200);
+    await request(app.getHttpServer())
+      .get('/api/v1/domains')
+      .set(authHeaders)
+      .expect(200);
+
+    // 5. Admin endpoints reject regular USER with 403
+    await request(app.getHttpServer())
+      .get('/api/v1/admin/overview')
+      .set(authHeaders)
+      .expect(403);
+
+    // 6. Platform feature toggle evaluation + durable pipeline execution/retry + edge cache
+    const edgeRes = await request(app.getHttpServer())
+      .get('/api/v1/platform/edge-cache')
+      .set(authHeaders)
+      .expect(200);
+    expect(edgeRes.body).toHaveProperty('regions');
+    expect(edgeRes.body.regions[0].code).toBe('LOCAL-CADDY');
+
+    const pipeRes = await request(app.getHttpServer())
+      .post('/api/v1/platform/pipelines')
+      .set(authHeaders)
+      .send({ name: `e2e-pipe-${Date.now()}`, simulateFailStep3: true })
+      .expect(201);
+    expect(pipeRes.body.status).toBe('FAILED');
+    await request(app.getHttpServer())
+      .post(`/api/v1/platform/pipelines/${pipeRes.body.id}/retry`)
+      .set(authHeaders)
+      .expect(201);
+    await prisma.durablePipeline.delete({ where: { id: pipeRes.body.id } });
+
+    const createdProj = await prisma.project.create({
+      data: {
+        ownerId: testUserId,
+        organizationId: testOrgId,
+        name: `e2e-flag-app-${Date.now().toString(36)}`,
+        framework: 'nodejs',
+        status: 'ACTIVE',
+      },
+    });
+    const toggleRes = await request(app.getHttpServer())
+      .post('/api/v1/platform/toggles')
+      .set(authHeaders)
+      .send({
+        projectId: createdProj.id,
+        key: 'beta-checkout',
+        enabled: true,
+        rolloutPercent: 0,
+        targetEmails: ['vip@semay.et'],
+      })
+      .expect(201);
+
+    const evalVip = await request(app.getHttpServer())
+      .get(
+        `/api/v1/telemetry/toggles/${createdProj.id}?email=${encodeURIComponent('vip@semay.et')}`,
+      )
+      .expect(200);
+    expect(evalVip.body.toggles['beta-checkout']).toBe(true);
+
+    const evalOther = await request(app.getHttpServer())
+      .get(
+        `/api/v1/telemetry/toggles/${createdProj.id}?email=${encodeURIComponent('other@semay.et')}`,
+      )
+      .expect(200);
+    expect(evalOther.body.toggles['beta-checkout']).toBe(false);
+
+    await prisma.featureToggle.delete({ where: { id: toggleRes.body.id } });
+    await prisma.project.delete({ where: { id: createdProj.id } });
   });
 });

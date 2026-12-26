@@ -256,7 +256,7 @@ export default function MonitoringPage() {
           <StatCard
             label="Storage usage"
             value={`${summary?.storageUsedMb ?? 0} MB`}
-            sublabel={`of ${summary?.storageQuotaMb ?? 0} MB quota`}
+            sublabel={`of ${summary?.storageQuotaMb ?? 0} MB plan quota`}
             loading={loading}
           />
           <StatCard
@@ -301,11 +301,13 @@ export default function MonitoringPage() {
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 space-y-1.5">
                 <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
-                  <span>RAM / CPU (This Month)</span>
+                  <span>RAM usage (this month)</span>
                   <Cpu className="w-3.5 h-3.5 text-[#0EA5E9]" />
                 </div>
                 <p className="font-mono text-lg font-semibold text-[var(--text-primary)]">
-                  {summary.monthlyUsage.ramMbHours} MB·h
+                  {summary.monthlyUsage.ramMbHours >= 1024
+                    ? `${(summary.monthlyUsage.ramMbHours / 1024).toFixed(2)} GB·h`
+                    : `${summary.monthlyUsage.ramMbHours} MB·h`}
                 </p>
                 <p className="text-[11px] text-[var(--text-muted)]">
                   Avg CPU {summary.monthlyUsage.avgCpuPercent}% · Peak RAM{" "}

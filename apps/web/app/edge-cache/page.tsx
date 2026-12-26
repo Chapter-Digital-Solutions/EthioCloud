@@ -6,6 +6,7 @@ import { ConsoleShell } from "../../components/console/ConsoleShell";
 import { PageContainer } from "../../components/console/PageContainer";
 import { PageHeader } from "../../components/console/PageHeader";
 import { api, getApiErrorMessage } from "../../lib/api";
+import { useOrgRole } from "../../hooks/useOrgRole";
 
 interface ProjectCacheStats {
   projectId: string;
@@ -35,6 +36,7 @@ function formatBytes(bytes: number): string {
 }
 
 export default function EdgeCachePage() {
+  const { canMutate } = useOrgRole();
   const [stats, setStats] = useState<EdgeCacheStats | null>(null);
   const [purging, setPurging] = useState(false);
   const [msg, setMsg] = useState("");
@@ -80,15 +82,17 @@ export default function EdgeCachePage() {
           title="Edge Cache & Delivery"
           description="Static files (JavaScript, CSS, images and fonts) from your running apps are cached at the edge. Repeat requests are served from cache until the file expires or you purge it."
           action={
-            <button
-              type="button"
-              disabled={purging}
-              onClick={handlePurge}
-              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-md semay-btn-primary text-xs font-semibold disabled:opacity-50"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${purging ? "animate-spin" : ""}`} />
-              <span>{purging ? "Purging..." : "Purge Cache"}</span>
-            </button>
+            canMutate ? (
+              <button
+                type="button"
+                disabled={purging}
+                onClick={handlePurge}
+                className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-md semay-btn-primary text-xs font-semibold disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${purging ? "animate-spin" : ""}`} />
+                <span>{purging ? "Purging..." : "Purge Cache"}</span>
+              </button>
+            ) : undefined
           }
         />
 

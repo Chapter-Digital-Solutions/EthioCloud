@@ -5,6 +5,7 @@ import {
   BadRequestException,
   Logger,
   OnModuleInit,
+  OnModuleDestroy,
   Optional,
 } from '@nestjs/common';
 import * as crypto from 'crypto';
@@ -16,8 +17,9 @@ import { workspaceWhere } from '../common/workspace/workspace-scope';
 import { ActivityService } from '../activity/activity.service';
 
 @Injectable()
-export class DomainsService implements OnModuleInit {
+export class DomainsService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(DomainsService.name);
+  private tlsPollTimer: NodeJS.Timeout | null = null;
 
   constructor(
     private prisma: PrismaService,
@@ -26,7 +28,12 @@ export class DomainsService implements OnModuleInit {
   ) {}
 
   onModuleInit() {
-    if (process.env.NODE_ENV === 'test') return;
+    if (
+      process.env.NODE_ENV === 'test' ||
+      process.env.JEST_WORKER_ID !== undefined
+    ) {
+      return;
+    }
     setTimeout(() => {
       this.syncAllRoutes().catch((err) =>
         this.logger.warn(
@@ -34,6 +41,42 @@ export class DomainsService implements OnModuleInit {
         ),
       );
     }, 1000);
+    this.tlsPollTimer = setInterval(() => {
+      this.reconcileProvisioningDomains().catch((err) =>
+        this.logger.warn(`TLS reconciliation skipped: ${err?.message}`),
+      );
+    }, 5 * 60_000);
+    this.tlsPollTimer.unref?.();
+  }
+
+  onModuleDestroy() {
+    if (this.tlsPollTimer) {
+      clearInterval(this.tlsPollTimer);
+      this.tlsPollTimer = null;
+    }
+  }
+
+  async reconcileProvisioningDomains() {
+    const pending = await this.prisma.customDomain.findMany({
+      where: { verified: true, sslStatus: 'PROVISIONING' },
+      take: 20,
+    });
+    for (const dom of pending) {
+      if (this.proxy.isLocalDomain(dom.domain)) {
+        await this.prisma.customDomain.update({
+          where: { id: dom.id },
+          data: { sslStatus: 'LOCAL_INTERNAL' },
+        });
+        continue;
+      }
+      const tlsReady = await this.proxy.isDomainTlsActive(dom.domain);
+      if (tlsReady) {
+        await this.prisma.customDomain.update({
+          where: { id: dom.id },
+          data: { sslStatus: 'SECURED' },
+        });
+      }
+    }
   }
 
   private getDockerContainerHostPort(
@@ -58,14 +101,27 @@ export class DomainsService implements OnModuleInit {
     });
   }
 
-  private async resolveProjectHostPort(project: {
+  private async resolveProjectHostPorts(project: {
     containerId?: string | null;
+    containerIds?: string[] | null;
     deployments?: Array<{ containerId?: string | null; url?: string | null }>;
-  }): Promise<number | null> {
-    const containerId =
-      project.containerId || project.deployments?.[0]?.containerId || null;
-    const dockerPort = await this.getDockerContainerHostPort(containerId);
-    if (dockerPort) return dockerPort;
+  }): Promise<number[]> {
+    const containerIds = Array.from(
+      new Set(
+        [
+          ...(project.containerIds || []),
+          project.containerId,
+          project.deployments?.[0]?.containerId,
+        ].filter((c): c is string => Boolean(c)),
+      ),
+    );
+    const resolved = await Promise.all(
+      containerIds.map((cid) => this.getDockerContainerHostPort(cid)),
+    );
+    const ports = Array.from(
+      new Set(resolved.filter((p): p is number => p !== null && p > 0)),
+    );
+    if (ports.length > 0) return ports;
 
     const latestUrl = project.deployments?.[0]?.url;
     const portMatch = latestUrl?.match(/:(\d+)/);
@@ -79,10 +135,26 @@ export class DomainsService implements OnModuleInit {
         parsed !== 80 &&
         parsed !== 443
       ) {
-        return parsed;
+        return [parsed];
       }
     }
-    return null;
+    return [];
+  }
+
+  private registerProjectRoute(
+    host: string,
+    ports: number[],
+    healthCheckPath?: string | null,
+  ): Promise<boolean> {
+    if (ports.length === 1 && !healthCheckPath) {
+      return this.proxy.registerRoute(host, ports[0]);
+    }
+    const upstream: number | number[] = ports.length === 1 ? ports[0] : ports;
+    return this.proxy.registerRoute(
+      host,
+      upstream,
+      healthCheckPath ? { healthCheckPath } : undefined,
+    );
   }
 
   async syncAllRoutes() {
@@ -90,16 +162,29 @@ export class DomainsService implements OnModuleInit {
     if (!ready) return;
 
     const projects = await this.prisma.project.findMany({
-      where: { status: 'ACTIVE', containerId: { not: null } },
-      select: { id: true, name: true, containerId: true },
+      where: {
+        status: 'ACTIVE',
+        OR: [
+          { containerId: { not: null } },
+          { containerIds: { isEmpty: false } },
+        ],
+      },
+      select: {
+        id: true,
+        name: true,
+        containerId: true,
+        containerIds: true,
+        healthCheckPath: true,
+      },
     });
 
     for (const proj of projects) {
-      const port = await this.getDockerContainerHostPort(proj.containerId);
-      if (port) {
-        await this.proxy.registerRoute(
+      const ports = await this.resolveProjectHostPorts(proj);
+      if (ports.length > 0) {
+        await this.registerProjectRoute(
           this.proxy.getSubdomainHost(proj.name),
-          port,
+          ports,
+          proj.healthCheckPath,
         );
       }
     }
@@ -127,9 +212,13 @@ export class DomainsService implements OnModuleInit {
           dom.redirectStatusCode || 301,
         );
       } else {
-        const port = await this.resolveProjectHostPort(dom.project);
-        if (port) {
-          await this.proxy.registerRoute(dom.domain, port);
+        const ports = await this.resolveProjectHostPorts(dom.project);
+        if (ports.length > 0) {
+          await this.registerProjectRoute(
+            dom.domain,
+            ports,
+            dom.project.healthCheckPath,
+          );
         }
       }
     }
@@ -312,9 +401,13 @@ export class DomainsService implements OnModuleInit {
         record.redirectStatusCode || 301,
       );
     } else {
-      const hostPort = await this.resolveProjectHostPort(record.project);
-      if (hostPort) {
-        routeSynced = await this.proxy.registerRoute(record.domain, hostPort);
+      const hostPorts = await this.resolveProjectHostPorts(record.project);
+      if (hostPorts.length > 0) {
+        routeSynced = await this.registerProjectRoute(
+          record.domain,
+          hostPorts,
+          record.project.healthCheckPath,
+        );
       }
     }
 
@@ -390,13 +483,17 @@ export class DomainsService implements OnModuleInit {
         record.redirectStatusCode || 301,
       );
     } else {
-      const hostPort = await this.resolveProjectHostPort(record.project);
-      if (!hostPort) {
+      const hostPorts = await this.resolveProjectHostPorts(record.project);
+      if (hostPorts.length === 0) {
         throw new BadRequestException(
           'No running production deployment port found for this project.',
         );
       }
-      synced = await this.proxy.registerRoute(record.domain, hostPort);
+      synced = await this.registerProjectRoute(
+        record.domain,
+        hostPorts,
+        record.project.healthCheckPath,
+      );
     }
 
     return { success: synced, domain: record.domain, proxySynced: synced };
@@ -506,9 +603,13 @@ export class DomainsService implements OnModuleInit {
     });
 
     let proxySynced = false;
-    const hostPort = await this.resolveProjectHostPort(record.project);
-    if (record.verified && hostPort) {
-      proxySynced = await this.proxy.registerRoute(record.domain, hostPort);
+    const hostPorts = await this.resolveProjectHostPorts(record.project);
+    if (record.verified && hostPorts.length > 0) {
+      proxySynced = await this.registerProjectRoute(
+        record.domain,
+        hostPorts,
+        record.project.healthCheckPath,
+      );
     } else {
       await this.proxy.removeRoute(record.domain);
       proxySynced = true;

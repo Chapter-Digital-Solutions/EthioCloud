@@ -9,8 +9,8 @@ import {
 export class AdminGuard implements CanActivate {
   canActivate(context: ExecutionContext): boolean {
     const req = context.switchToHttp().getRequest();
-    if (!req.user || req.user.role !== 'ADMIN') {
-      throw new ForbiddenException('Platform admin privileges required.');
+    if (!req.user || req.user.role !== 'SUPER_ADMIN') {
+      throw new ForbiddenException('Platform super admin privileges required.');
     }
     return true;
   }

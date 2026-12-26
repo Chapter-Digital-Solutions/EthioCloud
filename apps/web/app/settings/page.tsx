@@ -67,6 +67,10 @@ export default function SettingsPage() {
     }>
   >([]);
   const [loading, setLoading] = useState(true);
+  const [oauthFeedback, setOauthFeedback] = useState<{
+    kind: "success" | "error";
+    text: string;
+  } | null>(null);
 
   const loadAll = useCallback(async () => {
     try {
@@ -110,6 +114,19 @@ export default function SettingsPage() {
     if (tabParam && TABS.some((t) => t.key === tabParam)) {
       setActiveTab(tabParam);
     }
+    const linkedProvider = params.get("oauth_linked");
+    const oauthErr = params.get("oauth_error");
+    if (linkedProvider) {
+      setOauthFeedback({
+        kind: "success",
+        text: `Connected ${linkedProvider.toUpperCase()} account successfully.`,
+      });
+    } else if (oauthErr) {
+      setOauthFeedback({
+        kind: "error",
+        text: oauthErr,
+      });
+    }
     if (!localStorage.getItem("user")) {
       window.location.href = "/login";
       return;
@@ -130,6 +147,25 @@ export default function SettingsPage() {
           title="Settings"
           description="Manage your profile, workspace identity, 2FA & active sessions, Git integrations, team RBAC, API keys, and audit logs."
         />
+
+        {oauthFeedback && (
+          <div
+            className={`rounded-md border px-4 py-3 text-xs flex items-center justify-between gap-2 ${
+              oauthFeedback.kind === "success"
+                ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-400"
+                : "border-rose-500/35 bg-rose-500/10 text-rose-400"
+            }`}
+          >
+            <span>{oauthFeedback.text}</span>
+            <button
+              type="button"
+              onClick={() => setOauthFeedback(null)}
+              className="text-current/80 hover:text-current font-mono text-[11px] cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
 
         {/* Tab Bar */}
         <div className="flex items-center gap-1 overflow-x-auto border-b border-[var(--border-hairline)]">

@@ -17,16 +17,16 @@ function SpringNumber({ value }: { value: number }) {
 }
 
 const CITIES: { id: OriginCityId; name: string; rtt: string; hop: string; highlight?: boolean }[] = [
-  { id: "addis", name: "Addis Ababa", rtt: "< 4ms", hop: "Direct Local Peering (Ethio-IX)", highlight: true },
-  { id: "nairobi", name: "Nairobi", rtt: "38ms", hop: "East Africa Fiber Backbone" },
-  { id: "london", name: "London", rtt: "162ms", hop: "Subsea Europe -> Djibouti -> Addis" },
-  { id: "frankfurt", name: "Frankfurt", rtt: "184ms", hop: "EU-Central -> Djibouti -> Addis" },
+  { id: "addis", name: "Addis Ababa", rtt: "Live", hop: "Semay runs from this server today", highlight: true },
+  { id: "nairobi", name: "Nairobi", rtt: "Planned", hop: "Illustrative map — not a live region" },
+  { id: "london", name: "London", rtt: "Planned", hop: "Illustrative map — not a live region" },
+  { id: "frankfurt", name: "Frankfurt", rtt: "Planned", hop: "Illustrative map — not a live region" },
 ];
 
 const ETB_PLANS = [
   { id: "free", label: "Free", etb: 0, compute: 0, data: 0, note: "2 Services · 512MB RAM · 1GB S3" },
-  { id: "starter", label: "Starter", etb: 450, compute: 270, data: 180, note: "5 Services · PG/Mongo · 20GB S3" },
-  { id: "pro", label: "Pro Team", etb: 1800, compute: 1100, data: 700, note: "Unlimited · Daily Backups · 100GB S3" },
+  { id: "starter", label: "Starter", etb: 450, compute: 270, data: 180, note: "10 Services · 5 DBs · 20GB S3" },
+  { id: "pro", label: "Pro", etb: 1800, compute: 1100, data: 700, note: "50 Services · 20 DBs · 100GB S3" },
 ];
 
 export function GlobeEdgeSection() {
@@ -50,7 +50,7 @@ export function GlobeEdgeSection() {
         <div className="grid grid-cols-12 gap-8 items-end border-b border-[var(--border-hairline)] pb-10">
           <div className="col-span-12 lg:col-span-7 space-y-3">
             <ScrambleLabel
-              text="SECTION 06 · LOCAL ETB BILLING & ADDIS ABABA EDGE"
+              text="SECTION 06 · LOCAL ETB BILLING & REGION MAP"
               className="text-xs uppercase tracking-[0.22em] text-[#10B981] block"
             />
             <h2
@@ -58,7 +58,7 @@ export function GlobeEdgeSection() {
               style={{ fontSize: "clamp(2.2rem, 4.6vw, 4rem)", letterSpacing: "-0.04em" }}
             >
               <KineticHeadline
-                words={["Sub-4ms", "local", "edge.", "Settled", "in", "Birr."]}
+                words={["Local", "hosting.", "Settled", "in", "Birr."]}
                 italicWord="local"
               />
             </h2>
@@ -67,11 +67,11 @@ export function GlobeEdgeSection() {
           <div className="col-span-12 lg:col-span-5 space-y-2 text-sm">
             <div className="flex items-center gap-2 text-[var(--text-muted)]">
               <X className="w-4 h-4 text-rose-400 shrink-0" />
-              <span>Foreign USD stacks: card rejections &amp; 180ms+ latency</span>
+              <span>Foreign USD stacks: card rejections and currency fees</span>
             </div>
             <div className="flex items-center gap-2 text-[var(--text-primary)]">
               <Check className="w-4 h-4 text-[#10B981] shrink-0" />
-              <span>Semay: Chapa &amp; Telebirr ETB + &lt; 4ms local peering</span>
+              <span>Semay: Chapa &amp; Telebirr ETB + local support</span>
             </div>
           </div>
         </div>
@@ -102,7 +102,7 @@ export function GlobeEdgeSection() {
                   {activeCity.hop}
                 </span>
                 <span className="text-sm text-[var(--text-primary)] mt-1 block">
-                  {activeCity.name} &rarr; Addis-POP-01
+                  {activeCity.name} &rarr; Semay
                 </span>
               </div>
               <span

@@ -149,4 +149,56 @@ describe('DeploymentsGateway Authentication & Authorization', () => {
     expect(res2).toEqual({ ok: true, deploymentId: 'dep-org1' });
     expect(apiKeySock.join).toHaveBeenCalledWith('deployment:dep-org1');
   });
+
+  it('rejects expired API keys on WS connect and blocks cross-tenant join:runtime', async () => {
+    prismaMock.apiKey.findUnique.mockResolvedValueOnce({
+      id: 'key-exp',
+      organizationId: 'org-1',
+      createdByUserId: 'user-1',
+      revokedAt: null,
+      expiresAt: new Date(Date.now() - 60_000),
+      scopes: ['projects:read'],
+      createdBy: { id: 'user-1', status: 'ACTIVE' },
+    });
+
+    const expiredSock = mockSocket({
+      authorization: 'Bearer smy_live_expiredkey',
+    });
+    await gateway.handleConnection(expiredSock);
+    expect(expiredSock.emit).toHaveBeenCalledWith('deployment:error', {
+      message: 'Unauthorized',
+    });
+    expect(expiredSock.disconnect).toHaveBeenCalledWith(true);
+
+    prismaMock.project = {
+      findUnique: jest.fn().mockResolvedValue({
+        id: 'proj-1',
+        ownerId: 'user-1',
+        organizationId: 'org-1',
+        containerId: 'ctr-123456',
+      }),
+    };
+
+    const anon = mockSocket();
+    const anonRuntime = await gateway.handleJoinRuntime(
+      { projectId: 'proj-1' },
+      anon,
+    );
+    expect(anonRuntime).toEqual({ ok: false, error: 'Unauthorized' });
+    expect(anon.disconnect).toHaveBeenCalledWith(true);
+
+    const outsider = mockSocket({
+      cookie: 'access_token=valid-outsider-jwt',
+    });
+    const outsiderRuntime = await gateway.handleJoinRuntime(
+      { projectId: 'proj-1' },
+      outsider,
+    );
+    expect(outsiderRuntime).toEqual({ ok: false, error: 'Forbidden' });
+    expect(outsider.emit).toHaveBeenCalledWith('runtime:status', {
+      projectId: 'proj-1',
+      streaming: false,
+      reason: 'Forbidden',
+    });
+  });
 });

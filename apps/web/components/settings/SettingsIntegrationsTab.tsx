@@ -107,13 +107,13 @@ export function SettingsIntegrationsTab({
         </div>
 
         <p className="text-xs text-[var(--text-secondary)]">
-          Authorize EthioCloud to list repositories, detect frameworks, and
+          Authorize Semay to list repositories, detect frameworks, and
           listen for Git push / PR preview webhooks.
         </p>
 
         <div className="flex flex-wrap items-center gap-2">
           <a
-            href={`${API_URL}/auth/github?next=/settings`}
+            href={`${API_URL}/auth/github?mode=link&next=${encodeURIComponent("/settings?tab=integrations")}`}
             className="inline-flex items-center gap-1.5 h-9 px-4 rounded-md semay-btn-primary text-xs font-semibold"
           >
             <ExternalLink className="w-3.5 h-3.5" />
