@@ -3,6 +3,13 @@
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
+      "env": [
+        "API_PROXY_TARGET",
+        "API_PORT",
+        "NEXT_PUBLIC_API_URL",
+        "NEXT_PUBLIC_WS_URL",
+        "NEXT_PUBLIC_APP_BASE_DOMAIN"
+      ],
       "outputs": [".next/**", "!.next/cache/**", "dist/**"]
     },
     "@ethiocloud/database#build": {
