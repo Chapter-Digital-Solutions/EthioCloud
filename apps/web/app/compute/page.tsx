@@ -20,6 +20,7 @@ import {
   RefreshCw,
   RotateCw,
   ScrollText,
+  Search,
   Server,
   SquareTerminal,
   Timer,
@@ -249,6 +250,12 @@ export default function CloudComputePage() {
   const [error, setError] = useState("");
   const [toast, setToast] = useState<{ ok: boolean; text: string } | null>(null);
   const [tab, setTab] = useState<Tab>("pods");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<"all" | "running" | "stopped">(
+    "all",
+  );
+  const [page, setPage] = useState(1);
+  const PAGE_SIZE = 10;
   const [createKind, setCreateKind] = useState<Tab | null>(null);
   const [drawer, setDrawer] = useState<{ kind: Tab; id: string } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<{
@@ -351,6 +358,63 @@ export default function CloudComputePage() {
       setDeleting(false);
     }
   };
+
+  const filteredPods = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return data.pods.filter((p) => {
+      if (q && !p.name.toLowerCase().includes(q) && !p.runtime.toLowerCase().includes(q))
+        return false;
+      const st = effectiveStatus(p, now);
+      if (statusFilter === "running" && st !== "RUNNING") return false;
+      if (statusFilter === "stopped" && st === "RUNNING") return false;
+      return true;
+    });
+  }, [data.pods, searchQuery, statusFilter, now]);
+
+  const filteredVolumes = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return data.volumes.filter((v) => {
+      if (q && !v.name.toLowerCase().includes(q) && !v.mountPath.toLowerCase().includes(q))
+        return false;
+      if (statusFilter === "running" && !v.attachedTo) return false;
+      if (statusFilter === "stopped" && v.attachedTo) return false;
+      return true;
+    });
+  }, [data.volumes, searchQuery, statusFilter]);
+
+  const filteredWorkers = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return data.workers.filter((w) => {
+      if (
+        q &&
+        !w.name.toLowerCase().includes(q) &&
+        !w.projectName.toLowerCase().includes(q) &&
+        !w.command.toLowerCase().includes(q)
+      )
+        return false;
+      if (statusFilter === "running" && w.status !== "RUNNING") return false;
+      if (statusFilter === "stopped" && w.status === "RUNNING") return false;
+      return true;
+    });
+  }, [data.workers, searchQuery, statusFilter]);
+
+  const filteredItems =
+    tab === "pods"
+      ? filteredPods
+      : tab === "volumes"
+        ? filteredVolumes
+        : filteredWorkers;
+
+  const totalPages = Math.max(1, Math.ceil(filteredItems.length / PAGE_SIZE));
+  const currentPage = Math.min(page, totalPages);
+  const pageItems = filteredItems.slice(
+    (currentPage - 1) * PAGE_SIZE,
+    currentPage * PAGE_SIZE,
+  );
+
+  useEffect(() => {
+    setPage(1);
+  }, [tab, searchQuery, statusFilter]);
 
   const counts: Record<Tab, string> = {
     pods: `${runningPods.length}/${data.pods.length}`,
@@ -470,6 +534,38 @@ export default function CloudComputePage() {
             )}
           </div>
 
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2 px-4 sm:px-5 py-2.5 border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)]/40">
+            <div className="relative flex-1 max-w-sm">
+              <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search by name..."
+                aria-label="Search compute items"
+                className="h-8 w-full pl-8 pr-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[#0EA5E9]"
+              />
+            </div>
+            <select
+              value={statusFilter}
+              onChange={(e) =>
+                setStatusFilter(e.target.value as "all" | "running" | "stopped")
+              }
+              aria-label="Filter by status"
+              className="h-8 px-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[#0EA5E9]"
+            >
+              <option value="all">All</option>
+              <option value="running">
+                {tab === "volumes" ? "Attached" : "Running"}
+              </option>
+              <option value="stopped">
+                {tab === "volumes" ? "Free" : "Stopped / expired"}
+              </option>
+            </select>
+            <span className="text-[11px] text-[var(--text-muted)] ml-auto">
+              {filteredItems.length} shown
+            </span>
+          </div>
           <div className="px-4 sm:px-5 py-2.5 border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)]/40">
             <p className="flex items-start gap-2 text-[11px] text-[var(--text-muted)]">
               <Info className="w-3.5 h-3.5 shrink-0 mt-px" />
@@ -507,10 +603,14 @@ export default function CloudComputePage() {
             </div>
           ) : tab === "pods" ? (
             <ItemList
-              items={data.pods}
+              items={pageItems as Pod[]}
               emptyIcon={<Box className="w-5 h-5" />}
-              emptyTitle="No pods yet"
-              emptyText="Launch a short-life sandbox container for tests, scripts, or quick experiments."
+              emptyTitle={data.pods.length === 0 ? "No pods yet" : "No pods match"}
+              emptyText={
+                data.pods.length === 0
+                  ? "Launch a short-life sandbox container for tests, scripts, or quick experiments."
+                  : "Try a different search or filter."
+              }
               emptyAction={
                 canMutate ? (
                   <button
@@ -562,10 +662,14 @@ export default function CloudComputePage() {
             />
           ) : tab === "volumes" ? (
             <ItemList
-              items={data.volumes}
+              items={pageItems as Volume[]}
               emptyIcon={<HardDrive className="w-5 h-5" />}
-              emptyTitle="No volumes yet"
-              emptyText="Create a persistent folder to keep uploads, data files, or logs across restarts."
+              emptyTitle={data.volumes.length === 0 ? "No volumes yet" : "No volumes match"}
+              emptyText={
+                data.volumes.length === 0
+                  ? "Create a persistent folder to keep uploads, data files, or logs across restarts."
+                  : "Try a different search or filter."
+              }
               emptyAction={
                 canMutate ? (
                   <button
@@ -634,10 +738,14 @@ export default function CloudComputePage() {
             />
           ) : (
             <ItemList
-              items={data.workers}
+              items={pageItems as Worker[]}
               emptyIcon={<Cpu className="w-5 h-5" />}
-              emptyTitle="No workers yet"
-              emptyText="Start a background worker to run code from a project non-stop, like email queues or scheduled jobs."
+              emptyTitle={data.workers.length === 0 ? "No workers yet" : "No workers match"}
+              emptyText={
+                data.workers.length === 0
+                  ? "Start a background worker to run code from a project non-stop, like email queues or scheduled jobs."
+                  : "Try a different search or filter."
+              }
               emptyAction={
                 canMutate && data.projects.length > 0 ? (
                   <button
@@ -678,6 +786,31 @@ export default function CloudComputePage() {
               )}
             />
           )}
+          {filteredItems.length > PAGE_SIZE && (
+            <div className="flex items-center justify-between gap-3 px-4 sm:px-5 py-3 border-t border-[var(--border-hairline)] bg-[var(--bg-canvas)]/40">
+              <span className="text-[11px] text-[var(--text-muted)]">
+                Page {currentPage} of {totalPages} · {filteredItems.length} items
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  className={btnSecondary}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  disabled={currentPage <= 1}
+                >
+                  Previous
+                </button>
+                <button
+                  type="button"
+                  className={btnSecondary}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  disabled={currentPage >= totalPages}
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         <p className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
@@ -714,6 +847,9 @@ export default function CloudComputePage() {
           selected={selected}
           now={now}
           canMutate={canMutate}
+          projects={data.projects}
+          pods={data.pods}
+          workers={data.workers}
           onClose={() => setDrawer(null)}
           onChanged={() => load(true)}
           onError={reportError}
@@ -936,7 +1072,7 @@ function CreateModal({
     projects.find((p) => p.repositoryUrl) || projects[0];
   const [projectId, setProjectId] = useState(initialProject?.id || "");
   const [workerName, setWorkerName] = useState("");
-  const [command, setCommand] = useState("node worker.js");
+  const [command, setCommand] = useState("npm start");
   const selectedProject = projects.find((p) => p.id === projectId);
 
   const title =
@@ -1182,19 +1318,46 @@ function CreateModal({
               <label className={labelCls} htmlFor="worker-command">
                 Command
               </label>
+              <select
+                className={`${inputCls} mb-2`}
+                value=""
+                onChange={(e) => {
+                  if (e.target.value) setCommand(e.target.value);
+                }}
+                aria-label="Command templates"
+              >
+                <option value="">Choose a template (optional)</option>
+                <option value="npm start">npm start</option>
+                <option value="npm run dev">npm run dev</option>
+                <option value="npm test">npm test</option>
+                <option value="node index.js">node index.js</option>
+                <option value="node server.js">node server.js</option>
+                <option value="python main.py">python main.py</option>
+                <option value="python -m uvicorn main:app --host 0.0.0.0 --port 8000">
+                  python -m uvicorn main:app
+                </option>
+                <option value="gunicorn app:app --bind 0.0.0.0:8000">
+                  gunicorn app:app
+                </option>
+              </select>
               <input
+
                 id="worker-command"
                 type="text"
                 required
                 maxLength={255}
                 value={command}
                 onChange={(e) => setCommand(e.target.value)}
-                placeholder="node worker.js"
+                placeholder="npm start"
                 className={`${inputCls} font-mono`}
               />
               <p className="text-[11px] text-[var(--text-muted)] mt-1.5">
                 Runs with <code className="font-mono">sh -c</code> inside the
                 container, in the project folder <code className="font-mono">/app</code>.
+                The file you name must exist in your project (for example
+                <code className="font-mono"> node index.js</code>,
+                <code className="font-mono"> npm start</code>, or
+                <code className="font-mono"> python main.py</code>).
               </p>
             </div>
             <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-3 text-[11px] text-[var(--text-muted)] leading-relaxed">
@@ -1255,6 +1418,9 @@ function DetailDrawer({
   selected,
   now,
   canMutate,
+  projects,
+  pods,
+  workers,
   onClose,
   onChanged,
   onError,
@@ -1264,6 +1430,9 @@ function DetailDrawer({
   selected: Selected;
   now: number;
   canMutate: boolean;
+  projects: Project[];
+  pods: Pod[];
+  workers: Worker[];
   onClose: () => void;
   onChanged: () => void;
   onError: (message: string) => void;
@@ -1358,6 +1527,10 @@ function DetailDrawer({
             <VolumeDetail
               volume={selected.volume}
               canMutate={canMutate}
+              projects={projects}
+              pods={pods}
+              workers={workers}
+              onChanged={onChanged}
               onError={onError}
               onToast={onToast}
               onDelete={() => onDeleted(selected.volume.name)}
@@ -1685,12 +1858,20 @@ function PodDetail({
 function VolumeDetail({
   volume,
   canMutate,
+  projects,
+  pods,
+  workers,
+  onChanged,
   onError,
   onToast,
   onDelete,
 }: {
   volume: Volume;
   canMutate: boolean;
+  projects: Project[];
+  pods: Pod[];
+  workers: Worker[];
+  onChanged: () => void;
   onError: (message: string) => void;
   onToast: (message: string, ok?: boolean) => void;
   onDelete: () => void;
@@ -1703,6 +1884,60 @@ function VolumeDetail({
   const [exists, setExists] = useState(volume.exists !== false);
   const [usageBytes, setUsageBytes] = useState(volume.usageBytes || 0);
   const [copied, setCopied] = useState(false);
+  const [attachTarget, setAttachTarget] = useState("");
+  const [attaching, setAttaching] = useState(false);
+  const [detaching, setDetaching] = useState(false);
+
+  const runningPods = pods.filter((p) => p.status === "RUNNING");
+  const runningWorkers = workers.filter((w) => w.status === "RUNNING");
+  const defaultTarget =
+    runningPods[0]
+      ? `pod:${runningPods[0].id}`
+      : runningWorkers[0]
+        ? `worker:${runningWorkers[0].id}`
+        : projects[0]
+          ? `project:${projects[0].id}`
+          : "";
+  const selectedTarget = attachTarget || defaultTarget;
+
+  useEffect(() => {
+    setAttachTarget(defaultTarget);
+  }, [defaultTarget]);
+
+  const attachVolume = async (volumeId: string, target: string) => {
+    if (!target || attaching) return;
+    const colonIdx = target.indexOf(":");
+    if (colonIdx <= 0) return;
+    const targetKind = target.slice(0, colonIdx);
+    const targetId = target.slice(colonIdx + 1);
+    setAttaching(true);
+    try {
+      await api.post(`/platform/compute/volumes/${volumeId}/attach`, {
+        targetKind,
+        targetId,
+      });
+      onToast("Volume attached.");
+      onChanged();
+    } catch (err) {
+      onError(getApiErrorMessage(err, "Could not attach volume."));
+    } finally {
+      setAttaching(false);
+    }
+  };
+
+  const detachVolume = async (volumeId: string) => {
+    if (detaching) return;
+    setDetaching(true);
+    try {
+      await api.post(`/platform/compute/volumes/${volumeId}/detach`);
+      onToast("Volume detached.");
+      onChanged();
+    } catch (err) {
+      onError(getApiErrorMessage(err, "Could not detach volume."));
+    } finally {
+      setDetaching(false);
+    }
+  };
 
   const loadFiles = useCallback(async () => {
     setFilesBusy(true);
@@ -1864,6 +2099,75 @@ function VolumeDetail({
       </section>
 
       {canMutate && (
+        <section className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 space-y-3">
+          <h3 className="text-xs font-semibold text-[var(--text-primary)]">
+            Attachment
+          </h3>
+          {volume.attachedTo ? (
+            <div className="flex items-center justify-between gap-3">
+              <p className="font-mono text-[11px] text-emerald-400 truncate">
+                Mounted to {volume.attachedTo}
+              </p>
+              <button
+                type="button"
+                className={btnSecondary}
+                onClick={() => detachVolume(volume.id)}
+                disabled={detaching}
+              >
+                {detaching ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <span>Detach</span>
+                )}
+              </button>
+            </div>
+          ) : runningPods.length > 0 ||
+            runningWorkers.length > 0 ||
+            projects.length > 0 ? (
+            <div className="flex gap-2">
+              <select
+                value={selectedTarget}
+                onChange={(e) => setAttachTarget(e.target.value)}
+                className={inputCls}
+              >
+                {runningPods.map((p) => (
+                  <option key={`pod:${p.id}`} value={`pod:${p.id}`}>
+                    Pod: {p.name}
+                  </option>
+                ))}
+                {runningWorkers.map((w) => (
+                  <option key={`worker:${w.id}`} value={`worker:${w.id}`}>
+                    Worker: {w.name}
+                  </option>
+                ))}
+                {projects.map((pr) => (
+                  <option key={`project:${pr.id}`} value={`project:${pr.id}`}>
+                    Project: {pr.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className={btnPrimary}
+                disabled={attaching || !selectedTarget}
+                onClick={() => attachVolume(volume.id, selectedTarget)}
+              >
+                {attaching ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <span>Attach</span>
+                )}
+              </button>
+            </div>
+          ) : (
+            <p className="text-[11px] text-[var(--text-muted)]">
+              Launch a pod or worker, or create a project, to attach this volume.
+            </p>
+          )}
+        </section>
+      )}
+
+      {canMutate && (
         <div className="flex items-center justify-between gap-3 rounded-lg border border-rose-500/25 bg-rose-500/[0.04] p-4">
           <div>
             <p className="text-xs font-medium text-[var(--text-primary)]">
@@ -1873,7 +2177,12 @@ function VolumeDetail({
               This removes the folder from the host disk forever.
             </p>
           </div>
-          <button type="button" className={btnDanger} onClick={onDelete}>
+          <button
+            type="button"
+            className={btnDanger}
+            onClick={onDelete}
+            disabled={Boolean(volume.attachedTo)}
+          >
             <Trash2 className="w-3.5 h-3.5" />
             <span>Delete</span>
           </button>

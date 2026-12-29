@@ -1,9 +1,12 @@
 import {
   Injectable,
+  Logger,
   NotFoundException,
   BadRequestException,
   BadGatewayException,
   ServiceUnavailableException,
+  OnModuleInit,
+  OnModuleDestroy,
   Optional,
 } from '@nestjs/common';
 import sharp from 'sharp';
@@ -93,7 +96,9 @@ const DEFAULT_PIPELINE_STEP_KEYS: PipelineStepKey[] = [
 ];
 
 @Injectable()
-export class PlatformService {
+export class PlatformService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(PlatformService.name);
+  private computeExpiryTimer: NodeJS.Timeout | null = null;
   constructor(
     private readonly prisma: PrismaService,
     private readonly qualityChecks: QualityCheckService,
@@ -1411,6 +1416,12 @@ export class PlatformService {
       ) {
         if (pod.containerId) await this.removeContainer(pod.containerId);
         else await this.removeContainer(`semay-pod-${pod.id}`);
+        await this.prisma.persistentVolume
+          .updateMany({
+            where: { attachedTo: `pod:${pod.id}` },
+            data: { attachedTo: null },
+          })
+          .catch(() => {});
         const updated = await this.prisma.cloudPod
           .update({ where: { id: pod.id }, data: { status: 'EXPIRED' } })
           .catch(() => pod);
@@ -1615,7 +1626,7 @@ export class PlatformService {
     const cmd = (command || '').trim();
     if (!cmd) throw new BadRequestException('Command is required.');
     const res = await this.docker(
-      ['exec', this.podContainerName(pod), 'sh', '-c', cmd],
+      ['exec', '-u', '1000:1000', this.podContainerName(pod), 'sh', '-c', cmd],
       20000,
     );
     const output = `${res.stdout}${res.stderr}`.trim();
@@ -1669,6 +1680,13 @@ export class PlatformService {
       organizationId,
       'Background worker',
     );
+    const maxRestarts = Number(process.env.WORKER_MAX_RESTARTS || 5);
+    const limit = Number.isFinite(maxRestarts) && maxRestarts >= 1 ? maxRestarts : 5;
+    if ((worker.restarts || 0) >= limit) {
+      throw new BadRequestException(
+        `This worker has reached the restart limit (${limit}). Delete it and start a new one.`,
+      );
+    }
     const res = await this.docker(
       ['restart', `semay-worker-${worker.id}`],
       30000,
@@ -1724,6 +1742,34 @@ export class PlatformService {
       );
     }
     return normalized;
+  }
+
+  private detectWorkerRuntime(workspaceDir: string): string {
+    const fs = require('fs');
+    const path = require('path');
+    try {
+      const pkgPath = path.join(workspaceDir, 'package.json');
+      if (fs.existsSync(pkgPath)) {
+        const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+        const node = String(pkg?.engines?.node || '').trim();
+        const m = node.match(/(\d+)/);
+        if (m) return `node ${m[1]}`;
+        return 'node';
+      }
+    } catch {}
+    try {
+      const fs2 = require('fs');
+      if (fs2.existsSync(path.join(workspaceDir, 'requirements.txt'))) {
+        return 'python';
+      }
+      if (fs2.existsSync(path.join(workspaceDir, 'pom.xml'))) {
+        return 'java';
+      }
+      if (fs2.existsSync(path.join(workspaceDir, 'go.mod'))) {
+        return 'go';
+      }
+    } catch {}
+    return '';
   }
 
   private resolveWorkerImage(runtimeVersion?: string | null): string {
@@ -1856,6 +1902,94 @@ export class PlatformService {
     return run.stdout.trim() || containerName;
   }
 
+  private validateWorkerCommand(command: string, workspaceDir: string): void {
+    const fs = require('fs');
+    const path = require('path');
+    const trimmed = command.trim();
+    const lower = trimmed.toLowerCase();
+    // Package managers handle their own entry points.
+    if (
+      lower.startsWith('npm ') ||
+      lower.startsWith('yarn ') ||
+      lower.startsWith('pnpm ') ||
+      lower === 'npm start' ||
+      lower === 'yarn start' ||
+      lower === 'pnpm start'
+    ) {
+      return;
+    }
+    const runtimes = new Set([
+      'node',
+      'python',
+      'python3',
+      'ts-node',
+      'tsx',
+      'bun',
+      'deno',
+    ]);
+    const tokens = trimmed.split(/\s+/);
+    let runtimeIndex = -1;
+    for (let i = 0; i < tokens.length; i++) {
+      const t = tokens[i].replace(/^['"]|['"]$/g, '');
+      if (runtimes.has(t)) {
+        runtimeIndex = i;
+        break;
+      }
+    }
+    if (runtimeIndex < 0) return;
+    // deno run <file>
+    let fileIndex = runtimeIndex + 1;
+    if (tokens[runtimeIndex].toLowerCase() === 'deno' && tokens[fileIndex]?.toLowerCase() === 'run') {
+      fileIndex += 1;
+    }
+    // skip flags
+    while (fileIndex < tokens.length && tokens[fileIndex].startsWith('-')) {
+      fileIndex += 1;
+      // skip flag value for flags that take a value (best effort)
+    }
+    if (fileIndex >= tokens.length) return;
+    const fileArg = tokens[fileIndex].replace(/^['"]|['"]$/g, '');
+    if (!fileArg || fileArg.startsWith('-')) return;
+    // Only validate file-like args.
+    if (!/\.(js|ts|py|mjs|cjs|jsx|tsx)$/.test(fileArg) && !fileArg.includes('.')) {
+      // could be a module name; skip
+      return;
+    }
+    const fullPath = path.resolve(workspaceDir, fileArg);
+    if (!fullPath.startsWith(workspaceDir + path.sep) && fullPath !== workspaceDir) {
+      // path traversal attempt; block
+      throw new BadRequestException('Invalid command path.');
+    }
+    if (fs.existsSync(fullPath)) return;
+    // Build helpful error.
+    let listing = '';
+    try {
+      listing = fs
+        .readdirSync(workspaceDir)
+        .slice(0, 30)
+        .join(', ');
+    } catch {
+      listing = '';
+    }
+    let mainHint = '';
+    try {
+      const pkgPath = path.join(workspaceDir, 'package.json');
+      if (fs.existsSync(pkgPath)) {
+        const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+        if (pkg.main) mainHint = ` package.json "main" is "${pkg.main}".`;
+        if (pkg.scripts && pkg.scripts.start) {
+          mainHint += ` Try "npm start" (runs: ${pkg.scripts.start}).`;
+        }
+      }
+    } catch {
+      // ignore
+    }
+    throw new BadRequestException(
+      `File "${fileArg}" was not found in the project folder /app.${mainHint} ` +
+        (listing ? `Files here: ${listing}.` : ''),
+    );
+  }
+
   private async launchWorkerContainer(
     worker: { id: string; command: string },
     runtimeImage: string,
@@ -1899,6 +2033,59 @@ export class PlatformService {
     }
   }
 
+  private async assertComputeQuota(
+    organizationId: string | undefined,
+    kind: 'pod' | 'worker' | 'volume',
+    extraVolumeGb = 0,
+  ) {
+    const scope = this.orgWhere(organizationId);
+    if (kind === 'pod') {
+      const max = Number(process.env.COMPUTE_MAX_PODS || 3);
+      const limit = Number.isFinite(max) && max >= 1 ? max : 3;
+      const count = await this.prisma.cloudPod.count({
+        where: { ...scope, status: { in: ['RUNNING', 'STARTING'] } },
+      });
+      if (count >= limit) {
+        throw new BadRequestException(
+          `Pod limit reached (${limit}). Delete an old pod before starting a new one.`,
+        );
+      }
+    } else if (kind === 'worker') {
+      const max = Number(process.env.COMPUTE_MAX_WORKERS || 3);
+      const limit = Number.isFinite(max) && max >= 1 ? max : 3;
+      const count = await this.prisma.backgroundWorker.count({
+        where: { ...scope, status: { in: ['RUNNING', 'STARTING'] } },
+      });
+      if (count >= limit) {
+        throw new BadRequestException(
+          `Worker limit reached (${limit}). Delete an old worker before starting a new one.`,
+        );
+      }
+    } else {
+      const maxVolumes = Number(process.env.COMPUTE_MAX_VOLUMES || 5);
+      const volLimit = Number.isFinite(maxVolumes) && maxVolumes >= 1 ? maxVolumes : 5;
+      const count = await this.prisma.persistentVolume.count({ where: scope });
+      if (count >= volLimit) {
+        throw new BadRequestException(
+          `Volume limit reached (${volLimit}). Delete an old volume before creating a new one.`,
+        );
+      }
+      const maxTotalGb = Number(process.env.COMPUTE_MAX_TOTAL_VOLUME_GB || 100);
+      const gbLimit =
+        Number.isFinite(maxTotalGb) && maxTotalGb >= 1 ? maxTotalGb : 100;
+      const agg = await this.prisma.persistentVolume.aggregate({
+        where: scope,
+        _sum: { sizeGb: true },
+      });
+      const used = Number(agg._sum.sizeGb || 0) + extraVolumeGb;
+      if (used > gbLimit) {
+        throw new BadRequestException(
+          `Volume storage limit reached (${gbLimit} GB total). Delete an old volume first.`,
+        );
+      }
+    }
+  }
+
   async createPod(
     organizationId: string | undefined,
     dto: {
@@ -1910,6 +2097,7 @@ export class PlatformService {
     },
   ) {
     this.ensureComputeRoot();
+    await this.assertComputeQuota(organizationId, 'pod');
     const volSpec = dto.volumeId
       ? await this.prepareAttachableVolume(
           dto.volumeId,
@@ -1975,6 +2163,7 @@ export class PlatformService {
   ) {
     this.ensureComputeRoot();
     const sizeGb = Math.min(Math.max(dto.sizeGb || 10, 1), 500);
+    await this.assertComputeQuota(organizationId, 'volume', sizeGb);
     const mountPath = this.normalizeSafeMountPath(dto.mountPath);
     const volume = await this.prisma.persistentVolume.create({
       data: {
@@ -2018,6 +2207,7 @@ export class PlatformService {
     },
   ) {
     this.ensureComputeRoot();
+    await this.assertComputeQuota(organizationId, 'worker');
     const project = await this.prisma.project.findFirst({
       where: { id: dto.projectId, ...workspaceWhere(userId, organizationId) },
       include: { owner: { include: { accounts: true } } },
@@ -2050,6 +2240,32 @@ export class PlatformService {
       }
     }
 
+    // Make sure the command points at a file that exists in the project.
+    if (workspaceDir) {
+      this.validateWorkerCommand(command, workspaceDir);
+    }
+
+    // Install project dependencies automatically when they are missing, so a
+    // freshly cloned repository can actually run.
+    let finalCommand = command;
+    if (workspaceDir) {
+      const fs = require('fs');
+      const path = require('path');
+      const hasPkg = fs.existsSync(path.join(workspaceDir, 'package.json'));
+      const hasNodeModules = fs.existsSync(
+        path.join(workspaceDir, 'node_modules'),
+      );
+      const hasReqs = fs.existsSync(
+        path.join(workspaceDir, 'requirements.txt'),
+      );
+      const hasVenv = fs.existsSync(path.join(workspaceDir, '.venv'));
+      if (hasPkg && !hasNodeModules) {
+        finalCommand = `npm install && ${command}`;
+      } else if (hasReqs && !hasVenv) {
+        finalCommand = `pip install -r requirements.txt && ${command}`;
+      }
+    }
+
     const worker = await this.prisma.backgroundWorker.create({
       data: {
         organizationId: project.organizationId,
@@ -2063,7 +2279,13 @@ export class PlatformService {
     });
 
     const containerName = `semay-worker-${worker.id}`;
-    const runtimeImage = this.resolveWorkerImage(project.runtimeVersion);
+    // Prefer an explicit project runtime; otherwise detect from the cloned
+    // repository's package.json "engines" field (or its file layout).
+    let effectiveRuntime = (project.runtimeVersion || '').trim();
+    if (!effectiveRuntime && workspaceDir) {
+      effectiveRuntime = this.detectWorkerRuntime(workspaceDir);
+    }
+    const runtimeImage = this.resolveWorkerImage(effectiveRuntime);
     const volumeFlags = volSpec
       ? this.buildVolumeFlags([
           {
@@ -2076,7 +2298,7 @@ export class PlatformService {
 
     try {
       await this.launchWorkerContainer(
-        worker,
+        { ...worker, command: finalCommand },
         runtimeImage,
         volumeFlags,
         workspaceDir,
@@ -2357,6 +2579,58 @@ export class PlatformService {
    */
   async onModuleInit() {
     await this.recoverPipelines();
+    this.startComputeExpirySweep();
+  }
+
+  onModuleDestroy() {
+    if (this.computeExpiryTimer) {
+      clearInterval(this.computeExpiryTimer);
+      this.computeExpiryTimer = null;
+    }
+  }
+
+  private startComputeExpirySweep() {
+    if (process.env.NODE_ENV === 'test' || process.env.JEST_WORKER_ID !== undefined) {
+      return;
+    }
+    if (process.env.COMPUTE_EXPIRY_SWEEP_ENABLED === 'false') return;
+    const intervalMs = Number(process.env.COMPUTE_EXPIRY_SWEEP_MS || 30000);
+    const safe = Number.isFinite(intervalMs) && intervalMs >= 5000 ? intervalMs : 30000;
+    this.computeExpiryTimer = setInterval(() => {
+      void this.sweepExpiredPods().catch((err) =>
+        this.logger.warn(`Compute expiry sweep failed: ${err?.message || err}`),
+      );
+    }, safe);
+    this.computeExpiryTimer.unref?.();
+    void this.sweepExpiredPods().catch(() => {});
+  }
+
+  /**
+   * Stop any cloud pod whose expiresAt has passed, remove its container, mark
+   * it EXPIRED and detach any volume that was attached to it. Runs in the
+   * background so expired pods do not keep consuming resources when nobody
+   * opens the Compute page.
+   */
+  private async sweepExpiredPods() {
+    const now = new Date();
+    const expired = await this.prisma.cloudPod.findMany({
+      where: { status: 'RUNNING', expiresAt: { lte: now } },
+    });
+    for (const pod of expired) {
+      try {
+        if (pod.containerId) await this.removeContainer(pod.containerId);
+        else await this.removeContainer(`semay-pod-${pod.id}`);
+      } catch {}
+      await this.prisma.persistentVolume
+        .updateMany({
+          where: { attachedTo: `pod:${pod.id}` },
+          data: { attachedTo: null },
+        })
+        .catch(() => {});
+      await this.prisma.cloudPod
+        .update({ where: { id: pod.id }, data: { status: 'EXPIRED' } })
+        .catch(() => {});
+    }
   }
 
   private pipelineRecoveryAttempts = 0;
