@@ -1,6 +1,7 @@
 import {
   Injectable,
   Logger,
+  OnModuleInit,
   Optional,
   UnauthorizedException,
   ConflictException,
@@ -23,13 +24,14 @@ import { PrismaService } from '../common/prisma/prisma.service';
 import { EmailService } from '../common/email/email.service';
 import { ActivityService } from '../activity/activity.service';
 import { EncryptionService } from '../common/crypto/encryption.service';
+import { isDisposableEmail } from '../common/abuse/abuse.util';
 import {
   getCurrentRequestMeta,
   RequestMeta,
 } from '../common/util/request-meta.util';
 
 @Injectable()
-export class AuthService {
+export class AuthService implements OnModuleInit {
   private readonly logger = new Logger(AuthService.name);
   private readonly execFileAsync = promisify(execFile);
 
@@ -213,6 +215,8 @@ export class AuthService {
       lastName: string;
       role: string;
       emailVerified: boolean;
+      mustChangePassword?: boolean;
+      twoFactorEnabled?: boolean;
     },
     meta?: RequestMeta,
   ) {
@@ -252,6 +256,8 @@ export class AuthService {
         lastName: user.lastName,
         role: user.role,
         emailVerified: user.emailVerified,
+        mustChangePassword: Boolean((user as any).mustChangePassword),
+        twoFactorEnabled: Boolean((user as any).twoFactorEnabled),
       },
     };
   }
@@ -310,7 +316,53 @@ export class AuthService {
     return { message: 'Logged out successfully.' };
   }
 
+  /**
+   * Seed the platform superadmin from server env only
+   * (SEMAY_ADMIN_EMAIL + SEMAY_ADMIN_PASSWORD). The password is never in
+   * code/repo/logs. Existing user: role ensured, password NOT reset.
+   * New user: created verified with mustChangePassword=true.
+   */
+  async onModuleInit() {
+    const email = (process.env.SEMAY_ADMIN_EMAIL || '').trim().toLowerCase();
+    const password = process.env.SEMAY_ADMIN_PASSWORD || '';
+    if (!email || !password) return;
+    try {
+      const existing = await this.prisma.user.findUnique({ where: { email } });
+      if (existing) {
+        if (existing.role !== 'SUPER_ADMIN' || existing.status !== 'ACTIVE') {
+          await this.prisma.user.update({
+            where: { id: existing.id },
+            data: { role: 'SUPER_ADMIN', status: 'ACTIVE' },
+          });
+          this.logger.log('Superadmin role ensured for configured admin email.');
+        }
+        return;
+      }
+      const user = await this.prisma.user.create({
+        data: {
+          firstName: 'Semay',
+          lastName: 'Admin',
+          email,
+          passwordHash: await this.hashPassword(password),
+          role: 'SUPER_ADMIN',
+          status: 'ACTIVE',
+          emailVerified: true,
+          mustChangePassword: true,
+        },
+      });
+      await this.ensurePersonalOrganization(user as any);
+      this.logger.log('Superadmin account seeded from server env; password change required on first login.');
+    } catch (err: any) {
+      this.logger.error(`Superadmin seeding failed: ${err?.message || err}`);
+    }
+  }
+
   private async assertSignupAllowed(email: string) {
+    if (isDisposableEmail(email)) {
+      throw new ForbiddenException(
+        'Disposable email addresses are not accepted. Use a permanent email address.',
+      );
+    }
     const signupsSetting = await this.prisma.systemSetting
       ?.findUnique?.({ where: { key: 'signupsEnabled' } })
       ?.catch(() => null);
@@ -1073,7 +1125,7 @@ export class AuthService {
     const hashedPassword = await this.hashPassword(newPassword);
     await this.prisma.user.update({
       where: { id: userId },
-      data: { passwordHash: hashedPassword },
+      data: { passwordHash: hashedPassword, mustChangePassword: false },
     });
     await this.prisma.refreshToken
       ?.updateMany?.({

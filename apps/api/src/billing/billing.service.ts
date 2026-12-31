@@ -17,6 +17,7 @@ import { CreateCheckoutDto } from './dto/create-checkout.dto';
 import { UpdateSpendGuardDto } from './dto/update-spend-guard.dto';
 import { workspaceWhere } from '../common/workspace/workspace-scope';
 import { ActivityService } from '../activity/activity.service';
+import { EmailService } from '../common/email/email.service';
 import {
   buildInvoiceHtml,
   buildInvoicePdfBuffer,
@@ -102,6 +103,7 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
   constructor(
     private readonly prisma: PrismaService,
     @Optional() private readonly activity?: ActivityService,
+    @Optional() private readonly email?: EmailService,
   ) {}
 
   private getGracePeriodDays(): number {
@@ -1263,11 +1265,35 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
+    // Admin-granted ETB credit applies first; Spend Guard checks only the
+    // amount actually charged.
+    let creditAppliedEtb = 0;
+    if (organizationId) {
+      const org = await (this.prisma.organization as any)?.findUnique?.({
+        where: { id: organizationId }, select: { creditBalanceEtb: true },
+      }).catch(() => null);
+      creditAppliedEtb = Math.min(Math.max(0, Number((org as any)?.creditBalanceEtb || 0)), plan.priceEtb);
+    }
+    const dueEtb = plan.priceEtb - creditAppliedEtb;
+    if (dueEtb === 0 && creditAppliedEtb > 0 && organizationId) {
+      await this.prisma.organization.update({
+        where: { id: organizationId },
+        data: { creditBalanceEtb: { decrement: creditAppliedEtb } },
+      });
+      const txRef = `semay-credit-${crypto.randomBytes(8).toString('hex')}`;
+      const tx = await this.prisma.paymentTransaction.create({
+        data: { userId, organizationId, planId: plan.id, txRef, amountEtb: 0, creditAppliedEtb, currency: 'ETB', provider: 'ADMIN_CREDIT', status: 'PENDING' },
+      });
+      await this.markTransactionSucceeded(tx.id, null, null);
+      return { upgraded: true, sandbox: false, provider: 'ADMIN_CREDIT', txRef, amountEtb: 0, creditAppliedEtb, currency: 'ETB', planId: plan.id };
+    }
+    const effectivePlan = { ...plan, priceEtb: dueEtb };
+
     // Birr Spend Guard: never start a paid checkout that would breach the cap.
     await this.assertSpendGuardAllowsCheckout(
       userId,
       organizationId,
-      plan.priceEtb,
+      dueEtb,
     );
 
     const user = await this.prisma.user.findUnique({
@@ -1293,7 +1319,7 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
         );
       }
       const tbResult = await this.initiateTelebirrCheckout(
-        plan,
+        effectivePlan,
         txRef,
         apiUrl,
         frontendUrl,
@@ -1328,7 +1354,7 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
               'Idempotency-Key': txRef,
             },
             body: JSON.stringify({
-              amount: plan.priceEtb * 100,
+              amount: effectivePlan.priceEtb * 100,
               currency: 'ETB',
               merchant_reference: txRef,
               customer: {
@@ -1401,7 +1427,8 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
         ...(organizationId ? { organizationId } : {}),
         planId: plan.id,
         txRef,
-        amountEtb: plan.priceEtb,
+        amountEtb: effectivePlan.priceEtb,
+        creditAppliedEtb,
         currency: 'ETB',
         provider,
         status: 'PENDING',
@@ -1409,6 +1436,12 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
       },
     });
 
+    if (creditAppliedEtb > 0 && organizationId) {
+      await this.prisma.organization.update({
+        where: { id: organizationId },
+        data: { creditBalanceEtb: { decrement: creditAppliedEtb } },
+      }).catch(() => undefined);
+    }
     return {
       upgraded: false,
       sandbox: isSandbox,
@@ -1672,17 +1705,12 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
       ) &&
       tx.status === 'PENDING'
     ) {
-      await this.prisma.paymentTransaction.update({
-        where: { id: tx.id },
-        data: {
-          status: 'FAILED',
-          rawWebhookPayload:
-            typeof payloadToVerify === 'string'
-              ? payloadToVerify
-              : payloadToVerify.toString('utf8'),
-        },
-      });
-      this.notifyPaymentFailed(tx);
+      await this.markTransactionFailed(
+        tx,
+        typeof payloadToVerify === 'string'
+          ? payloadToVerify
+          : payloadToVerify.toString('utf8'),
+      );
       return { received: true, upgraded: false, txRef, status: 'FAILED' };
     }
     // Intermediate/unknown statuses (e.g. 'pending') must not kill a
@@ -1793,6 +1821,49 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
       title: `Subscription upgraded to ${tx.planId}`,
       subtitle: `Payment verified via ${tx.provider} (${tx.amountEtb} ETB)`,
     });
+    // Receipt email: failure is logged in email_deliveries, never blocks upgrade.
+    try {
+      const payer = await this.prisma.user.findUnique({ where: { id: tx.userId }, select: { email: true } });
+      if (payer?.email && this.email) {
+        void this.email.sendReceiptEmail(payer.email, tx.planId, tx.amountEtb, tx.txRef).catch(() => undefined);
+      }
+    } catch { /* best effort */ }
+    // Spend Guard 80% warning email, at most once per period per workspace
+    // (dedupe against the email delivery log). Best effort only.
+    try {
+      if (tx.organizationId && this.email) {
+        const guard = await this.getSpendGuard(tx.userId, tx.organizationId);
+        if (
+          guard.monthlyCapEtb &&
+          guard.status !== 'ok' &&
+          typeof (this.prisma as any).emailDelivery?.findFirst === 'function'
+        ) {
+          const already = await (this.prisma as any).emailDelivery
+            .findFirst({
+              where: {
+                template: 'spend-guard',
+                createdAt: { gte: new Date(guard.periodStart) },
+              },
+            })
+            .catch(() => null);
+          if (!already) {
+            const payer = await this.prisma.user.findUnique({
+              where: { id: tx.userId },
+              select: { email: true },
+            });
+            if (payer?.email) {
+              void this.email
+                .sendSpendGuardWarningEmail(
+                  payer.email,
+                  guard.monthlyCapEtb,
+                  guard.spentEtb,
+                )
+                .catch(() => undefined);
+            }
+          }
+        }
+      }
+    } catch { /* best effort */ }
 
     return tx;
   }
@@ -1919,17 +1990,12 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
       ].includes(tradeStatus) &&
       tx.status === 'PENDING'
     ) {
-      await this.prisma.paymentTransaction.update({
-        where: { id: tx.id },
-        data: {
-          status: 'FAILED',
-          rawWebhookPayload:
-            typeof payloadToVerify === 'string'
-              ? payloadToVerify
-              : payloadToVerify.toString('utf8'),
-        },
-      });
-      this.notifyPaymentFailed(tx);
+      await this.markTransactionFailed(
+        tx,
+        typeof payloadToVerify === 'string'
+          ? payloadToVerify
+          : payloadToVerify.toString('utf8'),
+      );
       return {
         received: true,
         upgraded: false,
@@ -2188,6 +2254,29 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
+
+  /**
+   * Atomically fail a PENDING transaction and restore any admin credit that
+   * was reserved at checkout. The updateMany claim makes duplicate failure
+   * webhooks restore credit at most once.
+   */
+  private async markTransactionFailed(tx: any, rawWebhookPayload: string) {
+    const claim = await (this.prisma.paymentTransaction as any).updateMany({
+      where: { id: tx.id, status: 'PENDING' },
+      data: { status: 'FAILED', rawWebhookPayload },
+    });
+    if (claim?.count === 1) {
+      const credit = Number(tx.creditAppliedEtb || 0);
+      if (credit > 0 && tx.organizationId) {
+        await (this.prisma.organization as any)?.update?.({
+          where: { id: tx.organizationId },
+          data: { creditBalanceEtb: { increment: credit } },
+        })?.catch?.(() => undefined);
+      }
+      this.notifyPaymentFailed(tx);
+    }
+    return claim?.count === 1;
+  }
 
   private notifyPaymentFailed(tx: any) {
     void this.activity?.recordAudit({

@@ -56,6 +56,7 @@ function LoginContent() {
       localStorage.removeItem("semay_session_only");
       sessionStorage.removeItem("semay_session_only");
     }
+    if (user?.mustChangePassword) { router.push("/change-password"); return; }
     const nextPath = searchParams.get("next");
     const isSuperAdmin = user?.role === "SUPER_ADMIN";
     const safeNext =

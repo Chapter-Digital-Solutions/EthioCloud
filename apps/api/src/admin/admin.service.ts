@@ -14,6 +14,7 @@ import { PrismaService } from '../common/prisma/prisma.service';
 import type { AppRunnerService } from '../deployments/app-runner.service';
 import type { DeploymentsService } from '../deployments/deployments.service';
 import { Inject } from '@nestjs/common';
+import { EmailService } from '../common/email/email.service';
 
 export const ADMIN_APP_RUNNER = 'ADMIN_APP_RUNNER';
 export const ADMIN_DEPLOYMENTS = 'ADMIN_DEPLOYMENTS';
@@ -55,6 +56,7 @@ export class AdminService {
     @Optional()
     @Inject(ADMIN_DEPLOYMENTS)
     private readonly deployments?: DeploymentsService,
+    @Optional() private readonly email?: EmailService,
   ) {}
 
   private async audit(
@@ -712,6 +714,22 @@ export class AdminService {
       })
       .catch(() => {});
 
+    if (dto.resolutionNote?.trim() && this.email) {
+      void (async () => {
+        const author = await (this.prisma.user as any)?.findUnique?.({
+          where: { id: ticket.userId },
+          select: { email: true },
+        })?.catch?.(() => null);
+        if (author?.email) {
+          await this.email!.sendSupportReplyEmail(
+            author.email,
+            ticket.subject,
+            dto.resolutionNote!.trim(),
+          );
+        }
+      })().catch(() => undefined);
+    }
+
     await this.audit(
       adminId,
       adminEmail,
@@ -1301,5 +1319,160 @@ export class AdminService {
     }
 
     return lines.join('\n');
+  }
+
+  // --- Must-have sprint: orgs, suspension, credits, abuse, errors, email ---
+  async listOrganizations(search?: string) {
+    const q = search?.trim();
+    return this.prisma.organization.findMany({
+      where: q ? { OR: [
+        { name: { contains: q, mode: 'insensitive' } },
+        { slug: { contains: q, mode: 'insensitive' } },
+        { owner: { email: { contains: q, mode: 'insensitive' } } },
+      ] } : {},
+      select: {
+        id: true, name: true, slug: true, suspendedAt: true, suspendReason: true,
+        creditBalanceEtb: true, createdAt: true,
+        owner: { select: { id: true, email: true } },
+        subscriptions: { select: { planId: true, status: true, currentPeriodEnd: true }, take: 1 },
+        _count: { select: { projects: true, members: true } },
+      },
+      orderBy: { createdAt: 'desc' }, take: 200,
+    });
+  }
+
+  async setOrganizationSuspended(adminId: string, adminEmail: string | undefined, orgId: string, suspended: boolean, reason?: string) {
+    if (suspended && !reason?.trim()) throw new BadRequestException('A suspension reason is required.');
+    const org = await this.prisma.organization.findUnique({ where: { id: orgId }, select: { id: true, name: true } });
+    if (!org) throw new NotFoundException('Organization not found.');
+    const updated = await this.prisma.organization.update({
+      where: { id: orgId },
+      data: suspended
+        ? { suspendedAt: new Date(), suspendReason: reason!.trim().slice(0, 1000) }
+        : { suspendedAt: null, suspendReason: null },
+      select: { id: true, name: true, suspendedAt: true, suspendReason: true },
+    });
+    await this.audit(adminId, adminEmail, suspended ? 'ORG_SUSPENDED' : 'ORG_UNSUSPENDED',
+      suspended ? 'Workspace suspended by super admin' : 'Workspace restored by super admin',
+      `${org.name}${reason ? `: ${reason.trim()}` : ''}`);
+    return updated;
+  }
+
+  async overrideOrganizationPlan(adminId: string, adminEmail: string | undefined, orgId: string, planId: string, days: number, reason?: string) {
+    if (!reason?.trim()) throw new BadRequestException('A reason is required for a manual plan override.');
+    const plan = await this.prisma.plan.findUnique({ where: { id: planId } });
+    if (!plan) throw new NotFoundException(`Plan '${planId}' not found.`);
+    const org = await this.prisma.organization.findUnique({ where: { id: orgId }, select: { id: true, name: true, ownerId: true } });
+    if (!org) throw new NotFoundException('Organization not found.');
+    const safeDays = Math.min(Math.max(Math.floor(days) || 30, 1), 366);
+    const end = new Date(Date.now() + safeDays * 86400000);
+    const sub = await this.prisma.subscription.upsert({
+      where: { organizationId: orgId },
+      create: { userId: org.ownerId, organizationId: orgId, planId, status: 'ACTIVE', provider: 'ADMIN_OVERRIDE', currentPeriodStart: new Date(), currentPeriodEnd: plan.priceEtb === 0 ? null : end },
+      update: { planId, status: 'ACTIVE', provider: 'ADMIN_OVERRIDE', currentPeriodStart: new Date(), currentPeriodEnd: plan.priceEtb === 0 ? null : end, cancelledAt: null },
+    });
+    await this.audit(adminId, adminEmail, 'ADMIN_PLAN_OVERRIDE', 'Manual plan override by super admin',
+      `${org.name} -> ${planId} for ${safeDays} day(s): ${reason.trim()}`);
+    return sub;
+  }
+
+  async grantOrganizationCredit(adminId: string, adminEmail: string | undefined, orgId: string, amountEtb: number, reason?: string) {
+    if (!reason?.trim()) throw new BadRequestException('A reason is required for a credit grant.');
+    const amount = Math.floor(Number(amountEtb));
+    if (!Number.isFinite(amount) || amount <= 0 || amount > 1000000) throw new BadRequestException('Credit amount must be between 1 and 1,000,000 ETB.');
+    const org = await this.prisma.organization.findUnique({ where: { id: orgId }, select: { id: true, name: true } });
+    if (!org) throw new NotFoundException('Organization not found.');
+    const updated = await this.prisma.organization.update({
+      where: { id: orgId },
+      data: { creditBalanceEtb: { increment: amount } },
+      select: { id: true, name: true, creditBalanceEtb: true },
+    });
+    await this.audit(adminId, adminEmail, 'ADMIN_CREDIT_GRANTED', 'ETB credit granted by super admin',
+      `${org.name} +${amount} ETB (balance ${updated.creditBalanceEtb}): ${reason.trim()}`);
+    return updated;
+  }
+
+  async listAbuseQueue() {
+    const [flags, reports] = await Promise.all([
+      (this.prisma as any).abuseFlag.findMany({ orderBy: { createdAt: 'desc' }, take: 200 }),
+      (this.prisma as any).abuseReport.findMany({ orderBy: { createdAt: 'desc' }, take: 200 }),
+    ]);
+    return { flags, reports };
+  }
+
+  async reviewAbuseFlag(adminId: string, adminEmail: string | undefined, flagId: string, action: 'DISMISS' | 'TAKEDOWN', note?: string) {
+    const flag = await (this.prisma as any).abuseFlag.findUnique({ where: { id: flagId } });
+    if (!flag) throw new NotFoundException('Abuse flag not found.');
+    if (action === 'TAKEDOWN') {
+      if (flag.projectId) {
+        const project = await this.prisma.project.findUnique({
+          where: { id: flag.projectId },
+          select: { id: true, name: true, containerId: true, containerIds: true },
+        });
+        if (project) {
+          if (this.appRunner) {
+            await this.appRunner.stopApp(project.id, project.containerId, project.containerIds).catch(() => undefined);
+            await this.appRunner.removeProjectProxyRoute(project.name).catch(() => undefined);
+          }
+          await this.prisma.project.update({ where: { id: project.id }, data: { status: 'STOPPED', containerId: null, containerIds: [] } });
+          await this.prisma.customDomain.updateMany({
+            where: { projectId: project.id },
+            data: { sslStatus: 'BLOCKED_ABUSE' },
+          }).catch(() => undefined);
+        }
+      }
+    }
+    const updated = await (this.prisma as any).abuseFlag.update({
+      where: { id: flagId },
+      data: { status: action === 'TAKEDOWN' ? 'ACTIONED' : 'DISMISSED', reviewedById: adminId, reviewNote: note?.slice(0, 1000) || null },
+    });
+    await this.audit(adminId, adminEmail, action === 'TAKEDOWN' ? 'ABUSE_TAKEDOWN' : 'ABUSE_DISMISSED',
+      action === 'TAKEDOWN' ? 'Abuse takedown by super admin' : 'Abuse flag dismissed by super admin',
+      `${flag.kind} ${flag.projectId || ''} ${note || ''}`.trim());
+    return updated;
+  }
+
+  async listErrorEvents(status?: string) {
+    return (this.prisma as any).errorEvent.findMany({
+      where: status && status !== 'ALL' ? { status } : {},
+      orderBy: { lastSeenAt: 'desc' }, take: 200,
+    });
+  }
+
+  async resolveErrorEvent(adminId: string, adminEmail: string | undefined, id: string) {
+    const updated = await (this.prisma as any).errorEvent.update({ where: { id }, data: { status: 'RESOLVED' } });
+    await this.audit(adminId, adminEmail, 'ERROR_RESOLVED', 'Error event resolved', updated.fingerprint);
+    return updated;
+  }
+
+  async listEmailDeliveries(status?: string) {
+    return (this.prisma as any).emailDelivery.findMany({
+      where: status && status !== 'ALL' ? { status } : {},
+      orderBy: { createdAt: 'desc' }, take: 200,
+    });
+  }
+
+  async getOpsSummary() {
+    const dayAgo = new Date(Date.now() - 86400000);
+    const [orgs, suspendedOrgs, failed24h, queued, aiAgg, openFlags, openReports, errors24h, emailFailed24h] = await Promise.all([
+      this.prisma.organization.count(),
+      this.prisma.organization.count({ where: { suspendedAt: { not: null } } }),
+      this.prisma.deployment.count({ where: { status: { in: ['FAILED', 'ERROR'] }, createdAt: { gte: dayAgo } } }),
+      this.prisma.deployment.count({ where: { status: { in: ['QUEUED', 'BUILDING'] } } }),
+      (this.prisma as any).modelRouterLog?.aggregate
+        ? (this.prisma as any).modelRouterLog.aggregate({ where: { createdAt: { gte: dayAgo } }, _sum: { costUsd: true }, _count: true }).catch(() => null)
+        : Promise.resolve(null),
+      (this.prisma as any).abuseFlag.count({ where: { status: 'OPEN' } }).catch(() => 0),
+      (this.prisma as any).abuseReport.count({ where: { status: 'OPEN' } }).catch(() => 0),
+      (this.prisma as any).errorEvent.count({ where: { lastSeenAt: { gte: dayAgo }, status: 'OPEN' } }).catch(() => 0),
+      (this.prisma as any).emailDelivery.count({ where: { status: 'FAILED', createdAt: { gte: dayAgo } } }).catch(() => 0),
+    ]);
+    return {
+      organizations: orgs, suspendedOrganizations: suspendedOrgs,
+      failedDeployments24h: failed24h, queuedOrBuilding: queued,
+      aiSpendUsd24h: aiAgg?._sum?.costUsd ?? null, aiCalls24h: aiAgg?._count ?? null,
+      openAbuseFlags: openFlags, openAbuseReports: openReports,
+      openErrors24h: errors24h, failedEmails24h: emailFailed24h,
+    };
   }
 }

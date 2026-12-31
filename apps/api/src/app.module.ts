@@ -1,5 +1,5 @@
 import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
-import { APP_INTERCEPTOR } from '@nestjs/core';
+import { APP_FILTER, APP_INTERCEPTOR } from '@nestjs/core';
 import { ConfigModule } from '@nestjs/config';
 import { BullModule } from '@nestjs/bullmq';
 import { AppController } from './app.controller';
@@ -25,6 +25,8 @@ import {
   runWithRequestMeta,
 } from './common/util/request-meta.util';
 import { MaintenanceInterceptor } from './common/interceptors/maintenance.interceptor';
+import { OpsService } from './common/ops/ops.service';
+import { ErrorRecordingFilter, OpsController } from './common/ops/ops.controller';
 
 function resolveBullConnection() {
   const rawUrl = process.env.REDIS_URL?.trim();
@@ -92,9 +94,11 @@ function resolveBullConnection() {
     ActivityModule,
     PlatformModule,
   ],
-  controllers: [AppController],
+  controllers: [AppController, OpsController],
   providers: [
     AppService,
+    OpsService,
+    { provide: APP_FILTER, useClass: ErrorRecordingFilter },
     {
       provide: APP_INTERCEPTOR,
       useClass: MaintenanceInterceptor,

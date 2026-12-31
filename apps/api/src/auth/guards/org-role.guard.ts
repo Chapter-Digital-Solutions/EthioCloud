@@ -162,8 +162,14 @@ export class OrgRoleGuard implements CanActivate {
     if (!req.user?.apiKeyId && !isLeaveOrgRoute) {
       const orgPolicy = await this.prisma.organization?.findUnique({
         where: { id: membership.organizationId },
-        select: { require2fa: true },
+        select: { require2fa: true, suspendedAt: true, suspendReason: true },
       });
+      const method = String(req.method || 'GET').toUpperCase();
+      if ((orgPolicy as any)?.suspendedAt && method !== 'GET' && method !== 'HEAD') {
+        throw new ForbiddenException(
+          `This workspace is suspended by the platform administrator${(orgPolicy as any).suspendReason ? `: ${(orgPolicy as any).suspendReason}` : ''}. Contact support to appeal.`,
+        );
+      }
       if (orgPolicy?.require2fa) {
         const memberUser = await this.prisma.user?.findUnique({
           where: { id: userId },

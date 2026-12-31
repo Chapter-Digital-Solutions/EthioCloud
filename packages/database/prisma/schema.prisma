@@ -20,6 +20,7 @@ model User {
   twoFactorBackupCodes  String[]       @default([]) @map("two_factor_backup_codes")
   lastTotpStep          Int?           @map("last_totp_step")
   role                  String         @db.VarChar(50) // 'USER' | 'SUPER_ADMIN'
+  mustChangePassword    Boolean        @default(false) @map("must_change_password")
   status         String         @db.VarChar(50) // e.g., ACTIVE, INACTIVE
   emailVerified  Boolean        @default(false) @map("email_verified")
   createdAt      DateTime       @default(now()) @map("created_at")
@@ -103,6 +104,9 @@ model Organization {
   spendGuardAutoPause Boolean            @default(true) @map("spend_guard_auto_pause")
   webhookUrl    String?                  @map("webhook_url") @db.Text
   webhookEvents String[]                 @default([]) @map("webhook_events")
+  suspendedAt   DateTime?                @map("suspended_at")
+  suspendReason String?                  @map("suspend_reason") @db.Text
+  creditBalanceEtb Int                   @default(0) @map("credit_balance_etb")
   createdAt     DateTime                 @default(now()) @map("created_at")
   updatedAt     DateTime                 @updatedAt @map("updated_at")
 
@@ -413,6 +417,7 @@ model PaymentTransaction {
   checkoutUrl       String?       @map("checkout_url") @db.Text
   chapaReference    String?       @map("chapa_reference") @db.VarChar(150)
   rawWebhookPayload String?       @map("raw_webhook_payload") @db.Text
+  creditAppliedEtb Int           @default(0) @map("credit_applied_etb")
   verifiedAt        DateTime?     @map("verified_at")
   createdAt         DateTime      @default(now()) @map("created_at")
   updatedAt         DateTime      @updatedAt @map("updated_at")
@@ -779,4 +784,72 @@ model CopilotMessage {
 
   @@index([userId, organizationId, createdAt])
   @@map("copilot_messages")
+}
+
+model AbuseFlag {
+  id             String   @id @default(uuid())
+  organizationId String?  @map("organization_id")
+  projectId      String?  @map("project_id")
+  userId         String?  @map("user_id")
+  kind           String   @db.VarChar(60) // MINER_PATTERN | BRAND_IMPERSONATION | REPORT
+  severity       String   @default("MEDIUM") @db.VarChar(20)
+  detail         String   @db.Text
+  status         String   @default("OPEN") @db.VarChar(30) // OPEN | DISMISSED | ACTIONED
+  reviewedById   String?  @map("reviewed_by_id")
+  reviewNote     String?  @map("review_note") @db.Text
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+  @@index([status, createdAt])
+  @@map("abuse_flags")
+}
+
+model AbuseReport {
+  id            String   @id @default(uuid())
+  target        String   @db.VarChar(255) // project slug or domain reported
+  projectId     String?  @map("project_id")
+  category      String   @db.VarChar(60)
+  description   String   @db.Text
+  reporterEmail String?  @map("reporter_email") @db.VarChar(255)
+  status        String   @default("OPEN") @db.VarChar(30)
+  createdAt     DateTime @default(now()) @map("created_at")
+  @@index([status, createdAt])
+  @@map("abuse_reports")
+}
+
+model EmailDelivery {
+  id        String   @id @default(uuid())
+  to        String   @db.VarChar(255)
+  template  String   @db.VarChar(80)
+  subject   String   @db.VarChar(255)
+  provider  String   @db.VarChar(40) // smtp | resend | dev-log
+  status    String   @db.VarChar(30) // SENT | FAILED | DEV_LOGGED
+  error     String?  @db.Text
+  attempts  Int      @default(1)
+  createdAt DateTime @default(now()) @map("created_at")
+  @@index([status, createdAt])
+  @@map("email_deliveries")
+}
+
+model ErrorEvent {
+  id          String   @id @default(uuid())
+  fingerprint String   @unique @db.VarChar(64)
+  message     String   @db.Text
+  stack       String?  @db.Text
+  route       String?  @db.VarChar(255)
+  statusCode  Int?     @map("status_code")
+  count       Int      @default(1)
+  status      String   @default("OPEN") @db.VarChar(30) // OPEN | RESOLVED
+  firstSeenAt DateTime @default(now()) @map("first_seen_at")
+  lastSeenAt  DateTime @default(now()) @map("last_seen_at")
+  @@index([status, lastSeenAt])
+  @@map("error_events")
+}
+
+model HealthCheckResult {
+  id         String   @id @default(uuid())
+  overall    String   @db.VarChar(30) // ok | degraded | down
+  components Json
+  checkedAt  DateTime @default(now()) @map("checked_at")
+  @@index([checkedAt])
+  @@map("health_check_results")
 }

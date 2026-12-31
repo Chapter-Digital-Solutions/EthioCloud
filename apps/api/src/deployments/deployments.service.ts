@@ -28,6 +28,8 @@ import {
   validateUserImageReference,
 } from './deploy-input.validation';
 import { DeploymentProtectionService } from './deployment-protection.service';
+import { scanDeployAbuse } from '../common/abuse/abuse.util';
+import { EmailService } from '../common/email/email.service';
 import {
   consoleDeploymentUrl,
   parseRepoFullNameFromUrl,
@@ -80,6 +82,7 @@ export class DeploymentsService implements OnModuleInit, OnModuleDestroy {
     @Optional() private readonly activity?: ActivityService,
     @Optional() archiveService?: ArchiveService,
     @Optional() protectionService?: DeploymentProtectionService,
+    @Optional() private readonly email?: EmailService,
   ) {
     this.archive = archiveService || new ArchiveService();
     this.protection =
@@ -427,6 +430,50 @@ export class DeploymentsService implements OnModuleInit, OnModuleDestroy {
         }
       }
     }
+
+    // Workspace suspension + abuse heuristics + hourly deploy rate limit.
+    if (project.organizationId) {
+      const org = await (this.prisma.organization as any)?.findUnique?.({
+        where: { id: project.organizationId },
+        select: { suspendedAt: true, suspendReason: true },
+      })?.catch?.(() => null);
+      if ((org as any)?.suspendedAt) {
+        throw new ForbiddenException(
+          `This workspace is suspended${(org as any).suspendReason ? `: ${(org as any).suspendReason}` : ''}. Contact support to appeal.`,
+        );
+      }
+      const hourlyLimit = Number(process.env.SEMAY_MAX_DEPLOYS_PER_ORG_HOUR || 60);
+      if (hourlyLimit > 0 && typeof (this.prisma.deployment as any)?.count === 'function') {
+        const recent = await this.prisma.deployment.count({
+          where: { createdAt: { gte: new Date(Date.now() - 3600000) }, project: { organizationId: project.organizationId } },
+        }).catch(() => 0);
+        if (recent >= hourlyLimit) {
+          throw new ForbiddenException(`Deploy rate limit reached (${hourlyLimit}/hour for this workspace). Try again later.`);
+        }
+      }
+    }
+    const abuseSignals = scanDeployAbuse({
+      projectName: project.name,
+      displayName: (project as any).displayName,
+      repoUrl: (project as any).repoUrl || (project as any).repositoryUrl,
+      image: (project as any).dockerImage || (project as any).imageName,
+      startCommand: (project as any).startCommand,
+      buildCommand: (project as any).buildCommand,
+    });
+    for (const signal of abuseSignals) {
+      await (this.prisma as any).abuseFlag?.create?.({
+        data: {
+          organizationId: project.organizationId || null,
+          projectId: project.id,
+          userId: userId || project.ownerId || null,
+          kind: signal.kind, severity: signal.severity, detail: signal.detail,
+        },
+      }).catch(() => undefined);
+      if (signal.block) {
+        throw new ForbiddenException('This deployment was blocked by abuse protection (crypto-mining pattern). Contact support if this is a mistake.');
+      }
+    }
+
 
     // Preview compute guard: previews are real containers. Without a cap,
     // pushing to N branches (or opening N PRs) runs N always-on containers
@@ -1845,6 +1892,23 @@ export class DeploymentsService implements OnModuleInit, OnModuleDestroy {
           state: 'failure',
           description: `${targetEnv === 'PREVIEW' ? 'Preview' : 'Production'} deployment failed`,
         });
+      }
+      if (!willRetry && this.email) {
+        // Deploy-failed email to the project owner; delivery failure is
+        // logged in email_deliveries and never masks the deploy error.
+        void (async () => {
+          const owner = await (this.prisma.user as any)?.findUnique?.({
+            where: { id: (project as any).ownerId },
+            select: { email: true },
+          })?.catch?.(() => null);
+          if (owner?.email) {
+            await this.email!.sendDeployFailedEmail(
+              owner.email,
+              project.name,
+              failureReason,
+            );
+          }
+        })().catch(() => undefined);
       }
       void this.activity?.notifyWebhook(
         project.organizationId,

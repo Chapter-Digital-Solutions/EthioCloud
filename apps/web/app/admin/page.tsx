@@ -34,6 +34,7 @@ import {
   SupportAndAnnouncementsPanel,
 } from "../../components/admin/AdminOpsPanels";
 import { api, getApiErrorMessage } from "../../lib/api";
+import { AdminMustHavePanel } from "../../components/admin/AdminMustHavePanel";
 import { formatFullDate, formatRelativeTime } from "../../lib/format";
 
 interface AdminOverview {
@@ -72,7 +73,8 @@ type AdminTab =
   | "billing"
   | "support"
   | "audit"
-  | "reports";
+  | "reports"
+  | "ops";
 
 function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return "0 B";
@@ -103,6 +105,7 @@ export default function AdminPage() {
   const [systemConfig, setSystemConfig] = useState<AdminSystemConfig | null>(null);
   const [report, setReport] = useState<AdminReportPayload | null>(null);
   const [backups, setBackups] = useState<PlatformBackupRow[]>([]);
+  const [backupsUnavailable, setBackupsUnavailable] = useState("");
 
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState("");
@@ -139,7 +142,7 @@ export default function AdminPage() {
         api.get<AdminTicketRow[]>("/admin/support").catch(guard("support tickets", [] as AdminTicketRow[])),
         api.get<AdminAnnouncementRow[]>("/admin/announcements").catch(guard("announcements", [] as AdminAnnouncementRow[])),
         api.get<AdminSystemConfig>("/admin/settings").catch(guard("settings", null)),
-        api.get<PlatformBackupRow[]>("/admin/backups").catch(guard("backups", [] as PlatformBackupRow[])),
+        api.get<{ items: PlatformBackupRow[]; unavailable?: boolean; error?: string }>("/admin/backups").catch(guard("backups", { items: [] as PlatformBackupRow[], unavailable: false, error: "" })),
       ]);
       setOverview(ovRes.data);
       setHealth(healthRes.data);
@@ -150,7 +153,8 @@ export default function AdminPage() {
       setTickets(Array.isArray(ticketsRes.data) ? ticketsRes.data : []);
       setAnnouncements(Array.isArray(annRes.data) ? annRes.data : []);
       setSystemConfig(cfgRes.data);
-      setBackups(Array.isArray(backupsRes.data) ? backupsRes.data : []);
+      setBackups(Array.isArray(backupsRes.data?.items) ? backupsRes.data.items : Array.isArray(backupsRes.data) ? (backupsRes.data as unknown as PlatformBackupRow[]) : []);
+      setBackupsUnavailable(backupsRes.data?.unavailable ? backupsRes.data.error || "Backup storage is unreachable." : "");
       if (failed.length > 0) {
         setErrorMsg(`Some admin data could not be loaded (${failed.join(", ")}) — those sections may be incomplete, not empty.`);
       }
@@ -237,7 +241,7 @@ export default function AdminPage() {
     const initialTab = new URLSearchParams(window.location.search).get("tab");
     if (
       initialTab &&
-      ["overview", "users", "billing", "support", "audit", "reports"].includes(initialTab)
+      ["overview", "users", "billing", "support", "audit", "reports", "ops"].includes(initialTab)
     ) {
       setTab(initialTab as AdminTab);
       if (initialTab === "reports") void loadReport();
@@ -248,7 +252,7 @@ export default function AdminPage() {
         (ev as CustomEvent<string>)?.detail ||
         new URLSearchParams(window.location.search).get("tab") ||
         "overview";
-      if (["overview", "users", "billing", "support", "audit", "reports"].includes(next)) {
+      if (["overview", "users", "billing", "support", "audit", "reports", "ops"].includes(next)) {
         setTab(next as AdminTab);
         if (next === "reports") void loadReport();
         if (next === "audit") void loadAuditLogs("ALL");
@@ -667,6 +671,7 @@ export default function AdminPage() {
               { id: "support", label: "Support & Announcements" },
               { id: "audit", label: "Audit Logs, Config & DR" },
               { id: "reports", label: "Reports & Analytics" },
+              { id: "ops", label: "Operations, Abuse & Errors" },
             ].map((item) => (
               <button
                 key={item.id}
@@ -703,6 +708,8 @@ export default function AdminPage() {
               busy={loading}
             />
           )}
+
+          {tab === "ops" && <AdminMustHavePanel />}
 
           {tab === "users" && (
             <div className="space-y-6">
@@ -913,7 +920,9 @@ export default function AdminPage() {
                   </button>
                 </div>
 
-                {backups.length === 0 ? (
+                {backupsUnavailable ? (
+                  <div className="p-6 text-xs text-amber-300">{backupsUnavailable}</div>
+                ) : backups.length === 0 ? (
                   <div className="p-6 text-xs text-[var(--text-muted)]">
                     No platform backups found yet.
                   </div>

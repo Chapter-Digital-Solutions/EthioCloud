@@ -15,6 +15,7 @@ export const ALLOWED_API_SCOPES = [
   'databases:write',
   'storage:read',
   'storage:write',
+  'billing:read',
 ] as const;
 
 export type ApiKeyScope = (typeof ALLOWED_API_SCOPES)[number];

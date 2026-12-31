@@ -9,15 +9,18 @@ import { EncryptionModule } from '../common/crypto/encryption.module';
 import { DatabasesModule } from '../databases/databases.module';
 import { DeploymentsModule } from '../deployments/deployments.module';
 import { DeploymentsService } from '../deployments/deployments.service';
+import { McpService } from './mcp.service';
+import { McpController } from './mcp.controller';
 
 @Module({
   imports: [EncryptionModule, DatabasesModule, DeploymentsModule],
-  controllers: [PlatformController, PublicTogglesController, PublicMediaController],
+  controllers: [PlatformController, PublicTogglesController, PublicMediaController, McpController],
   providers: [
     PlatformService,
     QualityCheckService,
     EdgeCacheService,
     SecurityScanService,
+    McpService,
     {
       provide: 'DEPLOYMENTS_SERVICE',
       useExisting: DeploymentsService,

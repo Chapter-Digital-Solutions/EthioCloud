@@ -110,3 +110,29 @@ Semay is single-server today: no uptime/latency promise until proven.
       rows showing failed attempts at 0 cost + exactly one `200 OK`
       row per answered request. Confirm free-tier answers log 0 USD.
 
+
+## 7. Platform admin, abuse, email, ops
+
+- Superadmin: set `SEMAY_ADMIN_EMAIL` + `SEMAY_ADMIN_PASSWORD` in the server
+  `.env` only (never in git/chat). On boot Semay creates the SUPER_ADMIN
+  account if absent and forces a password change on first login; enable 2FA
+  immediately after. Existing accounts are never password-reset by seeding.
+- Admin console: `/admin` → Operations, Abuse & Errors (workspace
+  suspend/unsuspend, plan override, ETB credit grants, abuse queue takedown,
+  error events, email deliveries). All actions audit-logged; non-admins and
+  API keys get 403.
+- Abuse: disposable-email signup block, deploy rate limit
+  (`SEMAY_MAX_DEPLOYS_PER_ORG_HOUR`), miner-pattern deploy block,
+  brand-impersonation flags, public `/report-abuse`. Heuristics flag for
+  human review; they do not prove intent.
+- Email: set SMTP or `RESEND_API_KEY` plus `EMAIL_FROM` on your own domain
+  (SPF/DKIM at your DNS host). Deliveries are logged in admin; failures retry
+  once and never silently block core flows. Production without email config
+  fails closed for OTP/invite mail.
+- Health/status: `GET /api/v1/health`, `/api/v1/health/ready` (DB/Redis/
+  storage, 503 when down), public `/status` page with recorded check
+  history. Set `SEMAY_ALERT_WEBHOOK_URL` for deduped error-spike/health
+  alerts. Server errors are grouped/sanitized in admin → Errors.
+- MCP: `POST /api/v1/mcp` (JSON-RPC) with a Semay API key. Scopes:
+  `projects:read`, `projects:deploy`, `billing:read`. Tools: list_projects,
+  deploy_status, view_logs (redacted), trigger_redeploy, billing_status.

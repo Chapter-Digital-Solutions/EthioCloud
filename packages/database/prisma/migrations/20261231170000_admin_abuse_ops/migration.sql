@@ -1,0 +1,14 @@
+ALTER TABLE "users" ADD COLUMN "must_change_password" BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE "organizations" ADD COLUMN "suspended_at" TIMESTAMP(3), ADD COLUMN "suspend_reason" TEXT, ADD COLUMN "credit_balance_etb" INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE "payment_transactions" ADD COLUMN "credit_applied_etb" INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE "abuse_flags" ("id" TEXT NOT NULL, "organization_id" TEXT, "project_id" TEXT, "user_id" TEXT, "kind" TEXT NOT NULL, "severity" TEXT NOT NULL DEFAULT 'MEDIUM', "detail" TEXT NOT NULL, "status" TEXT NOT NULL DEFAULT 'OPEN', "reviewed_by_id" TEXT, "review_note" TEXT, "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, "updated_at" TIMESTAMP(3) NOT NULL, CONSTRAINT "abuse_flags_pkey" PRIMARY KEY ("id"));
+CREATE INDEX "abuse_flags_status_created_at_idx" ON "abuse_flags"("status", "created_at");
+CREATE TABLE "abuse_reports" ("id" TEXT NOT NULL, "target" TEXT NOT NULL, "project_id" TEXT, "category" TEXT NOT NULL, "description" TEXT NOT NULL, "reporter_email" TEXT, "status" TEXT NOT NULL DEFAULT 'OPEN', "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, CONSTRAINT "abuse_reports_pkey" PRIMARY KEY ("id"));
+CREATE INDEX "abuse_reports_status_created_at_idx" ON "abuse_reports"("status", "created_at");
+CREATE TABLE "email_deliveries" ("id" TEXT NOT NULL, "to" TEXT NOT NULL, "template" TEXT NOT NULL, "subject" TEXT NOT NULL, "provider" TEXT NOT NULL, "status" TEXT NOT NULL, "error" TEXT, "attempts" INTEGER NOT NULL DEFAULT 1, "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, CONSTRAINT "email_deliveries_pkey" PRIMARY KEY ("id"));
+CREATE INDEX "email_deliveries_status_created_at_idx" ON "email_deliveries"("status", "created_at");
+CREATE TABLE "error_events" ("id" TEXT NOT NULL, "fingerprint" TEXT NOT NULL, "message" TEXT NOT NULL, "stack" TEXT, "route" TEXT, "status_code" INTEGER, "count" INTEGER NOT NULL DEFAULT 1, "status" TEXT NOT NULL DEFAULT 'OPEN', "first_seen_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, "last_seen_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, CONSTRAINT "error_events_pkey" PRIMARY KEY ("id"));
+CREATE UNIQUE INDEX "error_events_fingerprint_key" ON "error_events"("fingerprint");
+CREATE INDEX "error_events_status_last_seen_at_idx" ON "error_events"("status", "last_seen_at");
+CREATE TABLE "health_check_results" ("id" TEXT NOT NULL, "overall" TEXT NOT NULL, "components" JSONB NOT NULL, "checked_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, CONSTRAINT "health_check_results_pkey" PRIMARY KEY ("id"));
+CREATE INDEX "health_check_results_checked_at_idx" ON "health_check_results"("checked_at");
