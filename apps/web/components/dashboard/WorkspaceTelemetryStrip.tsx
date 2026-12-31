@@ -23,7 +23,7 @@ export function WorkspaceTelemetryStrip({ metrics, projectsCount, loading }: Pro
       <StatCard label="Total applications" value={totalApps} loading={loading} />
       <StatCard
         label="Running deployments"
-        value={unavailable ? "—" : (running ?? 0)}
+        value={unavailable || running === null || running === undefined ? "—" : running}
         dotColor={!unavailable && (running ?? 0) > 0 ? "emerald" : "grey"}
         sublabel={
           unavailable
@@ -34,14 +34,14 @@ export function WorkspaceTelemetryStrip({ metrics, projectsCount, loading }: Pro
       />
       <StatCard
         label="Databases"
-        value={unavailable ? "—" : (databases ?? 0)}
-        sublabel={unavailable ? "metrics unavailable" : undefined}
+        value={unavailable || databases === null || databases === undefined ? "—" : databases}
+        sublabel={unavailable || databases === null ? "metrics unavailable" : undefined}
         loading={loading}
       />
       <StatCard
         label="Domains"
-        value={unavailable ? "—" : (domains ?? 0)}
-        sublabel={unavailable ? "metrics unavailable" : undefined}
+        value={unavailable || domains === null || domains === undefined ? "—" : domains}
+        sublabel={unavailable || domains === null ? "metrics unavailable" : undefined}
         loading={loading}
       />
     </section>

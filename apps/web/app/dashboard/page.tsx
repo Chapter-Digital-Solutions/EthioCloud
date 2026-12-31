@@ -50,8 +50,13 @@ export default function DashboardPage() {
     try {
       const [projRes, metricsRes, guardRes] = await Promise.all([
         api.get<DashboardProject[]>("/projects"),
-        api.get<OverviewMetrics>("/projects/metrics/overview?range=7d").catch(() => {
-          setLoadError("Workspace loaded, but metrics could not be loaded — usage and counts below may be unavailable, not zero.");
+        api.get<OverviewMetrics>("/projects/metrics/overview?range=7d").catch((err) => {
+          const status = (err as { response?: { status?: number } })?.response?.status;
+          setLoadError(
+            status === 404
+              ? "Metrics endpoint not found on the API — your API copy is older than this web copy. Restart both from the same updated folder, then Retry."
+              : `Workspace loaded, but metrics could not be loaded${status ? ` (API ${status})` : " (API unreachable)"} — usage and counts below are unavailable, not zero.`,
+          );
           return { data: null };
         }),
         api.get<SpendGuardState>("/billing/spend-guard").catch(() => {
@@ -194,6 +199,16 @@ export default function DashboardPage() {
         {loadError && (
           <div role="alert" className="rounded-md border border-[#EF4444]/35 bg-[#EF4444]/10 px-4 py-3 text-xs text-[#EF4444]">
             {loadError}{" "}
+            <button type="button" className="underline cursor-pointer min-h-10 px-2 font-semibold" onClick={() => void loadWorkspace(true)}>
+              Retry
+            </button>
+          </div>
+        )}
+
+        {!loading && metrics?.unavailable && metrics.unavailable.length > 0 && (
+          <div role="alert" className="rounded-md border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-300">
+            Some metrics could not be loaded ({metrics.unavailable.join(", ")}) — those counts show
+            “—”, not zero. Everything else below is real.{" "}
             <button type="button" className="underline cursor-pointer min-h-10 px-2 font-semibold" onClick={() => void loadWorkspace(true)}>
               Retry
             </button>

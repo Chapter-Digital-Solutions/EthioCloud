@@ -86,7 +86,7 @@ export function ResourceMetricsPanel({
   const hasSamples = activeContainers > 0 && memLimit > 0;
 
   const activity = metrics?.deploymentActivity ?? [];
-  const maxCount = Math.max(1, ...activity.map((a) => a.count));
+  const maxCount = Math.max(1, ...activity.map((a) => a.count ?? 0));
 
   const svgWidth = 280;
   const svgHeight = 76;
@@ -101,7 +101,7 @@ export function ResourceMetricsPanel({
       activity.length > 1
         ? padX + (idx / (activity.length - 1)) * plotW
         : padX + plotW / 2;
-    const y = padTop + plotH - (pt.count / maxCount) * plotH;
+    const y = padTop + plotH - ((pt.count ?? 0) / maxCount) * plotH;
     return { x, y, ...pt };
   });
 
@@ -204,7 +204,7 @@ export function ResourceMetricsPanel({
               <span>Deployment activity ({windowRange})</span>
               <span className="font-mono text-xs text-[var(--text-primary)]">
                 {hovered
-                  ? `${hovered.day} · ${hovered.count} deploy${hovered.count === 1 ? "" : "s"}`
+                  ? hovered.count === null ? `${hovered.day} · deployments unavailable` : `${hovered.day} · ${hovered.count} deploy${hovered.count === 1 ? "" : "s"}`
                   : `${activeContainers} active`}
               </span>
             </div>
@@ -289,7 +289,7 @@ export function ResourceMetricsPanel({
                     {/* 3px point markers on non-zero days */}
                     {coords.map(
                       (c, idx) =>
-                        c.count > 0 && (
+                        (c.count ?? 0) > 0 && (
                           <circle
                             key={c.day}
                             cx={c.x}

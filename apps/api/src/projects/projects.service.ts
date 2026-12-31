@@ -2343,6 +2343,12 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
     range = '7d',
     organizationId?: string,
   ) {
+    const validRanges = ['1h', '24h', '7d', '30d', 'today', 'yesterday'];
+    if (!validRanges.includes(range)) {
+      throw new BadRequestException(
+        `Invalid metrics range '${range}'. Use one of: ${validRanges.join(', ')}.`,
+      );
+    }
     // Build cache key that includes workspace scope and range
     const scopeKey = organizationId || userId;
     const cacheKey = `${scopeKey}__${range}`;
@@ -2384,8 +2390,11 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
 
     const scopeFilter = workspaceWhere(userId, organizationId);
 
-    const [projects, databases, buckets, domains, deployments] =
-      await Promise.all([
+    // Each sub-metric degrades independently: one failing query (older DB
+    // schema, a table not yet migrated, a transient error) must never 500
+    // the whole Overview. Failed sections are named in `unavailable` and
+    // their counts are null (unknown), never invented zeros.
+    const settled = await Promise.allSettled([
         this.prisma.project.findMany({
           where: { ...scopeFilter, archivedAt: null },
           select: {
@@ -2454,6 +2463,31 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
           take: 250,
         }),
       ]);
+    const sectionNames = [
+      'projects',
+      'databases',
+      'storage',
+      'domains',
+      'deployments',
+    ] as const;
+    const unavailable: string[] = [];
+    const section = <T,>(idx: number): T[] => {
+      const r = settled[idx];
+      if (r.status === 'fulfilled') return r.value as T[];
+      unavailable.push(sectionNames[idx]);
+      this.logger.warn(
+        `Overview metrics section '${sectionNames[idx]}' unavailable: ${
+          r.reason instanceof Error ? r.reason.message : String(r.reason)
+        }`,
+      );
+      return [];
+    };
+    const projects = section<any>(0);
+    const databases = section<any>(1);
+    const buckets = section<any>(2);
+    const domains = section<any>(3);
+    const deployments = section<any>(4);
+    const failed = (name: string) => unavailable.includes(name);
 
     const runningProjects = projects.filter(
       (p) =>
@@ -2469,9 +2503,9 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
         const samples = p.metrics || [];
         if (samples.length === 0) return null;
         const avgCpu =
-          samples.reduce((acc, m) => acc + m.cpuPercent, 0) / samples.length;
+          samples.reduce((acc: number, m: any) => acc + m.cpuPercent, 0) / samples.length;
         const avgMem =
-          samples.reduce((acc, m) => acc + m.memoryMb, 0) / samples.length;
+          samples.reduce((acc: number, m: any) => acc + m.memoryMb, 0) / samples.length;
         const memLim = samples[0].memoryLimitMb || 512;
         const cpuLim = p.cpuLimit || 0.5;
         return {
@@ -2534,7 +2568,7 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
         : 0;
 
     // Build deployment activity buckets based on range
-    const deploymentActivity: Array<{ day: string; count: number }> = [];
+    const deploymentActivity: Array<{ day: string; count: number | null }> = [];
     const daysBack =
       range === 'today' || range === 'yesterday' ? 1 : range === '30d' ? 30 : 7;
     for (let i = daysBack - 1; i >= 0; i--) {
@@ -2553,7 +2587,7 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
       }).length;
       deploymentActivity.push({
         day: d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
-        count,
+        count: failed('deployments') ? null : count,
       });
     }
 
@@ -2624,21 +2658,30 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
 
     const result = {
       counts: {
-        totalApplications: projects.length,
-        runningDeployments,
-        databases: databases.length,
-        domains: domains.length,
+        totalApplications: failed('projects') ? null : projects.length,
+        runningDeployments: failed('projects') ? null : runningDeployments,
+        databases: failed('databases') ? null : databases.length,
+        domains: failed('domains') ? null : domains.length,
       },
+      unavailable,
       resources: {
-        cpuPercent,
-        memoryPercent,
-        storagePercent,
-        vcpuUsed: Math.round(totalVcpuUsed * 100) / 100,
-        vcpuLimit: Math.round(totalVcpuLimit * 100) / 100,
-        memoryUsedMb: Math.round(totalMemUsed * 10) / 10,
-        memoryLimitMb: totalMemLimit,
-        storageUsedMb: Math.round(totalStorageUsedMb * 10) / 10,
-        storageLimitMb: totalStorageLimitMb,
+        cpuPercent: failed('projects') ? null : cpuPercent,
+        memoryPercent: failed('projects') ? null : memoryPercent,
+        storagePercent: failed('storage') ? null : storagePercent,
+        vcpuUsed: failed('projects')
+          ? null
+          : Math.round(totalVcpuUsed * 100) / 100,
+        vcpuLimit: failed('projects')
+          ? null
+          : Math.round(totalVcpuLimit * 100) / 100,
+        memoryUsedMb: failed('projects')
+          ? null
+          : Math.round(totalMemUsed * 10) / 10,
+        memoryLimitMb: failed('projects') ? null : totalMemLimit,
+        storageUsedMb: failed('storage')
+          ? null
+          : Math.round(totalStorageUsedMb * 10) / 10,
+        storageLimitMb: failed('storage') ? null : totalStorageLimitMb,
       },
       deploymentActivity,
       recentActivity: recentActivity.slice(0, 5),
@@ -2654,21 +2697,24 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
         redirectStatusCode: d.redirectStatusCode ?? null,
       })),
       monitoring: {
-        successRate,
-        avgCpuPercent: cpuPercent,
-        avgMemoryMb:
-          latestMetrics.length > 0
+        successRate: failed('deployments') ? null : successRate,
+        avgCpuPercent: failed('projects') ? null : cpuPercent,
+        avgMemoryMb: failed('projects')
+          ? null
+          : latestMetrics.length > 0
             ? Math.round((totalMemUsed / latestMetrics.length) * 10) / 10
             : 0,
-        activeContainers: runningDeployments,
-        totalDeployments,
-        failedDeployments,
+        activeContainers: failed('projects') ? null : runningDeployments,
+        totalDeployments: failed('deployments') ? null : totalDeployments,
+        failedDeployments: failed('deployments') ? null : failedDeployments,
       },
     };
-    this.overviewCache.set(cacheKey, {
-      expiresAt: Date.now() + 5000,
-      data: result,
-    });
+    if (unavailable.length === 0) {
+      this.overviewCache.set(cacheKey, {
+        expiresAt: Date.now() + 5000,
+        data: result,
+      });
+    }
     return result;
   }
 
