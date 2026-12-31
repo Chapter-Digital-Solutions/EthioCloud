@@ -1401,6 +1401,23 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
     }
   }
 
+  async pullImage(
+    imageTag: string,
+    onLog: (msg: string) => void = () => {},
+  ): Promise<void> {
+    const tag = (imageTag || '').trim();
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9._/:@-]{1,199}$/.test(tag)) {
+      throw new Error('Invalid image tag.');
+    }
+    onLog(`[IMAGE] Pulling image '${tag}'...`);
+    await this.execCommand(
+      `docker pull ${tag}`,
+      this.buildsDir,
+      onLog,
+    );
+    onLog(`[IMAGE] Image '${tag}' pulled.`);
+  }
+
   async rollbackToImage(
     project: any,
     imageName: string,

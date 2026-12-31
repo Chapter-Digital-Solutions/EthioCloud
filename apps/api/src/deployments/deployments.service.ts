@@ -709,6 +709,118 @@ export class DeploymentsService implements OnModuleInit {
     });
   }
 
+  async deployImageTag(
+    userId: string,
+    projectId: string,
+    imageTag: string,
+    organizationId?: string,
+  ) {
+    const project = await this.prisma.project.findUnique({
+      where: { id: projectId },
+      include: {
+        envVars: true,
+        domains: { where: { verified: true } },
+      },
+    });
+    if (!project) {
+      throw new NotFoundException('Project not found');
+    }
+    if (!this.hasProjectAccess(project, userId, organizationId)) {
+      throw new ForbiddenException('Not authorized to deploy this project');
+    }
+    if (project.archivedAt || project.status === 'ARCHIVED') {
+      throw new BadRequestException(
+        'This project is archived and cannot receive deployments. Unarchive it first.',
+      );
+    }
+    const tag = (imageTag || '').trim();
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9._/:@-]{1,199}$/.test(tag)) {
+      throw new BadRequestException(
+        'Enter a valid image tag, for example semay/my-app:latest.',
+      );
+    }
+
+    let logs = `[IMAGE] Deploying prebuilt image '${tag}'...\n`;
+    const deployment = await this.prisma.deployment.create({
+      data: {
+        projectId: project.id,
+        status: 'BUILDING',
+        branch: project.branch || 'main',
+        commitMessage: `Deploy image ${tag}`,
+        environment: 'PRODUCTION',
+        imageName: tag,
+        buildLogs: logs,
+      },
+    });
+    const append = (msg: string) => {
+      logs += `${msg}\n`;
+      this.gateway.emitLog(deployment.id, msg);
+    };
+
+    try {
+      await this.appRunner.pullImage(tag, append);
+      const decryptedProject = this.resolveProjectWithDecryptedEnv(
+        project,
+        'PRODUCTION',
+      );
+      await this.databasesService?.ensureAttachedDatabasesReadyAndConnected(
+        project.id,
+        decryptedProject.envVars,
+        append,
+      );
+      const result = await this.appRunner.rollbackToImage(
+        decryptedProject,
+        tag,
+        append,
+      );
+      const finalContainerIds =
+        Array.isArray(result.containerIds) && result.containerIds.length > 0
+          ? result.containerIds
+          : result.containerId
+            ? [result.containerId]
+            : [];
+      const updated = await this.prisma.deployment.update({
+        where: { id: deployment.id },
+        data: {
+          status: 'READY',
+          url: result.url,
+          containerId: result.containerId,
+          containerIds: finalContainerIds,
+          replicas: Math.max(1, finalContainerIds.length),
+          imageName: tag,
+          buildLogs: logs,
+        },
+      });
+      await this.prisma.project.update({
+        where: { id: project.id },
+        data: {
+          containerId: result.containerId,
+          containerIds: finalContainerIds,
+        },
+      });
+      this.gateway.emitStatus(deployment.id, 'READY', result.url);
+      void this.activity?.recordAudit({
+        organizationId: project.organizationId,
+        actorUserId: userId,
+        category: 'deploy',
+        action: 'DEPLOYMENT_IMAGE_READY',
+        title: `Deployed image ${tag} to ${project.name}`,
+        subtitle: `Image ${tag} is live`,
+      });
+      return updated;
+    } catch (err: any) {
+      const errMessage = err?.message || String(err);
+      logs += `[ERROR] Image deploy failed: ${errMessage}\n`;
+      const failureReason = this.extractFailureReason(logs, errMessage);
+      await this.prisma.deployment.update({
+        where: { id: deployment.id },
+        data: { status: 'ERROR', buildLogs: logs, failureReason },
+      });
+      this.gateway.emitStatus(deployment.id, 'ERROR');
+      throw new Error(failureReason);
+    }
+  }
+
   async restart(userId: string, deploymentId: string, organizationId?: string) {
     const deployment = await this.prisma.deployment.findUnique({
       where: { id: deploymentId },

@@ -134,21 +134,29 @@ export class EmailService {
     );
   }
 
-  async sendPipelineDeliveryEmail(email: string, pipelineName: string) {
-    const subject = `Semay pipeline finished: ${pipelineName}`;
+  async sendPipelineDeliveryEmail(
+    email: string,
+    pipelineName: string,
+    subject?: string,
+    body?: string,
+    runId?: string,
+  ) {
+    const finalSubject =
+      subject && subject.trim()
+        ? subject.trim()
+        : `Semay pipeline finished: ${pipelineName}`;
+    const finalBody =
+      body && body.trim()
+        ? body.trim()
+        : `Your durable pipeline ${pipelineName} finished all steps.`;
     const html = `
       <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px;">
         <h2 style="color: #10B981; margin-top: 0;">Pipeline delivered</h2>
-        <p>Your durable pipeline <strong>${this.escapeHtml(pipelineName)}</strong> finished all steps.</p>
-        <p style="font-size: 12px; color: #64748b;">Sent at ${new Date().toISOString()} by Semay Durable Pipelines.</p>
+        <p>${this.escapeHtml(finalBody)}</p>
+        <p style="font-size: 12px; color: #64748b;">Run: ${this.escapeHtml(pipelineName)}${runId ? ` (${this.escapeHtml(runId)})` : ''}. Sent at ${new Date().toISOString()} by Semay Durable Pipelines.</p>
       </div>
     `;
-    await this.sendEmail(
-      email,
-      subject,
-      html,
-      `Pipeline delivered: ${pipelineName}`,
-    );
+    await this.sendEmail(email, finalSubject, html, finalBody);
   }
 
   async sendVerificationEmail(email: string, otp: string) {

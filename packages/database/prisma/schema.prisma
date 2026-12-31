@@ -684,6 +684,7 @@ model PrivateLinkConfig {
   projectName    String   @map("project_name") @db.VarChar(150)
   staticIp       String   @map("static_ip") @db.VarChar(64)
   vpcPeerId      String?  @map("vpc_peer_id") @db.VarChar(120)
+  webhookUrl     String?  @map("webhook_url") @db.VarChar(500)
   enabled        Boolean  @default(true)
   updatedAt      DateTime @updatedAt @map("updated_at")
 

@@ -9,10 +9,12 @@ import {
   Post,
   Query,
   Request,
+  Res,
   UseGuards,
 } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { OrgRoleGuard, RequireRole } from '../auth/guards/org-role.guard';
+import { MediaRateLimitGuard } from '../common/guards/media-rate-limit.guard';
 import { PlatformService } from './platform.service';
 import {
   AddMediaDomainDto,
@@ -271,7 +273,65 @@ export class PlatformController {
       req.organizationId,
       dto,
       req.user?.email,
+      req.user?.id,
     );
+  }
+
+  @Get('pipelines/:id/backup')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  async getPipelineBackup(
+    @Request() req: any,
+    @Param('id') id: string,
+    @Res() res: any,
+  ) {
+    const file = await this.platform.getPipelineBackupFile(
+      id,
+      req.organizationId,
+    );
+    res.setHeader('Content-Type', file.mime);
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${file.filename}"`,
+    );
+    res.send(file.buffer);
+  }
+
+  @Get('pipelines/:id/artifact')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  async getPipelineArtifact(
+    @Request() req: any,
+    @Param('id') id: string,
+    @Res() res: any,
+  ) {
+    const file = await this.platform.getPipelineArtifactFile(
+      id,
+      req.organizationId,
+    );
+    res.setHeader('Content-Type', file.mime);
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${file.filename}"`,
+    );
+    res.send(file.buffer);
+  }
+
+  @Get('pipelines/:id/result')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  async getPipelineResult(
+    @Request() req: any,
+    @Param('id') id: string,
+    @Res() res: any,
+  ) {
+    const file = await this.platform.getPipelineResultFile(
+      id,
+      req.organizationId,
+    );
+    res.setHeader('Content-Type', 'application/json');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${file.filename}"`,
+    );
+    res.send(file.content);
   }
 
   @Post('pipelines/:id/retry')
@@ -309,6 +369,7 @@ export class PlatformController {
   }
 
   @Post('network-media/media-domain/:id/optimize')
+  @UseGuards(MediaRateLimitGuard)
   @RequireRole('OWNER', 'DEVELOPER')
   optimizeMedia(
     @Request() req: any,
@@ -322,6 +383,34 @@ export class PlatformController {
   @RequireRole('OWNER', 'DEVELOPER')
   deleteMediaDomain(@Request() req: any, @Param('id') id: string) {
     return this.platform.deleteMediaDomain(id, req.organizationId);
+  }
+
+  @Delete('network-media/private-link/:id')
+  @RequireRole('OWNER', 'DEVELOPER')
+  deletePrivateLink(@Request() req: any, @Param('id') id: string) {
+    return this.platform.deletePrivateLink(id, req.organizationId);
+  }
+
+  @Get('media/optimize')
+  @UseGuards(MediaRateLimitGuard)
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  async optimizeMediaDirect(
+    @Request() req: any,
+    @Query('url') url: string,
+    @Query('w') w: string,
+    @Query('fmt') fmt: string,
+    @Res() res: any,
+  ) {
+    const width = w ? Number(w) : undefined;
+    const result = await this.platform.optimizeMediaDirect(
+      req.organizationId,
+      url,
+      width,
+      fmt,
+    );
+    res.setHeader('Content-Type', result.mime);
+    res.setHeader('Cache-Control', result.cacheControl);
+    res.send(result.buffer);
   }
 
   @Get('support')

@@ -18,7 +18,7 @@ interface LinkRow {
   id: string;
   projectName: string;
   staticIp: string;
-  vpcPeerId?: string | null;
+  webhookUrl?: string | null;
   updatedAt?: string;
 }
 
@@ -60,7 +60,7 @@ export default function PrivateLinkAndMediaPage() {
   const [mediaDomains, setMediaDomains] = useState<MediaRule[]>([]);
   const [outboundIp, setOutboundIp] = useState<string | null>(null);
   const [projectId, setProjectId] = useState("");
-  const [vpcPeerId, setVpcPeerId] = useState("");
+  const [webhookUrl, setWebhookUrl] = useState("");
   const [hostname, setHostname] = useState("");
   const [maxWidth, setMaxWidth] = useState("1920");
 
@@ -69,11 +69,14 @@ export default function PrivateLinkAndMediaPage() {
   const [testingDomain, setTestingDomain] = useState(false);
   const [selectedRuleId, setSelectedRuleId] = useState("");
   const [imageUrl, setImageUrl] = useState("");
+  const [optimizeFormat, setOptimizeFormat] = useState("webp");
   const [optimizing, setOptimizing] = useState(false);
   const [result, setResult] = useState<OptimizeResult | null>(null);
 
   const [error, setError] = useState("");
   const [optimizeError, setOptimizeError] = useState("");
+  const { role } = useOrgRole();
+  const canEdit = role === 'OWNER' || role === 'DEVELOPER';
 
   const load = useCallback(async () => {
     try {
@@ -106,15 +109,31 @@ export default function PrivateLinkAndMediaPage() {
     try {
       await api.post("/platform/network-media/private-link", {
         projectId,
-        vpcPeerId: vpcPeerId.trim() || undefined,
+        webhookUrl: webhookUrl.trim() || undefined,
       });
-      setVpcPeerId("");
+      setWebhookUrl("");
       await load();
     } catch (err: unknown) {
       setError(getApiErrorMessage(err, "Failed to save private link."));
     } finally {
       setSavingLink(false);
     }
+  };
+
+  const deleteLink = async (id: string) => {
+    setError("");
+    try {
+      await api.delete(`/platform/network-media/private-link/${id}`);
+      await load();
+    } catch (err: unknown) {
+      setError(getApiErrorMessage(err, "Failed to delete private link."));
+    }
+  };
+
+  const copyText = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {}
   };
 
   const addDomain = async (e: FormEvent) => {
@@ -163,7 +182,7 @@ export default function PrivateLinkAndMediaPage() {
     try {
       const res = await api.post(
         `/platform/network-media/media-domain/${selectedRuleId}/optimize`,
-        { imageUrl: imageUrl.trim() },
+        { imageUrl: imageUrl.trim(), format: optimizeFormat },
       );
       setResult(res.data);
     } catch (err: unknown) {
@@ -176,11 +195,11 @@ export default function PrivateLinkAndMediaPage() {
   };
 
   return (
-    <ConsoleShell breadcrumb="Private Link & Media">
+    <ConsoleShell breadcrumb="Outbound IP & Media">
       <PageContainer>
         <PageHeader
-          title="Private Link & Media Optimizer"
-          description="Save the real outbound IP of this server for each project, and let the optimizer take and convert images from allowed domains (WebP/AVIF)."
+          title="Outbound IP & Media Optimizer"
+          description="Track the real outbound IP of this server for each project, send an alert webhook when it changes, and let the optimizer take and convert images from allowed domains (WebP/AVIF)."
           action={
             <button
               type="button"
@@ -204,7 +223,7 @@ export default function PrivateLinkAndMediaPage() {
             <div className="flex items-center gap-2">
               <Network className="w-4 h-4 text-[#0EA5E9]" />
               <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
-                Private Link (Static Outbound IPs)
+                Outbound IP Tracker
               </h2>
             </div>
 
@@ -232,27 +251,26 @@ export default function PrivateLinkAndMediaPage() {
                   </option>
                 ))}
               </select>
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={vpcPeerId}
-                  onChange={(e) => setVpcPeerId(e.target.value)}
-                  placeholder="Optional VPC Peer ID (vpc-0a1b2c)"
-                  className="flex-1 h-9 px-3 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)]"
-                />
-                <button
-                  type="submit"
-                  disabled={savingLink || !projectId}
-                  className="h-9 px-3.5 rounded semay-btn-primary text-xs font-semibold disabled:opacity-50"
-                >
-                  {savingLink ? "Detecting..." : "Assign Static IP"}
-                </button>
-              </div>
+              <input
+                type="url"
+                value={webhookUrl}
+                onChange={(e) => setWebhookUrl(e.target.value)}
+                disabled={!canEdit}
+                placeholder="Alert webhook URL (https://..., optional)"
+                className="w-full h-9 px-3 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)] disabled:opacity-50"
+              />
+              <button
+                type="submit"
+                disabled={savingLink || !projectId || !canEdit}
+                className="h-9 px-3.5 rounded semay-btn-primary text-xs font-semibold disabled:opacity-50"
+              >
+                {savingLink ? "Detecting..." : "Save outbound IP"}
+              </button>
               <p className="text-[11px] text-[var(--text-muted)]">
-                Assigning asks a public IP service for this server&apos;s real
-                outbound IP and saves it. The VPC peer ID is only saved as a
-                label. A real private link between two networks needs a cloud
-                account.
+                Saving asks a public IP service for this server&apos;s real
+                outbound IP and stores it for the project. Use this IP when you
+                whitelist the server on an external firewall or database. The
+                webhook receives a POST when the tracked outbound IP changes.
               </p>
             </form>
 
@@ -267,16 +285,12 @@ export default function PrivateLinkAndMediaPage() {
                 return (
                   <div
                     key={l.id}
-                    className="rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 flex flex-wrap items-center justify-between gap-2"
+                    className="rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 space-y-1.5"
                   >
-                    <span className="font-medium text-[var(--text-primary)]">
-                      {l.projectName}
-                    </span>
-                    <div className="flex items-center gap-2">
-                      <code className="font-mono text-emerald-400">
-                        {l.staticIp}
-                        {l.vpcPeerId ? ` · ${l.vpcPeerId}` : ""}
-                      </code>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-medium text-[var(--text-primary)]">
+                        {l.projectName}
+                      </span>
                       {outboundIp && (
                         <span
                           className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
@@ -289,6 +303,44 @@ export default function PrivateLinkAndMediaPage() {
                         </span>
                       )}
                     </div>
+                    <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                      <span className="text-[var(--text-muted)]">
+                        Tracked outbound IP:
+                      </span>
+                      <code className="font-mono text-emerald-400">
+                        {l.staticIp}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => void copyText(l.staticIp)}
+                        className="text-sky-400"
+                        title="Copy IP"
+                      >
+                        Copy IP
+                      </button>
+                    </div>
+                    {l.webhookUrl && (
+                      <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                        <span className="text-[var(--text-muted)]">
+                          Alert webhook:
+                        </span>
+                        <span className="text-[var(--text-muted)] truncate max-w-[260px]">
+                          {l.webhookUrl}
+                        </span>
+                      </div>
+                    )}
+                    {canEdit && (
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => void deleteLink(l.id)}
+                          className="text-red-400 text-[11px]"
+                          title="Delete record"
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -322,7 +374,7 @@ export default function PrivateLinkAndMediaPage() {
               />
               <button
                 type="submit"
-                disabled={addingDomain}
+                disabled={addingDomain || !canEdit}
                 className="h-9 px-3.5 rounded semay-btn-primary text-xs font-semibold disabled:opacity-50"
               >
                 {addingDomain ? "Adding..." : "Allow Domain"}
@@ -335,29 +387,53 @@ export default function PrivateLinkAndMediaPage() {
                   its images.
                 </p>
               )}
-              {mediaDomains.map((m) => (
-                <div
-                  key={m.id}
-                  className="rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 flex items-center justify-between gap-2"
-                >
-                  <div>
-                    <p className="font-mono text-[var(--text-primary)]">
-                      {m.hostname}
-                    </p>
-                    <p className="text-[11px] text-[var(--text-muted)]">
-                      Formats: {m.formats.join(", ")} · Max {m.maxWidth}px
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void removeMedia(m.id)}
-                    className="text-red-400"
-                    title="Remove domain"
+              {mediaDomains.map((m) => {
+                const origin =
+                  typeof window !== "undefined" ? window.location.origin : "";
+                const sample = `${origin}/api/v1/platform/media/optimize?url=${encodeURIComponent(
+                  `https://${m.hostname}/image.jpg`,
+                )}&w=800&fmt=webp`;
+                return (
+                  <div
+                    key={m.id}
+                    className="rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 space-y-1.5"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ))}
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <p className="font-mono text-[var(--text-primary)]">
+                          {m.hostname}
+                        </p>
+                        <p className="text-[11px] text-[var(--text-muted)]">
+                          Max {m.maxWidth}px · {m.formats.join(", ")}
+                        </p>
+                      </div>
+                      {canEdit && (
+                        <button
+                          type="button"
+                          onClick={() => void removeMedia(m.id)}
+                          className="text-red-400"
+                          title="Remove domain"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 text-[11px]">
+                      <span className="text-[var(--text-muted)]">Sample URL:</span>
+                      <code className="font-mono text-sky-400 truncate max-w-[260px]">
+                        {sample}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => void copyText(sample)}
+                        className="text-sky-400"
+                      >
+                        Copy
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
 
             {mediaDomains.length > 0 && (
@@ -380,6 +456,14 @@ export default function PrivateLinkAndMediaPage() {
                   ))}
                 </select>
                 <div className="flex gap-2">
+                  <select
+                    value={optimizeFormat}
+                    onChange={(e) => setOptimizeFormat(e.target.value)}
+                    className="h-9 px-2 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)]"
+                  >
+                    <option value="webp">WebP</option>
+                    <option value="avif">AVIF</option>
+                  </select>
                   <input
                     type="text"
                     value={imageUrl}

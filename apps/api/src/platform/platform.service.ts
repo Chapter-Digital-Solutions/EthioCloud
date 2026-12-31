@@ -3,19 +3,25 @@ import {
   Logger,
   NotFoundException,
   BadRequestException,
+  ForbiddenException,
   BadGatewayException,
   ServiceUnavailableException,
   OnModuleInit,
   OnModuleDestroy,
   Optional,
+  Inject,
 } from '@nestjs/common';
 import sharp from 'sharp';
 import * as crypto from 'crypto';
 import * as http from 'http';
 import * as fs from 'fs';
 import * as path from 'path';
+import * as zlib from 'zlib';
+import { promises as dnsPromises } from 'dns';
 import { execFile, spawn } from 'child_process';
 import { promisify } from 'util';
+import { DatabasesService } from '../databases/databases.service';
+import type { DeploymentsService } from '../deployments/deployments.service';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { ActivityService } from '../activity/activity.service';
 import { workspaceWhere } from '../common/workspace/workspace-scope';
@@ -58,7 +64,27 @@ export function evaluateFeatureToggle(
   return bucket < pct;
 }
 
-type PipelineStepKey = 'prepare' | 'checkpoint' | 'result' | 'notify';
+type PipelineJobType =
+  | 'db_backup'
+  | 'app_deploy'
+  | 'report_export'
+  | 'webhook_dispatch';
+type PipelineStepKey =
+  | 'dump'
+  | 'verify'
+  | 'store'
+  | 'deploy'
+  | 'health'
+  | 'export'
+  | 'dispatch'
+  | 'notify';
+type ReportSource =
+  | 'projects'
+  | 'deployments'
+  | 'databases'
+  | 'backups'
+  | 'audit_logs';
+type ReportFormat = 'csv' | 'json' | 'pdf';
 
 export interface PipelineStepRecord {
   [key: string]: any;
@@ -69,31 +95,60 @@ export interface PipelineStepRecord {
   error?: string;
 }
 
-/** Steps a user can put in a durable pipeline. Order is chosen per run. */
-const PIPELINE_STEP_CATALOG: Record<PipelineStepKey, { name: string; description: string }> = {
-  prepare: {
-    name: 'Prepare Payload',
-    description: 'Writes payload.json with the run name and the recipient.',
-  },
-  checkpoint: {
-    name: 'Write Checkpoint',
-    description: 'Saves how far the run got in checkpoint.json.',
-  },
-  result: {
-    name: 'Save Result File',
-    description: 'Writes result.json with the status of every step.',
-  },
-  notify: {
-    name: 'Deliver Notification',
-    description: 'Sends the result email to the run recipient.',
-  },
+const PIPELINE_JOB_TYPES: PipelineJobType[] = [
+  'db_backup',
+  'app_deploy',
+  'report_export',
+  'webhook_dispatch',
+];
+
+const PIPELINE_JOB_LABELS: Record<PipelineJobType, string> = {
+  db_backup: 'Automated database backup',
+  app_deploy: 'App deployment',
+  report_export: 'Report export',
+  webhook_dispatch: 'Webhook dispatch',
 };
 
-const DEFAULT_PIPELINE_STEP_KEYS: PipelineStepKey[] = [
-  'prepare',
-  'checkpoint',
-  'notify',
+const REPORT_SOURCES: ReportSource[] = [
+  'projects',
+  'deployments',
+  'databases',
+  'backups',
+  'audit_logs',
 ];
+
+/** Real steps of each pipeline job type. */
+const PIPELINE_STEP_CATALOG: Record<PipelineStepKey, { name: string }> = {
+  dump: { name: 'Dump database' },
+  verify: { name: 'Verify file and save checkpoint' },
+  store: { name: 'Upload backup to storage' },
+  deploy: { name: 'Pull image or build app' },
+  health: { name: 'Run health check' },
+  export: { name: 'Compile report file' },
+  dispatch: { name: 'Send signed webhook' },
+  notify: { name: 'Send alert' },
+};
+
+const JOB_DEFAULT_STEP_KEYS: Record<PipelineJobType, PipelineStepKey[]> = {
+  db_backup: ['dump', 'verify', 'store'],
+  app_deploy: ['deploy', 'health'],
+  report_export: ['export', 'verify'],
+  webhook_dispatch: ['dispatch'],
+};
+
+interface PipelineMeta {
+  name: string;
+  jobType: PipelineJobType;
+  targetId: string;
+  targetName: string;
+  config: Record<string, any>;
+  recipientEmail: string | null;
+  webhookUrl: string | null;
+  notifyByEmail: boolean;
+  requestedBy: string;
+  deploymentId: string | null;
+  result: any;
+}
 
 @Injectable()
 export class PlatformService implements OnModuleInit, OnModuleDestroy {
@@ -106,6 +161,10 @@ export class PlatformService implements OnModuleInit, OnModuleDestroy {
     @Optional() private readonly securityScan?: SecurityScanService,
     @Optional() private readonly email?: EmailService,
     @Optional() private readonly edgeCache?: EdgeCacheService,
+    @Optional() private readonly databases?: DatabasesService,
+    @Optional()
+    @Inject('DEPLOYMENTS_SERVICE')
+    private readonly deployments?: DeploymentsService,
   ) {}
 
   private async getWorkspaceProjects(userId: string, organizationId?: string) {
@@ -2678,16 +2737,173 @@ export class PlatformService implements OnModuleInit, OnModuleDestroy {
 
   async createPipeline(
     organizationId: string | undefined,
-    dto: { name: string; steps?: string[]; simulateFailStep3?: boolean },
-    recipientEmail?: string,
+    dto: {
+      jobType?: string;
+      databaseId?: string;
+      appId?: string;
+      imageTag?: string;
+      source?: string;
+      format?: string;
+      dateFrom?: string;
+      dateTo?: string;
+      targetUrl?: string;
+      payloadJson?: string;
+      notifyByEmail?: boolean;
+      recipientEmail?: string;
+      webhookUrl?: string;
+    },
+    defaultRecipientEmail?: string,
+    requestedBy?: string,
   ) {
-    const keys = this.resolvePipelineStepKeys(dto.steps);
+    const actorId = requestedBy || '';
+    const rawType = String(dto.jobType || '').trim().toLowerCase();
+    const aliases: Record<string, PipelineJobType> = {
+      database_backup: 'db_backup',
+      app_deployment: 'app_deploy',
+      report: 'report_export',
+      webhook: 'webhook_dispatch',
+    };
+    let jobType: PipelineJobType | null = null;
+    if (!rawType) {
+      jobType = dto.databaseId ? 'db_backup' : null;
+    } else if (PIPELINE_JOB_TYPES.includes(rawType as PipelineJobType)) {
+      jobType = rawType as PipelineJobType;
+    } else if (aliases[rawType]) {
+      jobType = aliases[rawType];
+    }
+    if (!jobType) {
+      throw new BadRequestException(
+        'Choose a job type: db_backup, app_deploy, report_export, or webhook_dispatch.',
+      );
+    }
+
+    let targetId = '';
+    let targetName = '';
+    let name = '';
+    const config: Record<string, any> = {};
+
+    if (jobType === 'db_backup') {
+      targetId = String(dto.databaseId || '').trim();
+      if (!targetId) {
+        throw new BadRequestException('Choose a database to back up.');
+      }
+      const db = await this.prisma.databaseInstance.findFirst({
+        where: { id: targetId, ...workspaceWhere(actorId, organizationId) },
+      });
+      if (!db) {
+        throw new NotFoundException('Database not found in this workspace.');
+      }
+      targetName = db.name;
+      config.databaseId = targetId;
+      name = `Database backup: ${db.name}`.slice(0, 150);
+    } else if (jobType === 'app_deploy') {
+      targetId = String(dto.appId || '').trim();
+      if (!targetId) {
+        throw new BadRequestException('Choose an app to deploy.');
+      }
+      const project = await this.prisma.project.findFirst({
+        where: { id: targetId, ...workspaceWhere(actorId, organizationId) },
+      });
+      if (!project) {
+        throw new NotFoundException('App not found in this workspace.');
+      }
+      if (project.archivedAt || project.status === 'ARCHIVED') {
+        throw new BadRequestException(
+          'This app is archived. Unarchive it before deploying.',
+        );
+      }
+      targetName = project.name;
+      config.appId = targetId;
+      if (dto.imageTag && dto.imageTag.trim()) {
+        const tag = dto.imageTag.trim();
+        if (!/^[a-zA-Z0-9][a-zA-Z0-9._/:@-]{1,199}$/.test(tag)) {
+          throw new BadRequestException(
+            'Enter a valid image tag, for example semay/my-app:latest.',
+          );
+        }
+        config.imageTag = tag;
+      }
+      name = `App deployment: ${project.name}`.slice(0, 150);
+    } else if (jobType === 'report_export') {
+      const source = String(dto.source || '').trim().toLowerCase();
+      if (!REPORT_SOURCES.includes(source as ReportSource)) {
+        throw new BadRequestException(
+          `Choose a report source: ${REPORT_SOURCES.join(', ')}.`,
+        );
+      }
+      const format = String(dto.format || 'csv').trim().toLowerCase();
+      if (!['csv', 'json', 'pdf'].includes(format)) {
+        throw new BadRequestException('Format must be csv, json, or pdf.');
+      }
+      const parseDate = (raw: string | undefined, endOfDay: boolean) => {
+        const value = raw?.trim();
+        if (!value) return null;
+        const d = new Date(value);
+        if (Number.isNaN(d.getTime())) {
+          throw new BadRequestException(
+            'Enter dates as YYYY-MM-DD, for example 2026-01-31.',
+          );
+        }
+        if (endOfDay && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
+          d.setUTCHours(23, 59, 59, 999);
+        }
+        return d;
+      };
+      const dateFrom = parseDate(dto.dateFrom, false);
+      const dateTo = parseDate(dto.dateTo, true);
+      if (dateFrom && dateTo && dateFrom.getTime() > dateTo.getTime()) {
+        throw new BadRequestException(
+          'The start date must be before the end date.',
+        );
+      }
+      targetId = source;
+      targetName = `${source} report`;
+      config.source = source;
+      config.format = format;
+      if (dateFrom) config.dateFrom = dateFrom.toISOString();
+      if (dateTo) config.dateTo = dateTo.toISOString();
+      name = `Report export: ${source} (${format.toUpperCase()})`.slice(0, 150);
+    } else {
+      if (!dto.targetUrl || !dto.targetUrl.trim()) {
+        throw new BadRequestException('Enter the webhook target URL.');
+      }
+      const targetUrl = await this.assertSafeWebhookUrl(dto.targetUrl);
+      if (!targetUrl) {
+        throw new BadRequestException('Enter the webhook target URL.');
+      }
+      const rawPayload = String(dto.payloadJson || '').trim();
+      if (!rawPayload) {
+        throw new BadRequestException('Enter the JSON payload to send.');
+      }
+      try {
+        JSON.parse(rawPayload);
+      } catch {
+        throw new BadRequestException('The payload is not valid JSON.');
+      }
+      const host = new URL(targetUrl).host;
+      targetId = targetUrl;
+      targetName = host;
+      config.targetUrl = targetUrl;
+      config.payloadJson = rawPayload;
+      name = `Webhook dispatch: ${host}`.slice(0, 150);
+    }
+
+    const webhookUrl = await this.assertSafeWebhookUrl(dto.webhookUrl);
+    const notifyByEmail = Boolean(dto.notifyByEmail);
+    const recipientEmail =
+      (dto.recipientEmail && dto.recipientEmail.trim()) ||
+      (notifyByEmail && defaultRecipientEmail && defaultRecipientEmail.trim()) ||
+      null;
+
+    const stepKeys: PipelineStepKey[] = [...JOB_DEFAULT_STEP_KEYS[jobType]];
+    if (notifyByEmail || webhookUrl) stepKeys.push('notify');
+
     const pipeline = await this.prisma.durablePipeline.create({
       data: {
         organizationId: organizationId ?? null,
-        name: dto.name.trim(),
+        name,
         status: 'QUEUED',
-        steps: keys.map((key) => ({
+        steps: stepKeys.map((key) => ({
           key,
           name: PIPELINE_STEP_CATALOG[key].name,
           status: 'PENDING',
@@ -2695,17 +2911,26 @@ export class PlatformService implements OnModuleInit, OnModuleDestroy {
         })),
       },
     });
-    this.writePipelineMeta(pipeline.id, {
-      name: pipeline.name,
-      recipientEmail: recipientEmail || null,
-      simulateFail: Boolean(dto.simulateFailStep3),
-    });
+    const meta: PipelineMeta = {
+      name,
+      jobType,
+      targetId,
+      targetName,
+      config,
+      recipientEmail,
+      webhookUrl,
+      notifyByEmail,
+      requestedBy: actorId,
+      deploymentId: null,
+      result: null,
+    };
+    this.writePipelineMeta(pipeline.id, meta);
     this.writeStepLog(
       pipeline.id,
-      `Run queued with ${keys.length} step(s): ${keys.map((k) => PIPELINE_STEP_CATALOG[k].name).join(' -> ')}`,
+      `${PIPELINE_JOB_LABELS[jobType]} queued for "${targetName}" (${stepKeys.map((k) => PIPELINE_STEP_CATALOG[k].name).join(' -> ')})`,
     );
     this.kickPipelineWorker();
-    return this.withPipelineDetails(pipeline);
+    return this.withPipelineDetails(pipeline, meta);
   }
 
   async retryPipeline(id: string, organizationId?: string) {
@@ -2717,9 +2942,10 @@ export class PlatformService implements OnModuleInit, OnModuleDestroy {
     if (['QUEUED', 'RUNNING', 'RETRYING'].includes(pipe.status)) {
       return this.withPipelineDetails(pipe);
     }
-    const steps = this.normalizeSteps(pipe.steps);
+    const meta = this.readPipelineMeta(pipe.id);
+    const steps = this.normalizeSteps(pipe.steps, meta.jobType);
     const resumeAt = steps.findIndex((s) => s.status !== 'SUCCEEDED');
-    if (resumeAt === -1) return this.withPipelineDetails(pipe);
+    if (resumeAt === -1) return this.withPipelineDetails(pipe, meta);
 
     // Only the unfinished steps go back to PENDING. The steps that already
     // succeeded keep their status, so the retry skips them.
@@ -2730,14 +2956,12 @@ export class PlatformService implements OnModuleInit, OnModuleDestroy {
       where: { id },
       data: { status: 'QUEUED', steps },
     });
-    // A retry runs for real, so the "fail on purpose" test option is turned off.
-    this.setPipelineSimulateFail(id, false);
     this.writeStepLog(
       id,
       `Retry queued from step ${resumeAt + 1} (${steps[resumeAt].name})`,
     );
     this.kickPipelineWorker();
-    return this.withPipelineDetails(updated);
+    return this.withPipelineDetails(updated, meta);
   }
 
   async deletePipeline(id: string, organizationId?: string) {
@@ -2753,68 +2977,140 @@ export class PlatformService implements OnModuleInit, OnModuleDestroy {
     return { deleted: true };
   }
 
-  private resolvePipelineStepKeys(raw?: string[]): PipelineStepKey[] {
-    const keys = (
-      Array.isArray(raw) && raw.length > 0
-        ? raw.map((k) => String(k).toLowerCase())
-        : DEFAULT_PIPELINE_STEP_KEYS
-    ) as string[];
-    if (keys.length > 8) {
-      throw new BadRequestException('A pipeline run can have at most 8 steps.');
+  async getPipelineResultFile(id: string, organizationId?: string) {
+    this.assertWorkspaceRecord(
+      await this.prisma.durablePipeline.findUnique({ where: { id } }),
+      organizationId,
+      'Pipeline',
+    );
+    const filePath = path.join(this.pipelineDir(id), 'result.json');
+    if (!fs.existsSync(filePath)) {
+      throw new NotFoundException('Result file is not available yet.');
     }
-    const seen = new Set<string>();
-    for (const key of keys) {
-      if (!Object.prototype.hasOwnProperty.call(PIPELINE_STEP_CATALOG, key)) {
-        throw new BadRequestException(
-          `Unknown pipeline step '${key}'. Use: ${Object.keys(PIPELINE_STEP_CATALOG).join(', ')}.`,
-        );
-      }
-      if (seen.has(key)) {
-        throw new BadRequestException(
-          `Step '${key}' can only be used once in a run.`,
-        );
-      }
-      seen.add(key);
+    return {
+      filename: `result-${id}.json`,
+      content: fs.readFileSync(filePath, 'utf8'),
+    };
+  }
+
+  async getPipelineArtifactFile(id: string, organizationId?: string) {
+    const pipe = this.assertWorkspaceRecord(
+      await this.prisma.durablePipeline.findUnique({ where: { id } }),
+      organizationId,
+      'Pipeline',
+    );
+    const meta = this.readPipelineMeta(pipe.id);
+    const artifact = meta.result?.artifact || meta.result?.backup;
+    const fileName = artifact?.fileName as string | undefined;
+    if (!fileName) {
+      throw new NotFoundException(
+        'No downloadable file is available for this job yet.',
+      );
     }
-    return keys as PipelineStepKey[];
+    const safeName = path.basename(fileName);
+    const filePath = path.join(this.pipelineDir(pipe.id), safeName);
+    if (!fs.existsSync(filePath)) {
+      throw new NotFoundException('The job file is not on disk anymore.');
+    }
+    const lower = safeName.toLowerCase();
+    const mime = lower.endsWith('.gz')
+      ? 'application/gzip'
+      : lower.endsWith('.csv')
+        ? 'text/csv'
+        : lower.endsWith('.json')
+          ? 'application/json'
+          : lower.endsWith('.pdf')
+            ? 'application/pdf'
+            : 'application/octet-stream';
+    return {
+      filename: safeName,
+      mime,
+      buffer: fs.readFileSync(filePath),
+    };
+  }
+
+  async getPipelineBackupFile(id: string, organizationId?: string) {
+    return this.getPipelineArtifactFile(id, organizationId);
   }
 
   /** Saved step list of a run, in the order the steps execute. */
-  private normalizeSteps(raw: unknown): PipelineStepRecord[] {
+  private normalizeSteps(
+    raw: unknown,
+    jobType: PipelineJobType = 'db_backup',
+  ): PipelineStepRecord[] {
     const list = Array.isArray(raw)
       ? (raw as Array<Record<string, any>>)
       : [];
-    if (list.length === 0) {
-      return DEFAULT_PIPELINE_STEP_KEYS.map((key) => ({
+    const defaultSteps = () =>
+      JOB_DEFAULT_STEP_KEYS[jobType].map((key) => ({
         key,
         name: PIPELINE_STEP_CATALOG[key].name,
         status: 'PENDING',
         durationMs: 0,
       }));
-    }
-    const legacyKeys: PipelineStepKey[] = ['prepare', 'checkpoint', 'notify'];
-    return list.map((s, i) => {
-      const rawKey = String(s?.key || '');
-      const key = (
-        Object.prototype.hasOwnProperty.call(PIPELINE_STEP_CATALOG, rawKey)
-          ? rawKey
-          : legacyKeys[i] || 'notify'
-      ) as PipelineStepKey;
-      return {
-        key,
-        name: PIPELINE_STEP_CATALOG[key].name,
+    if (list.length === 0) return defaultSteps();
+    const mapped: PipelineStepRecord[] = [];
+    for (const s of list) {
+      const rawKey = String(s?.key || '') as PipelineStepKey;
+      if (!Object.prototype.hasOwnProperty.call(PIPELINE_STEP_CATALOG, rawKey)) {
+        continue;
+      }
+      mapped.push({
+        key: rawKey,
+        name: PIPELINE_STEP_CATALOG[rawKey].name,
         status: String(s?.status || 'PENDING'),
         durationMs: Number(s?.durationMs) || 0,
         ...(s?.error ? { error: String(s.error) } : {}),
-      };
-    });
+      });
+    }
+    if (mapped.length === 0) return defaultSteps();
+    return mapped;
   }
 
-  private withPipelineDetails(run: { id: string; steps: unknown }) {
+  private withPipelineDetails(
+    run: { id: string; steps: unknown; name?: string },
+    metaOverride?: PipelineMeta,
+  ) {
+    const meta = metaOverride || this.readPipelineMeta(run.id);
+    const artifact = meta.result?.artifact || meta.result?.backup;
+    const artifactFileName = artifact?.fileName as string | undefined;
+    const artifactAvailable = Boolean(
+      artifactFileName &&
+        fs.existsSync(
+          path.join(this.pipelineDir(run.id), path.basename(artifactFileName)),
+        ),
+    );
+    let emailDelivered = false;
+    try {
+      emailDelivered = fs
+        .readdirSync(this.pipelineDir(run.id))
+        .some((f) => f.endsWith('-email.marker'));
+    } catch {}
+    let alertWebhookDelivered = false;
+    try {
+      alertWebhookDelivered = fs
+        .readdirSync(this.pipelineDir(run.id))
+        .some((f) => f.endsWith('-webhook.marker'));
+    } catch {}
     return {
       ...run,
-      steps: this.normalizeSteps(run.steps),
+      steps: this.normalizeSteps(run.steps, meta.jobType),
       log: this.readPipelineLog(run.id),
+      jobType: meta.jobType,
+      jobTypeLabel: PIPELINE_JOB_LABELS[meta.jobType] || meta.jobType,
+      targetId: meta.targetId,
+      targetName: meta.targetName,
+      recipientEmail: emailDelivered ? meta.recipientEmail : null,
+      notifyByEmail: meta.notifyByEmail,
+      alertWebhookDelivered,
+      artifactAvailable,
+      artifactFilename: artifactAvailable ? artifactFileName : null,
+      artifactKind: artifactAvailable ? artifact?.kind || 'backup' : null,
+      backupAvailable: artifactAvailable,
+      backupFilename: artifactAvailable ? artifactFileName : null,
+      resultAvailable: fs.existsSync(
+        path.join(this.pipelineDir(run.id), 'result.json'),
+      ),
     };
   }
 
@@ -2822,10 +3118,7 @@ export class PlatformService implements OnModuleInit, OnModuleDestroy {
     return path.resolve(this.computeRoot, 'pipelines', id);
   }
 
-  private writePipelineMeta(
-    id: string,
-    meta: { name: string; recipientEmail: string | null; simulateFail: boolean },
-  ) {
+  private writePipelineMeta(id: string, meta: PipelineMeta) {
     try {
       this.ensureComputeRoot();
       const dir = this.pipelineDir(id);
@@ -2837,28 +3130,51 @@ export class PlatformService implements OnModuleInit, OnModuleDestroy {
     } catch {}
   }
 
-  private readPipelineMeta(id: string): {
-    name: string;
-    recipientEmail: string | null;
-    simulateFail: boolean;
-  } {
+  private readPipelineMeta(id: string): PipelineMeta {
+    const fallback: PipelineMeta = {
+      name: '',
+      jobType: 'db_backup',
+      targetId: '',
+      targetName: '',
+      config: {},
+      recipientEmail: null,
+      webhookUrl: null,
+      notifyByEmail: false,
+      requestedBy: '',
+      deploymentId: null,
+      result: null,
+    };
     try {
       const raw = JSON.parse(
         fs.readFileSync(path.join(this.pipelineDir(id), 'run.json'), 'utf8'),
       );
+      const rawType = String(raw?.jobType || 'db_backup').toLowerCase();
+      const jobType: PipelineJobType = PIPELINE_JOB_TYPES.includes(
+        rawType as PipelineJobType,
+      )
+        ? (rawType as PipelineJobType)
+        : 'db_backup';
       return {
         name: String(raw?.name || ''),
-        recipientEmail: raw?.recipientEmail ? String(raw.recipientEmail) : null,
-        simulateFail: Boolean(raw?.simulateFail),
+        jobType,
+        targetId: raw?.targetId ? String(raw.targetId) : '',
+        targetName: raw?.targetName ? String(raw.targetName) : '',
+        config:
+          raw?.config && typeof raw.config === 'object'
+            ? raw.config
+            : { databaseId: raw?.targetId },
+        recipientEmail: raw?.recipientEmail
+          ? String(raw.recipientEmail)
+          : null,
+        webhookUrl: raw?.webhookUrl ? String(raw.webhookUrl) : null,
+        notifyByEmail: Boolean(raw?.notifyByEmail ?? raw?.notifyOnSuccess),
+        requestedBy: raw?.requestedBy ? String(raw.requestedBy) : '',
+        deploymentId: raw?.deploymentId ? String(raw.deploymentId) : null,
+        result: raw?.result ?? null,
       };
     } catch {
-      return { name: '', recipientEmail: null, simulateFail: false };
+      return fallback;
     }
-  }
-
-  private setPipelineSimulateFail(id: string, simulateFail: boolean) {
-    const meta = this.readPipelineMeta(id);
-    this.writePipelineMeta(id, { ...meta, simulateFail });
   }
 
   /** The worker takes queued runs one at a time, oldest first. */
@@ -2918,13 +3234,15 @@ export class PlatformService implements OnModuleInit, OnModuleDestroy {
     const dir = this.pipelineDir(saved.id);
     fs.mkdirSync(dir, { recursive: true });
     const meta = this.readPipelineMeta(saved.id);
-    const steps = this.normalizeSteps(saved.steps);
+    if (!meta.name) meta.name = saved.name;
+    const steps = this.normalizeSteps(saved.steps, meta.jobType);
     const start = steps.findIndex((s) => s.status !== 'SUCCEEDED');
     if (start === -1) {
       await this.prisma.durablePipeline.update({
         where: { id: saved.id },
         data: { status: 'SUCCEEDED', steps },
       });
+      this.writePipelineResultFile(saved, meta, steps, 'SUCCEEDED');
       this.writeStepLog(saved.id, 'Run finished: SUCCEEDED');
       return;
     }
@@ -2934,19 +3252,11 @@ export class PlatformService implements OnModuleInit, OnModuleDestroy {
         `Continuing from step ${start + 1} (${steps[start].name}); ${start} step(s) already saved`,
       );
     }
-    const lastIndex = steps.length - 1;
 
     for (let i = start; i < steps.length; i++) {
       const startedAt = Date.now();
       try {
-        await this.runPipelineStep(
-          i,
-          steps,
-          dir,
-          saved,
-          meta,
-          meta.simulateFail && i === lastIndex,
-        );
+        await this.runPipelineStep(i, steps, dir, saved, meta);
         steps[i] = {
           ...steps[i],
           status: 'SUCCEEDED',
@@ -2954,7 +3264,7 @@ export class PlatformService implements OnModuleInit, OnModuleDestroy {
           error: undefined,
         };
       } catch (err: any) {
-        const message = err?.message || String(err);
+        const message = String(err?.message || err);
         steps[i] = {
           ...steps[i],
           status: 'FAILED',
@@ -2962,7 +3272,12 @@ export class PlatformService implements OnModuleInit, OnModuleDestroy {
           error: message,
         };
         for (let j = i + 1; j < steps.length; j++) {
-          steps[j] = { ...steps[j], status: 'PENDING', durationMs: 0, error: undefined };
+          steps[j] = {
+            ...steps[j],
+            status: 'PENDING',
+            durationMs: 0,
+            error: undefined,
+          };
         }
         this.writeStepLog(
           saved.id,
@@ -2972,6 +3287,22 @@ export class PlatformService implements OnModuleInit, OnModuleDestroy {
           where: { id: saved.id },
           data: { status: 'FAILED', steps },
         });
+        this.writePipelineResultFile(saved, meta, steps, 'FAILED', message);
+        try {
+          await this.deliverPipelineMessage(
+            saved,
+            dir,
+            meta,
+            'FAILED',
+            this.buildPipelineSummary(meta, steps, 'FAILED', message, saved.id),
+            `failure-step-${i}`,
+          );
+        } catch (alertErr: any) {
+          this.writeStepLog(
+            saved.id,
+            `Failure alert could not be sent: ${alertErr?.message || alertErr}`,
+          );
+        }
         return;
       }
       // Checkpoint: keep what already succeeded, even if the next step fails.
@@ -2989,6 +3320,7 @@ export class PlatformService implements OnModuleInit, OnModuleDestroy {
       where: { id: saved.id },
       data: { status: 'SUCCEEDED', steps },
     });
+    this.writePipelineResultFile(saved, meta, steps, 'SUCCEEDED');
     this.writeStepLog(saved.id, 'Run finished: SUCCEEDED');
   }
 
@@ -2997,118 +3329,972 @@ export class PlatformService implements OnModuleInit, OnModuleDestroy {
     index: number,
     steps: PipelineStepRecord[],
     dir: string,
-    pipeline: { id: string; name: string },
-    meta: { name: string; recipientEmail: string | null; simulateFail: boolean },
-    forceFail: boolean,
+    pipeline: { id: string; name: string; organizationId?: string | null },
+    meta: PipelineMeta,
   ) {
     const step = steps[index];
-    const payloadPath = path.join(dir, 'payload.json');
+    const orgId = pipeline.organizationId ?? undefined;
 
-    if (step.key === 'prepare') {
-      fs.writeFileSync(
-        payloadPath,
-        JSON.stringify(
-          {
-            pipelineId: pipeline.id,
-            name: pipeline.name,
-            preparedAt: new Date().toISOString(),
-            recipientEmail: meta.recipientEmail || null,
-          },
-          null,
-          2,
-        ),
+    if (step.key === 'dump') {
+      if (!this.databases) {
+        throw new Error('Database backup service is not available.');
+      }
+      const databaseId = String(meta.config.databaseId || meta.targetId);
+      const dump = await this.databases.dumpDatabaseForPipeline(
+        meta.requestedBy || '',
+        databaseId,
+        orgId,
       );
-      this.writeStepLog(pipeline.id, 'payload.json written');
+      const safeName =
+        dump.dbName.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') ||
+        'database';
+      const stamp = new Date()
+        .toISOString()
+        .replace(/[-:]/g, '')
+        .replace(/\.\d+Z$/, 'Z');
+      let fileName: string;
+      let fileBuffer: Buffer;
+      if (dump.ext === 'sql') {
+        fileName = `backup-${safeName}-${stamp}.sql.gz`;
+        fileBuffer = zlib.gzipSync(dump.buffer);
+      } else if (dump.ext === 'archive') {
+        fileName = `backup-${safeName}-${stamp}.archive`;
+        fileBuffer = dump.buffer;
+      } else {
+        fileName = `backup-${safeName}-${stamp}.rdb`;
+        fileBuffer = dump.buffer;
+      }
+      const filePath = path.join(dir, fileName);
+      fs.writeFileSync(filePath, fileBuffer);
+      meta.result = {
+        ...(meta.result || {}),
+        artifact: {
+          kind: 'backup',
+          fileName,
+          databaseId,
+          databaseName: dump.dbName,
+          databaseType: dump.type,
+          mime: fileName.endsWith('.gz')
+            ? 'application/gzip'
+            : 'application/octet-stream',
+          sizeBytes: fileBuffer.length,
+        },
+      };
+      this.writePipelineMeta(pipeline.id, meta);
+      this.writeStepLog(
+        pipeline.id,
+        `Dumped database "${dump.dbName}" (${dump.type}) to ${fileName}`,
+      );
       return;
     }
 
-    if (step.key === 'checkpoint') {
-      const completed = steps
-        .slice(0, index)
-        .filter((s) => s.status === 'SUCCEEDED')
-        .map((s) => s.name);
+    if (step.key === 'verify') {
+      const artifact = meta.result?.artifact || meta.result?.backup;
+      const fileName = artifact?.fileName as string | undefined;
+      if (!fileName) {
+        throw new Error(
+          'The previous step did not save a file name. Retry from step 1.',
+        );
+      }
+      const filePath = path.join(dir, path.basename(fileName));
+      if (!fs.existsSync(filePath)) {
+        throw new Error(
+          `The file ${fileName} was not found on disk. Retry from step 1.`,
+        );
+      }
+      const stat = fs.statSync(filePath);
+      if (!stat.isFile() || stat.size <= 0) {
+        throw new Error(
+          `The file ${fileName} is empty. Check the input and retry from step 1.`,
+        );
+      }
+      const sizeMb = parseFloat((stat.size / (1024 * 1024)).toFixed(4));
+      artifact.sizeBytes = stat.size;
+      artifact.sizeMb = sizeMb;
+      artifact.verifiedAt = new Date().toISOString();
+      meta.result = { ...(meta.result || {}), artifact };
+      this.writePipelineMeta(pipeline.id, meta);
       fs.writeFileSync(
         path.join(dir, 'checkpoint.json'),
         JSON.stringify(
           {
-            savedAfterStep: index,
-            completedSteps: completed,
-            at: new Date().toISOString(),
-          },
-          null,
-          2,
-        ),
-      );
-      this.writeStepLog(pipeline.id, 'checkpoint.json written');
-      return;
-    }
-
-    if (step.key === 'result') {
-      if (forceFail) {
-        throw new Error('result file could not be saved (simulated failure)');
-      }
-      fs.writeFileSync(
-        path.join(dir, 'result.json'),
-        JSON.stringify(
-          {
             pipelineId: pipeline.id,
-            name: pipeline.name,
-            finishedAt: new Date().toISOString(),
-            steps: steps.map((s, i) => ({
-              name: s.name,
-              status: i < index ? s.status : i === index ? 'SUCCEEDED' : 'PENDING',
-            })),
+            jobType: meta.jobType,
+            targetId: meta.targetId,
+            databaseId: meta.config.databaseId || null,
+            databaseName: artifact.databaseName || null,
+            fileName,
+            sizeBytes: stat.size,
+            sizeMb,
+            verifiedAt: artifact.verifiedAt,
           },
           null,
           2,
         ),
       );
-      this.writeStepLog(pipeline.id, 'result.json written');
-      return;
-    }
-
-    // notify: send the result email.
-    if (forceFail) {
-      throw new Error(
-        'delivery failed (simulated failure asked for at run time)',
-      );
-    }
-    let payload: any = {};
-    if (fs.existsSync(payloadPath)) {
-      try {
-        payload = JSON.parse(fs.readFileSync(payloadPath, 'utf8'));
-      } catch {}
-    }
-    const recipient = meta.recipientEmail || payload?.recipientEmail;
-    if (!recipient) {
-      this.writeStepLog(pipeline.id, 'No recipient email: nothing was sent');
-      return;
-    }
-    // The marker makes this step safe after a crash: an email already sent
-    // is not sent a second time.
-    const markerPath = path.join(dir, 'delivered.marker');
-    if (fs.existsSync(markerPath)) {
       this.writeStepLog(
         pipeline.id,
-        `Email to ${recipient} was already sent earlier: skipped`,
+        `Verified ${fileName}: ${stat.size} bytes (${sizeMb} MB). Checkpoint saved.`,
       );
       return;
     }
-    if (!this.email) {
-      throw new Error('Email service is not available');
+
+    if (step.key === 'store') {
+      if (!this.databases) {
+        throw new Error('Database backup service is not available.');
+      }
+      const artifact = meta.result?.artifact || meta.result?.backup;
+      const fileName = artifact?.fileName as string | undefined;
+      if (!fileName) {
+        throw new Error(
+          'No backup file is ready to upload. Retry from step 1.',
+        );
+      }
+      const filePath = path.join(dir, path.basename(fileName));
+      if (!fs.existsSync(filePath)) {
+        throw new Error(
+          `The backup file ${fileName} was not found on disk. Retry from step 1.`,
+        );
+      }
+      const buffer = fs.readFileSync(filePath);
+      if (buffer.length === 0) {
+        throw new Error(`The backup file ${fileName} is empty. Retry from step 1.`);
+      }
+      if (!artifact.backupId) {
+        const databaseId = String(meta.config.databaseId || meta.targetId);
+        const stored = await this.databases.storeBackupFile(
+          meta.requestedBy || '',
+          databaseId,
+          orgId,
+          { fileName, buffer },
+        );
+        artifact.backupId = stored.id;
+        artifact.storageKey = stored.storageKey;
+        artifact.sizeMb = stored.sizeMb;
+        artifact.storedAt = new Date().toISOString();
+        meta.result = { ...(meta.result || {}), artifact };
+        this.writePipelineMeta(pipeline.id, meta);
+        this.writeStepLog(
+          pipeline.id,
+          `Backup saved to storage: ${stored.storageKey} (${stored.sizeMb} MB)`,
+        );
+      } else {
+        this.writeStepLog(
+          pipeline.id,
+          `Backup ${artifact.storageKey || fileName} was already saved earlier: skipped`,
+        );
+      }
+      return;
     }
-    await this.email.sendPipelineDeliveryEmail(
-      recipient,
-      payload?.name || meta.name || pipeline.name,
-    );
+
+    if (step.key === 'deploy') {
+      if (!this.deployments) {
+        throw new Error('Deployment service is not available.');
+      }
+      const projectId = String(meta.config.appId || meta.targetId);
+      try {
+        if (!meta.deploymentId) {
+          if (meta.config.imageTag) {
+            const dep = await this.deployments.deployImageTag(
+              meta.requestedBy || '',
+              projectId,
+              String(meta.config.imageTag),
+              orgId,
+            );
+            meta.deploymentId = dep.id;
+          } else {
+            const dep = await this.deployments.triggerDeployment(
+              projectId,
+              { commitMessage: `Durable pipeline deployment: ${pipeline.name}` },
+              orgId,
+            );
+            meta.deploymentId = dep.id;
+          }
+          this.writePipelineMeta(pipeline.id, meta);
+          this.writeStepLog(
+            pipeline.id,
+            `Deployment started: ${meta.deploymentId}${meta.config.imageTag ? ` (image ${meta.config.imageTag})` : ''}`,
+          );
+        }
+        const deadline = Date.now() + 12 * 60 * 1000;
+        let dep = await this.prisma.deployment.findUnique({
+          where: { id: meta.deploymentId },
+        });
+        while (
+          dep &&
+          ['QUEUED', 'BUILDING'].includes(dep.status) &&
+          Date.now() < deadline
+        ) {
+          await new Promise((resolve) => setTimeout(resolve, 2000));
+          dep = await this.prisma.deployment.findUnique({
+            where: { id: meta.deploymentId },
+          });
+        }
+        if (!dep) {
+          throw new Error('The deployment record was not found.');
+        }
+        if (dep.status !== 'READY') {
+          throw new Error(
+            dep.failureReason ||
+              `The deployment ended with status ${String(dep.status).toLowerCase()}.`,
+          );
+        }
+        meta.result = {
+          ...(meta.result || {}),
+          deployment: {
+            id: dep.id,
+            status: dep.status,
+            url: dep.url || null,
+            imageName: dep.imageName,
+            environment: dep.environment,
+          },
+        };
+        this.writePipelineMeta(pipeline.id, meta);
+        this.writeStepLog(
+          pipeline.id,
+          `Deployment ${dep.id} is live${dep.url ? ` at ${dep.url}` : ''}${dep.imageName ? ` (image ${dep.imageName})` : ''}`,
+        );
+        return;
+      } catch (err: any) {
+        const message = String(err?.message || err);
+        let previous: any = null;
+        try {
+          previous = await this.prisma.deployment.findFirst({
+            where: {
+              projectId,
+              status: 'READY',
+              imageName: { not: null },
+              ...(meta.deploymentId
+                ? { id: { not: meta.deploymentId } }
+                : {}),
+            },
+            orderBy: { createdAt: 'desc' },
+          });
+        } catch {}
+        const rollback = previous
+          ? {
+              available: true,
+              deploymentId: previous.id,
+              imageName: previous.imageName,
+              url: previous.url || null,
+            }
+          : { available: false };
+        meta.result = { ...(meta.result || {}), rollback };
+        this.writePipelineMeta(pipeline.id, meta);
+        const target = previous
+          ? ` Rollback target: deployment ${String(previous.id).slice(0, 8)} (image ${previous.imageName}).`
+          : ' Rollback target: no earlier successful deployment with a saved image was found.';
+        this.writeStepLog(pipeline.id, `${message}${target}`);
+        throw new Error(`${message}${target}`);
+      }
+    }
+
+    if (step.key === 'health') {
+      const deploymentId = meta.deploymentId;
+      if (!deploymentId) {
+        throw new Error(
+          'No deployment was started by the previous step. Retry from step 1.',
+        );
+      }
+      const dep = await this.prisma.deployment.findUnique({
+        where: { id: deploymentId },
+      });
+      if (!dep) {
+        throw new Error('The deployment record was not found. Retry from step 1.');
+      }
+      if (dep.status !== 'READY') {
+        throw new Error(
+          `The deployment is not ready (status ${String(dep.status).toLowerCase()}).`,
+        );
+      }
+      const containerId =
+        dep.containerId ||
+        (Array.isArray(dep.containerIds) ? dep.containerIds[0] : null);
+      if (!containerId) {
+        throw new Error(
+          'Health check failed: the deployment has no running container.',
+        );
+      }
+      const inspect = await this.docker(
+        ['inspect', '-f', '{{.State.Running}}', containerId],
+        8000,
+      );
+      if (inspect.code !== 0 || inspect.stdout.trim() !== 'true') {
+        throw new Error(
+          `Health check failed: container ${containerId.slice(0, 12)} is not running.`,
+        );
+      }
+      meta.result = {
+        ...(meta.result || {}),
+        health: {
+          healthy: true,
+          containerId,
+          url: dep.url || null,
+          checkedAt: new Date().toISOString(),
+        },
+      };
+      this.writePipelineMeta(pipeline.id, meta);
+      this.writeStepLog(
+        pipeline.id,
+        `Health check passed: container ${containerId.slice(0, 12)} is running${dep.url ? ` (${dep.url})` : ''}`,
+      );
+      return;
+    }
+
+    if (step.key === 'export') {
+      const { columns, rows } = await this.collectReportData(meta, orgId);
+      const format = String(meta.config.format || 'csv');
+      let content: Buffer;
+      let mime: string;
+      let ext: string;
+      if (format === 'json') {
+        content = Buffer.from(
+          JSON.stringify(
+            {
+              jobId: pipeline.id,
+              source: meta.config.source,
+              generatedAt: new Date().toISOString(),
+              dateFrom: meta.config.dateFrom || null,
+              dateTo: meta.config.dateTo || null,
+              rowCount: rows.length,
+              rows,
+            },
+            null,
+            2,
+          ),
+          'utf8',
+        );
+        mime = 'application/json';
+        ext = 'json';
+      } else if (format === 'pdf') {
+        content = this.buildPdfReport(
+          `${meta.targetName || 'Report'} (${String(meta.config.source || '')})`,
+          columns,
+          rows,
+        );
+        mime = 'application/pdf';
+        ext = 'pdf';
+      } else {
+        const esc = (v: any) => {
+          const s = String(v ?? '');
+          return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+        };
+        const csv =
+          [
+            columns.join(','),
+            ...rows.map((r) =>
+              columns.map((c) => esc((r as any)[c])).join(','),
+            ),
+          ].join('\r\n') + '\r\n';
+        content = Buffer.from(csv, 'utf8');
+        mime = 'text/csv';
+        ext = 'csv';
+      }
+      const stamp = new Date()
+        .toISOString()
+        .replace(/[-:]/g, '')
+        .replace(/\.\d+Z$/, 'Z');
+      const safeSource =
+        String(meta.config.source || 'report')
+          .toLowerCase()
+          .replace(/[^a-z0-9_-]+/g, '-')
+          .replace(/^-+|-+$/g, '') || 'report';
+      const fileName = `report-${safeSource}-${stamp}.${ext}`;
+      fs.writeFileSync(path.join(dir, fileName), content);
+      const artifact = {
+        kind: 'report',
+        fileName,
+        source: meta.config.source,
+        format,
+        mime,
+        sizeBytes: content.length,
+        rowCount: rows.length,
+      };
+      meta.result = { ...(meta.result || {}), artifact };
+      this.writePipelineMeta(pipeline.id, meta);
+      this.writeStepLog(
+        pipeline.id,
+        `Report compiled from ${meta.config.source}: ${rows.length} row(s), ${content.length} bytes -> ${fileName}`,
+      );
+      return;
+    }
+
+    if (step.key === 'dispatch') {
+      const targetUrl = String(meta.config.targetUrl || '');
+      const payloadRaw = String(meta.config.payloadJson || '');
+      if (!targetUrl || !payloadRaw) {
+        throw new Error(
+          'This job is missing its target URL or payload. Retry from step 1.',
+        );
+      }
+      const markerPath = path.join(dir, 'dispatch-webhook.marker');
+      if (fs.existsSync(markerPath)) {
+        try {
+          meta.result = {
+            ...(meta.result || {}),
+            dispatch: JSON.parse(fs.readFileSync(markerPath, 'utf8')),
+          };
+          this.writePipelineMeta(pipeline.id, meta);
+        } catch {}
+        this.writeStepLog(
+          pipeline.id,
+          `Webhook to ${targetUrl} was already delivered earlier: skipped`,
+        );
+        return;
+      }
+      const secret =
+        process.env.WEBHOOK_SIGNING_SECRET ||
+        process.env.JWT_SECRET ||
+        'semay-dev-webhook-secret';
+      const timestamp = String(Math.floor(Date.now() / 1000));
+      const signature = crypto
+        .createHmac('sha256', secret)
+        .update(`${timestamp}.${payloadRaw}`)
+        .digest('hex');
+      const idempotencyKey = `${pipeline.id}:dispatch`;
+      const delays = [0, 1000, 3000];
+      let lastError = '';
+      let attempts = 0;
+      for (let attempt = 0; attempt < delays.length; attempt++) {
+        if (delays[attempt] > 0) {
+          await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
+        }
+        attempts = attempt + 1;
+        try {
+          const res = await fetch(targetUrl, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'x-semay-signature': `sha256=${signature}`,
+              'x-semay-timestamp': timestamp,
+              'x-semay-event': 'durable_pipeline.webhook_dispatch',
+              'idempotency-key': idempotencyKey,
+              'user-agent': 'Semay-Durable-Pipelines/1.0',
+            },
+            body: payloadRaw,
+            signal: AbortSignal.timeout(8000),
+          });
+          if (res.ok) {
+            const dispatch = {
+              url: targetUrl,
+              status: res.status,
+              attempts,
+              idempotencyKey,
+              deliveredAt: new Date().toISOString(),
+            };
+            meta.result = { ...(meta.result || {}), dispatch };
+            this.writePipelineMeta(pipeline.id, meta);
+            try {
+              fs.writeFileSync(markerPath, JSON.stringify(dispatch, null, 2));
+            } catch {}
+            this.writeStepLog(
+              pipeline.id,
+              `Webhook delivered to ${targetUrl}: HTTP ${res.status} on attempt ${attempts} (idempotency key ${idempotencyKey})`,
+            );
+            return;
+          }
+          lastError = `HTTP ${res.status}`;
+          if (res.status >= 400 && res.status < 500 && ![408, 429].includes(res.status)) {
+            break;
+          }
+          this.writeStepLog(
+            pipeline.id,
+            `Webhook attempt ${attempts} to ${targetUrl} failed: HTTP ${res.status}`,
+          );
+        } catch (err: any) {
+          lastError = err?.message || String(err);
+          this.writeStepLog(
+            pipeline.id,
+            `Webhook attempt ${attempts} to ${targetUrl} failed: ${lastError}`,
+          );
+        }
+      }
+      throw new Error(
+        `Could not deliver the webhook to ${targetUrl} after ${attempts} attempt(s): ${lastError || 'network error'}.`,
+      );
+    }
+
+    if (step.key === 'notify') {
+      await this.deliverPipelineMessage(
+        pipeline,
+        dir,
+        meta,
+        'SUCCEEDED',
+        this.buildPipelineSummary(
+          meta,
+          steps,
+          'SUCCEEDED',
+          undefined,
+          pipeline.id,
+        ),
+        'delivery',
+      );
+      return;
+    }
+
+    throw new Error(`Unsupported pipeline step "${step.key}".`);
+  }
+
+  private buildPipelineSummary(
+    meta: PipelineMeta,
+    steps: PipelineStepRecord[],
+    status: string,
+    error?: string,
+    pipelineId?: string,
+  ) {
+    const lines: string[] = [];
+    lines.push(`Job: ${meta.name}`);
+    lines.push(`Type: ${PIPELINE_JOB_LABELS[meta.jobType] || meta.jobType}`);
+    const targetLabels: Record<PipelineJobType, string> = {
+      db_backup: 'Database',
+      app_deploy: 'App',
+      report_export: 'Report',
+      webhook_dispatch: 'Webhook target',
+    };
+    if (meta.targetName) {
+      lines.push(`${targetLabels[meta.jobType]}: ${meta.targetName}`);
+    }
+    const artifact = meta.result?.artifact || meta.result?.backup;
+    if (artifact?.fileName) {
+      lines.push(
+        `${artifact.kind === 'report' ? 'Report file' : 'Backup file'}: ${artifact.fileName}`,
+      );
+    }
+    if (artifact?.sizeMb !== undefined) {
+      lines.push(`File size: ${artifact.sizeMb} MB`);
+    }
+    if (artifact?.rowCount !== undefined) {
+      lines.push(`Rows: ${artifact.rowCount}`);
+    }
+    const deployment = meta.result?.deployment;
+    if (deployment?.url) lines.push(`App URL: ${deployment.url}`);
+    if (deployment?.status) {
+      lines.push(`Deployment status: ${deployment.status}`);
+      if (deployment.imageName) lines.push(`Image: ${deployment.imageName}`);
+    }
+    const rollback = meta.result?.rollback;
+    if (meta.jobType === 'app_deploy' && rollback) {
+      if (rollback.available) {
+        lines.push(
+          `Rollback target: deployment ${String(rollback.deploymentId || '').slice(0, 8)} (image ${rollback.imageName || 'unknown'})`,
+        );
+      } else {
+        lines.push(
+          'Rollback target: none (no earlier successful deployment with a saved image was found)',
+        );
+      }
+    }
+    const dispatch = meta.result?.dispatch;
+    if (meta.jobType === 'webhook_dispatch' && dispatch) {
+      lines.push(
+        `Webhook: ${dispatch.url} answered HTTP ${dispatch.status} on attempt ${dispatch.attempts}`,
+      );
+      lines.push(`Idempotency key: ${dispatch.idempotencyKey}`);
+    }
+    lines.push(`Status: ${status}`);
+    for (let i = 0; i < steps.length; i++) {
+      const s = steps[i];
+      lines.push(
+        `Step ${i + 1} (${s.name}): ${s.status}${s.error ? ` - ${s.error}` : ''}`,
+      );
+    }
+    if (pipelineId) {
+      const base = `${process.env.FRONTEND_URL || 'http://localhost:3000'}/api/v1/platform/pipelines/${pipelineId}`;
+      if (artifact?.fileName) lines.push(`Download file: ${base}/artifact`);
+      lines.push(`Result JSON: ${base}/result`);
+    }
+    if (error) lines.push(`Error: ${error}`);
+    return lines.join('\n');
+  }
+
+  /** Real rows for a report export, scoped to the workspace and date range. */
+  private async collectReportData(meta: PipelineMeta, orgId?: string) {
+    const uid = meta.requestedBy || '';
+    const source = String(meta.config.source || '');
+    const range: any = {};
+    if (meta.config.dateFrom) range.gte = new Date(meta.config.dateFrom);
+    if (meta.config.dateTo) range.lte = new Date(meta.config.dateTo);
+    const dateWhere = Object.keys(range).length ? { createdAt: range } : {};
+    const iso = (d: any) =>
+      d instanceof Date ? d.toISOString() : d ? String(d) : '';
+
+    if (source === 'projects') {
+      const rows = await this.prisma.project.findMany({
+        where: { ...workspaceWhere(uid, orgId), ...dateWhere },
+        orderBy: { createdAt: 'desc' },
+        take: 5000,
+        select: {
+          id: true,
+          name: true,
+          framework: true,
+          status: true,
+          branch: true,
+          repositoryUrl: true,
+          createdAt: true,
+        },
+      });
+      return {
+        columns: [
+          'id',
+          'name',
+          'framework',
+          'status',
+          'branch',
+          'repositoryUrl',
+          'createdAt',
+        ],
+        rows: rows.map((r) => ({
+          id: r.id,
+          name: r.name,
+          framework: r.framework || '',
+          status: r.status,
+          branch: r.branch || '',
+          repositoryUrl: r.repositoryUrl || '',
+          createdAt: iso(r.createdAt),
+        })),
+      };
+    }
+    if (source === 'deployments') {
+      const rows = await this.prisma.deployment.findMany({
+        where: { project: workspaceWhere(uid, orgId), ...dateWhere },
+        orderBy: { createdAt: 'desc' },
+        take: 5000,
+        select: {
+          id: true,
+          status: true,
+          environment: true,
+          branch: true,
+          commitHash: true,
+          url: true,
+          createdAt: true,
+          project: { select: { name: true } },
+        },
+      });
+      return {
+        columns: [
+          'id',
+          'appName',
+          'environment',
+          'status',
+          'branch',
+          'commitHash',
+          'url',
+          'createdAt',
+        ],
+        rows: rows.map((r) => ({
+          id: r.id,
+          appName: r.project?.name || '',
+          environment: r.environment || '',
+          status: r.status,
+          branch: r.branch || '',
+          commitHash: r.commitHash || '',
+          url: r.url || '',
+          createdAt: iso(r.createdAt),
+        })),
+      };
+    }
+    if (source === 'databases') {
+      const rows = await this.prisma.databaseInstance.findMany({
+        where: { ...workspaceWhere(uid, orgId), ...dateWhere },
+        orderBy: { createdAt: 'desc' },
+        take: 5000,
+        select: {
+          id: true,
+          name: true,
+          type: true,
+          engineVersion: true,
+          status: true,
+          dbName: true,
+          region: true,
+          lastBackupAt: true,
+          createdAt: true,
+        },
+      });
+      return {
+        columns: [
+          'id',
+          'name',
+          'type',
+          'engineVersion',
+          'status',
+          'dbName',
+          'region',
+          'lastBackupAt',
+          'createdAt',
+        ],
+        rows: rows.map((r) => ({
+          id: r.id,
+          name: r.name,
+          type: r.type,
+          engineVersion: r.engineVersion || '',
+          status: r.status,
+          dbName: r.dbName,
+          region: r.region || '',
+          lastBackupAt: iso(r.lastBackupAt),
+          createdAt: iso(r.createdAt),
+        })),
+      };
+    }
+    if (source === 'backups') {
+      const rows = await this.prisma.databaseBackup.findMany({
+        where: { database: workspaceWhere(uid, orgId), ...dateWhere },
+        orderBy: { createdAt: 'desc' },
+        take: 5000,
+        select: {
+          id: true,
+          name: true,
+          status: true,
+          storageKey: true,
+          sizeMb: true,
+          createdAt: true,
+          database: { select: { name: true } },
+        },
+      });
+      return {
+        columns: [
+          'id',
+          'databaseName',
+          'name',
+          'status',
+          'storageKey',
+          'sizeMb',
+          'createdAt',
+        ],
+        rows: rows.map((r) => ({
+          id: r.id,
+          databaseName: r.database?.name || '',
+          name: r.name || '',
+          status: r.status,
+          storageKey: r.storageKey || '',
+          sizeMb: r.sizeMb ?? '',
+          createdAt: iso(r.createdAt),
+        })),
+      };
+    }
+    if (source === 'audit_logs') {
+      const rows = await this.prisma.auditLog.findMany({
+        where: {
+          ...(orgId ? { organizationId: orgId } : { actorUserId: uid }),
+          ...dateWhere,
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 5000,
+        select: {
+          id: true,
+          category: true,
+          action: true,
+          title: true,
+          subtitle: true,
+          actorEmail: true,
+          createdAt: true,
+        },
+      });
+      return {
+        columns: [
+          'id',
+          'category',
+          'action',
+          'title',
+          'subtitle',
+          'actorEmail',
+          'createdAt',
+        ],
+        rows: rows.map((r) => ({
+          id: r.id,
+          category: r.category,
+          action: r.action,
+          title: r.title,
+          subtitle: r.subtitle || '',
+          actorEmail: r.actorEmail || '',
+          createdAt: iso(r.createdAt),
+        })),
+      };
+    }
+    throw new Error(`Unsupported report source "${source}".`);
+  }
+
+  /** Small valid PDF (Helvetica, A4 pages) with the report rows as text lines. */
+  private buildPdfReport(
+    title: string,
+    columns: string[],
+    rows: Array<Record<string, any>>,
+  ): Buffer {
+    const esc = (s: string) =>
+      s
+        .replace(/[^\x20-\x7E]/g, '?')
+        .replace(/\\/g, '\\\\')
+        .replace(/\(/g, '\\(')
+        .replace(/\)/g, '\\)');
+    const short = (v: any, max = 220) =>
+      String(v ?? '').replace(/\s+/g, ' ').slice(0, max);
+    const lines: string[] = [
+      title,
+      `Generated: ${new Date().toISOString()}`,
+      `Rows: ${rows.length}`,
+      '',
+    ];
+    for (const row of rows) {
+      lines.push(columns.map((c) => short(row[c])).join(' | '));
+    }
+    const maxLines = 46;
+    const pages: string[][] = [];
+    for (let i = 0; i < lines.length; i += maxLines) {
+      pages.push(lines.slice(i, i + maxLines));
+    }
+    if (pages.length === 0) pages.push(['']);
+    const objects: string[] = [];
+    const firstPageId = 4;
+    const pageIds = pages.map((_, i) => firstPageId + i * 2);
+    objects[1] = '<< /Type /Catalog /Pages 2 0 R >>';
+    objects[2] = `<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(' ')}] /Count ${pages.length} >>`;
+    objects[3] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>';
+    pages.forEach((pageLines, i) => {
+      const pageId = pageIds[i];
+      const contentId = pageId + 1;
+      const stream = pageLines
+        .map((line, idx) => {
+          const fontSize = i === 0 && idx === 0 ? 14 : 9;
+          const y = 800 - idx * 16;
+          return `BT /F1 ${fontSize} Tf 40 ${y} Td (${esc(line)}) Tj ET`;
+        })
+        .join('\n');
+      objects[pageId] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 842] /Resources << /Font << /F1 3 0 R >> >> /Contents ${contentId} 0 R >>`;
+      objects[contentId] = `<< /Length ${Buffer.byteLength(stream, 'latin1')} >>\nstream\n${stream}\nendstream`;
+    });
+    const total = objects.length;
+    let pdf = '%PDF-1.4\n';
+    const offsets: number[] = [];
+    for (let id = 1; id < total; id++) {
+      offsets[id] = Buffer.byteLength(pdf, 'latin1');
+      pdf += `${id} 0 obj\n${objects[id]}\nendobj\n`;
+    }
+    const xrefOffset = Buffer.byteLength(pdf, 'latin1');
+    pdf += `xref\n0 ${total}\n0000000000 65535 f \n`;
+    for (let id = 1; id < total; id++) {
+      pdf += `${String(offsets[id]).padStart(10, '0')} 00000 n \n`;
+    }
+    pdf += `trailer\n<< /Size ${total} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+    return Buffer.from(pdf, 'latin1');
+  }
+
+  /**
+   * Sends a result or failure message by email and/or webhook. Each channel
+   * has its own marker file, so a retry after a crash never sends twice.
+   */
+  private async deliverPipelineMessage(
+    pipeline: { id: string; name: string; organizationId?: string | null },
+    dir: string,
+    meta: PipelineMeta,
+    status: 'SUCCEEDED' | 'FAILED',
+    summary: string,
+    markerPrefix: string,
+  ) {
+    const recipient = meta.recipientEmail;
+    const webhookUrl = meta.webhookUrl;
+    if (!recipient && !webhookUrl) {
+      this.writeStepLog(
+        pipeline.id,
+        'No recipient email or webhook URL: nothing was sent',
+      );
+      return;
+    }
+    const runName = meta.name || pipeline.name;
+    const baseUrl = `${process.env.FRONTEND_URL || 'http://localhost:3000'}/api/v1/platform/pipelines/${pipeline.id}`;
+    const downloadUrl = `${baseUrl}/artifact`;
+    const resultUrl = `${baseUrl}/result`;
+
+    if (recipient) {
+      if (!this.email) {
+        throw new Error('Email service is not available');
+      }
+      const marker = path.join(dir, `${markerPrefix}-email.marker`);
+      if (fs.existsSync(marker)) {
+        this.writeStepLog(
+          pipeline.id,
+          `Email to ${recipient} was already sent earlier: skipped`,
+        );
+      } else {
+        const subject =
+          status === 'SUCCEEDED'
+            ? `Semay job finished: ${runName}`
+            : `Semay job failed: ${runName}`;
+        await this.email.sendPipelineDeliveryEmail(
+          recipient,
+          runName,
+          subject,
+          `${summary}\n\nResult JSON: ${resultUrl}`,
+          pipeline.id,
+        );
+        try {
+          fs.writeFileSync(marker, new Date().toISOString());
+        } catch {}
+        this.writeStepLog(pipeline.id, `Email sent to ${recipient}`);
+      }
+    }
+
+    if (webhookUrl) {
+      const marker = path.join(dir, `${markerPrefix}-webhook.marker`);
+      if (fs.existsSync(marker)) {
+        this.writeStepLog(
+          pipeline.id,
+          `Webhook to ${webhookUrl} was already sent earlier: skipped`,
+        );
+      } else {
+        await this.sendWebhook(webhookUrl, {
+          event: status === 'SUCCEEDED' ? 'job_finished' : 'job_failed',
+          runId: pipeline.id,
+          name: runName,
+          jobType: meta.jobType,
+          targetId: meta.targetId,
+          targetName: meta.targetName,
+          status,
+          summary,
+          result: meta.result || null,
+          downloadUrl,
+          resultUrl,
+          finishedAt: new Date().toISOString(),
+        });
+        try {
+          fs.writeFileSync(marker, new Date().toISOString());
+        } catch {}
+        this.writeStepLog(pipeline.id, `Webhook delivered to ${webhookUrl}`);
+      }
+    }
+  }
+
+  private writePipelineResultFile(
+    pipeline: { id: string; name: string },
+    meta: PipelineMeta,
+    steps: PipelineStepRecord[],
+    status: string,
+    error?: string,
+  ) {
     try {
-      fs.writeFileSync(markerPath, new Date().toISOString());
+      const dir = this.pipelineDir(pipeline.id);
+      fs.mkdirSync(dir, { recursive: true });
+      const result = {
+        jobId: pipeline.id,
+        name: meta.name || pipeline.name,
+        jobType: meta.jobType,
+        targetId: meta.targetId,
+        targetName: meta.targetName,
+        status,
+        error: error || null,
+        finishedAt: new Date().toISOString(),
+        result: meta.result || null,
+        steps: steps.map((s) => ({
+          key: s.key,
+          name: s.name,
+          status: s.status,
+          durationMs: s.durationMs,
+          ...(s.error ? { error: s.error } : {}),
+        })),
+      };
+      fs.writeFileSync(
+        path.join(dir, 'result.json'),
+        JSON.stringify(result, null, 2),
+      );
     } catch {}
-    fs.appendFileSync(
-      path.join(dir, 'delivery.log'),
-      `${new Date().toISOString()} delivered ${payload?.name || pipeline.name} to ${recipient}\n`,
-    );
-    this.writeStepLog(pipeline.id, `Email sent to ${recipient}`);
   }
 
   private writeStepLog(pipelineId: string, line: string) {
@@ -3141,7 +4327,114 @@ export class PlatformService implements OnModuleInit, OnModuleDestroy {
     'media-cache',
   );
 
-  /** Ask public "what is my IP" services for the real outbound IP of this server. */
+  private isPrivateOrInternalIp(ip: string): boolean {
+    const h = ip.toLowerCase().trim().replace(/^\[|\]$/g, '');
+    if (!h) return true;
+    if (h.startsWith('::ffff:')) return this.isPrivateOrInternalIp(h.slice(7));
+    if (/^(\d{1,3}\.){3}\d{1,3}$/.test(h)) {
+      const parts = h.split('.').map((p) => Number(p));
+      if (parts.some((p) => Number.isNaN(p) || p < 0 || p > 255)) return true;
+      if (parts[0] === 0 || parts[0] === 10 || parts[0] === 127) return true;
+      if (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) return true; // CGNAT
+      if (parts[0] === 169 && parts[1] === 254) return true; // link-local
+      if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
+      if (parts[0] === 192 && parts[1] === 168) return true;
+      if (parts[0] >= 224) return true; // multicast and reserved
+      return false;
+    }
+    if (h === '::' || h === '::1') return true;
+    if (/^f[cd][0-9a-f]{2}:/.test(h)) return true; // fc00::/7
+    if (/^fe[89ab][0-9a-f]:/.test(h)) return true; // fe80::/10
+    return false;
+  }
+
+  private isPrivateOrInternalHost(host: string): boolean {
+    const h = host.toLowerCase().trim().replace(/^\[|\]$/g, '');
+    if (!h) return true;
+    if (
+      h === 'localhost' ||
+      h.endsWith('.localhost') ||
+      h.endsWith('.local') ||
+      h.endsWith('.internal')
+    ) {
+      return true;
+    }
+    if (this.isPrivateOrInternalIp(h)) return true;
+    // A single-label name is an internal host name, not a public domain.
+    if (!h.includes('.') && !h.includes(':')) return true;
+    return false;
+  }
+
+  /** Resolves a host name and blocks it when any answer is a private IP. */
+  private async hostResolvesToPrivate(host: string): Promise<boolean> {
+    if (this.isPrivateOrInternalHost(host)) return true;
+    try {
+      const addrs = await dnsPromises.lookup(host, { all: true });
+      if (!addrs || addrs.length === 0) return false;
+      return addrs.some((a) => this.isPrivateOrInternalIp(a.address));
+    } catch {
+      return false;
+    }
+  }
+
+  private async assertSafeWebhookUrl(raw?: string): Promise<string | null> {
+    const value = raw?.trim();
+    if (!value) return null;
+    let parsed: URL;
+    try {
+      parsed = new URL(value);
+    } catch {
+      throw new BadRequestException(
+        'Enter a valid webhook URL starting with https://',
+      );
+    }
+    if (parsed.protocol !== 'https:') {
+      throw new BadRequestException('The webhook URL must start with https://');
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (this.isPrivateOrInternalHost(host)) {
+      throw new BadRequestException(
+        'Private or internal webhook hosts are not allowed.',
+      );
+    }
+    try {
+      const addrs = await dnsPromises.lookup(host, { all: true });
+      if (
+        addrs.length === 0 ||
+        addrs.some((a) => this.isPrivateOrInternalIp(a.address))
+      ) {
+        throw new BadRequestException(
+          'Private or internal webhook hosts are not allowed.',
+        );
+      }
+    } catch (err: any) {
+      if (err instanceof BadRequestException) throw err;
+      // DNS failure: keep the URL; delivery will report the error.
+    }
+    return parsed.toString();
+  }
+
+  private async sendWebhook(url: string, payload: any) {
+    let res: Response;
+    try {
+      res = await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(5000),
+      });
+    } catch (err: any) {
+      throw new Error(
+        err?.name === 'TimeoutError'
+          ? 'Could not send the alert webhook: the request timed out.'
+          : 'Could not send the alert webhook: network error.',
+      );
+    }
+    if (!res.ok) {
+      throw new Error(`The alert webhook answered HTTP ${res.status}.`);
+    }
+  }
+
   private async detectOutboundIp(timeoutMs = 4000): Promise<string | null> {
     const endpoints: Array<{ url: string; parse: (text: string) => string }> =
       [
@@ -3196,40 +4489,65 @@ export class PlatformService implements OnModuleInit, OnModuleDestroy {
   async upsertPrivateLink(
     userId: string,
     organizationId: string | undefined,
-    dto: { projectId: string; vpcPeerId?: string },
+    dto: { projectId: string; webhookUrl?: string },
   ) {
     const project = await this.prisma.project.findFirst({
       where: { id: dto.projectId, ...workspaceWhere(userId, organizationId) },
     });
     if (!project) throw new NotFoundException('Project not found');
 
-    const peer = dto.vpcPeerId?.trim() || undefined;
-    if (peer && !/^[a-z0-9][a-z0-9:_./-]{1,119}$/i.test(peer)) {
-      throw new BadRequestException(
-        'The VPC peer ID can only use letters, digits, dash, underscore, dot and slash (for example vpc-0a1b2c).',
-      );
-    }
+    const webhookUrl = await this.assertSafeWebhookUrl(dto.webhookUrl);
     const staticIp = await this.detectOutboundIp();
     if (!staticIp) {
       throw new ServiceUnavailableException(
         'Could not detect the outbound IP of the server. Check the internet connection and try again.',
       );
     }
-    return this.prisma.privateLinkConfig.upsert({
+    const previous = await this.prisma.privateLinkConfig.findUnique({
+      where: { projectId: project.id },
+    });
+    const result = await this.prisma.privateLinkConfig.upsert({
       where: { projectId: project.id },
       create: {
         organizationId: project.organizationId,
         projectId: project.id,
         projectName: project.name,
         staticIp,
-        vpcPeerId: peer || null,
+        webhookUrl: webhookUrl || null,
       },
       update: {
         staticIp,
         projectName: project.name,
-        vpcPeerId: peer ?? undefined,
+        webhookUrl: webhookUrl ?? undefined,
       },
     });
+    // Notify when the tracked outbound IP changed.
+    if (
+      previous &&
+      previous.staticIp !== staticIp &&
+      (webhookUrl || previous.webhookUrl)
+    ) {
+      const target = webhookUrl || previous.webhookUrl;
+      if (target) {
+        void this.sendWebhook(target, {
+          event: 'outbound_ip_changed',
+          projectName: project.name,
+          previousIp: previous.staticIp,
+          currentIp: staticIp,
+          at: new Date().toISOString(),
+        }).catch(() => {});
+      }
+    }
+    return result;
+  }
+
+  async deletePrivateLink(id: string, organizationId?: string) {
+    const existing = await this.prisma.privateLinkConfig.findUnique({
+      where: { id },
+    });
+    this.assertWorkspaceRecord(existing, organizationId, 'Private link config');
+    await this.prisma.privateLinkConfig.delete({ where: { id } });
+    return { deleted: true };
   }
 
   async addMediaDomain(
@@ -3248,6 +4566,14 @@ export class PlatformService implements OnModuleInit, OnModuleDestroy {
     if (!/^(?!-)[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(hostname)) {
       throw new BadRequestException(
         'Enter a valid domain, for example cdn.myshop.com',
+      );
+    }
+    if (
+      this.isPrivateOrInternalHost(hostname) ||
+      (await this.hostResolvesToPrivate(hostname))
+    ) {
+      throw new BadRequestException(
+        'Private or internal hostnames are not allowed.',
       );
     }
     const existing = await this.prisma.mediaDomainRule.findFirst({
@@ -3280,11 +4606,94 @@ export class PlatformService implements OnModuleInit, OnModuleDestroy {
     return { deleted: true };
   }
 
+  /**
+   * Downloads an image with SSRF protection: https only, host must resolve to
+   * a public IP, the host must be on the allowed list, redirects are checked
+   * hop by hop, and the body is capped at 15 MB.
+   */
+  private async fetchAllowedImage(
+    startUrl: string,
+    allowedHost: string,
+    allowSubdomains: boolean,
+  ): Promise<{ buffer: Buffer; finalUrl: string }> {
+    let currentUrl = startUrl;
+    for (let hop = 0; hop < 5; hop++) {
+      let parsed: URL;
+      try {
+        parsed = new URL(currentUrl);
+      } catch {
+        throw new BadRequestException(
+          'Enter a full image URL that starts with https://',
+        );
+      }
+      if (parsed.protocol !== 'https:') {
+        throw new BadRequestException('Only https image URLs are allowed.');
+      }
+      const host = parsed.hostname.toLowerCase();
+      if (await this.hostResolvesToPrivate(host)) {
+        throw new ForbiddenException(
+          'Private or internal hostnames are not allowed.',
+        );
+      }
+      const allowed =
+        host === allowedHost ||
+        (allowSubdomains && host.endsWith(`.${allowedHost}`));
+      if (!allowed) {
+        throw new ForbiddenException(
+          `Domain '${host}' is not allowed. Add '${host}' to the list first, or use an image from '${allowedHost}'.`,
+        );
+      }
+      let res: Response;
+      try {
+        res = await fetch(currentUrl, {
+          signal: AbortSignal.timeout(15000),
+          redirect: 'manual',
+          headers: { accept: 'image/avif,image/webp,image/*,*/*;q=0.8' },
+        });
+      } catch (err: any) {
+        const msg =
+          err?.name === 'TimeoutError' || err?.name === 'AbortError'
+            ? 'The image server took too long to answer'
+            : err?.message || 'Could not download the image';
+        throw new BadRequestException(msg);
+      }
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers.get('location');
+        if (!loc) throw new BadRequestException('Redirect without location.');
+        const next = new URL(loc, currentUrl);
+        if (next.protocol !== 'https:') {
+          throw new BadRequestException('Redirects must stay on https.');
+        }
+        currentUrl = next.toString();
+        continue;
+      }
+      if (!res.ok) {
+        throw new BadRequestException(
+          `The image server answered HTTP ${res.status}`,
+        );
+      }
+      const type = (res.headers.get('content-type') || '').toLowerCase();
+      if (!type.startsWith('image/')) {
+        throw new BadRequestException('The URL does not point to an image');
+      }
+      const len = Number(res.headers.get('content-length') || 0);
+      if (len > 15 * 1024 * 1024) {
+        throw new BadRequestException('The image is larger than 15 MB');
+      }
+      const buffer = Buffer.from(await res.arrayBuffer());
+      if (buffer.length > 15 * 1024 * 1024) {
+        throw new BadRequestException('The image is larger than 15 MB');
+      }
+      return { buffer, finalUrl: currentUrl };
+    }
+    throw new BadRequestException('Too many redirects.');
+  }
+
   /** Fetch a real picture from an allowed domain and convert it with sharp. */
   async optimizeMedia(
     id: string,
     organizationId: string | undefined,
-    dto: { imageUrl: string },
+    dto: { imageUrl: string; format?: string },
   ) {
     const rule = await this.prisma.mediaDomainRule.findUnique({
       where: { id },
@@ -3300,10 +4709,13 @@ export class PlatformService implements OnModuleInit, OnModuleDestroy {
         'Enter a full image URL that starts with http:// or https://',
       );
     }
-    if (!['http:', 'https:'].includes(parsed.protocol)) {
-      throw new BadRequestException('Only http and https image URLs are allowed.');
+    if (parsed.protocol !== 'https:') {
+      throw new BadRequestException('Only https image URLs are allowed.');
     }
     const host = parsed.hostname.toLowerCase();
+    if (this.isPrivateOrInternalHost(host)) {
+      throw new BadRequestException('Private or internal hostnames are not allowed.');
+    }
     const allowed = host === rule!.hostname || host.endsWith(`.${rule!.hostname}`);
     if (!allowed) {
       throw new BadRequestException(
@@ -3312,35 +4724,19 @@ export class PlatformService implements OnModuleInit, OnModuleDestroy {
     }
 
     const started = Date.now();
-    let buffer: Buffer;
-    try {
-      const res = await fetch(parsed.toString(), {
-        signal: AbortSignal.timeout(15000),
-        redirect: 'follow',
-        headers: { accept: 'image/avif,image/webp,image/*,*/*;q=0.8' },
-      });
-      if (!res.ok) throw new Error(`The image server answered HTTP ${res.status}`);
-      const type = (res.headers.get('content-type') || '').toLowerCase();
-      if (!type.startsWith('image/')) {
-        throw new Error('The URL does not point to an image');
-      }
-      const len = Number(res.headers.get('content-length') || 0);
-      if (len > 15 * 1024 * 1024) throw new Error('The image is larger than 15 MB');
-      buffer = Buffer.from(await res.arrayBuffer());
-      if (buffer.length > 15 * 1024 * 1024) {
-        throw new Error('The image is larger than 15 MB');
-      }
-    } catch (err: any) {
-      const msg =
-        err?.name === 'TimeoutError' || err?.name === 'AbortError'
-          ? 'The image server took too long to answer'
-          : err?.message || 'Could not download the image';
-      throw new BadRequestException(msg);
-    }
+    const fetched = await this.fetchAllowedImage(
+      parsed.toString(),
+      rule!.hostname,
+      true,
+    );
+    const buffer = fetched.buffer;
 
     const usable = ['webp', 'avif', 'jpeg', 'png'];
+    const requested = (dto.format || '').toLowerCase();
     const format =
-      (rule!.formats || []).find((f) => usable.includes(f)) || 'webp';
+      requested && usable.includes(requested)
+        ? requested
+        : (rule!.formats || []).find((f) => usable.includes(f)) || 'webp';
     const mime = format === 'jpeg' ? 'image/jpeg' : `image/${format}`;
     try {
       const image = sharp(buffer, { limitInputPixels: 60_000_000 }).rotate();
@@ -3409,7 +4805,101 @@ export class PlatformService implements OnModuleInit, OnModuleDestroy {
       };
     } catch (err: any) {
       throw new BadRequestException(
-        `The image could not be processed: ${err?.message || 'unknown error'}`,
+        'The image could not be processed. Check that the file is a valid image.',
+      );
+    }
+  }
+
+  async optimizeMediaDirect(
+    organizationId: string | undefined,
+    url: string,
+    requestedWidth: number | undefined,
+    requestedFormat: string | undefined,
+  ): Promise<{ buffer: Buffer; mime: string; cacheControl: string }> {
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      throw new BadRequestException('Enter a full image URL that starts with https://');
+    }
+    if (parsed.protocol !== 'https:') {
+      throw new BadRequestException('Only https image URLs are allowed.');
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (this.isPrivateOrInternalHost(host)) {
+      throw new ForbiddenException('Private or internal hostnames are not allowed.');
+    }
+
+    const rules = await this.prisma.mediaDomainRule.findMany({
+      where: { organizationId: organizationId ?? null },
+    });
+    const rule = rules.find(
+      (r) => host === r.hostname || host.endsWith(`.${r.hostname}`),
+    );
+    if (!rule) {
+      throw new ForbiddenException(
+        `Domain '${host}' is not allowed. Add it to the allowed domains list first.`,
+      );
+    }
+
+    const format = (requestedFormat || 'webp').toLowerCase();
+    if (!['webp', 'avif'].includes(format)) {
+      throw new BadRequestException('Format must be webp or avif.');
+    }
+    const width = Math.min(
+      Math.max(64, Number(requestedWidth) || rule.maxWidth),
+      rule.maxWidth,
+    );
+
+    // Safe fetch with DNS, redirect and domain validation.
+    const started = Date.now();
+    const fetched = await this.fetchAllowedImage(
+      parsed.toString(),
+      rule.hostname,
+      true,
+    );
+    const buffer = fetched.buffer;
+    const currentUrl = fetched.finalUrl;
+
+    const mime = format === 'avif' ? 'image/avif' : 'image/webp';
+    const cacheDir = path.join(this.mediaCacheRoot, rule.id, 'direct');
+    fs.mkdirSync(cacheDir, { recursive: true });
+    const hash = crypto
+      .createHash('sha256')
+      .update(currentUrl)
+      .update(String(width))
+      .update(format)
+      .digest('hex')
+      .slice(0, 24);
+    const fileName = `${hash}.${format}`;
+    const filePath = path.join(cacheDir, fileName);
+    if (fs.existsSync(filePath)) {
+      const cached = fs.readFileSync(filePath);
+      return {
+        buffer: cached,
+        mime,
+        cacheControl: 'public, max-age=31536000, immutable',
+      };
+    }
+
+    try {
+      const image = sharp(buffer, { limitInputPixels: 60_000_000 }).rotate();
+      const pipeline = image.resize({ width, withoutEnlargement: true });
+      let out: Buffer;
+      if (format === 'avif') {
+        out = await pipeline.avif({ quality: 50, effort: 4 }).toBuffer();
+      } else {
+        out = await pipeline.webp({ quality: 80 }).toBuffer();
+      }
+      fs.writeFileSync(filePath, out);
+      return {
+        buffer: out,
+        mime,
+        cacheControl: 'public, max-age=31536000, immutable',
+      };
+    } catch (err: any) {
+      throw new BadRequestException(
+        'The image could not be processed. Check that the file is a valid image.',
       );
     }
   }

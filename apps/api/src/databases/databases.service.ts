@@ -25,6 +25,7 @@ import {
 import { execFile, spawn } from 'child_process';
 import * as crypto from 'crypto';
 import * as net from 'net';
+import * as zlib from 'zlib';
 
 const BACKUP_BUCKET = 'semay-db-backups';
 
@@ -1315,6 +1316,158 @@ export class DatabasesService implements OnModuleInit, OnModuleDestroy {
     return backup;
   }
 
+  /**
+   * Runs the real dump command for a database and returns the raw dump in
+   * memory. The pipeline worker writes it to a timestamped file, verifies the
+   * file, and then uploads it with storeBackupFile().
+   */
+  async dumpDatabaseForPipeline(
+    userId: string,
+    id: string,
+    organizationId?: string,
+  ): Promise<{
+    dbName: string;
+    type: string;
+    ext: 'sql' | 'archive' | 'rdb';
+    buffer: Buffer;
+  }> {
+    const rawDb = await this.prisma.databaseInstance.findFirst({
+      where: { id, ...workspaceWhere(userId, organizationId) },
+    });
+    if (!rawDb) throw new NotFoundException('Database instance not found');
+    if (!rawDb.containerId || rawDb.status !== 'ACTIVE') {
+      throw new BadRequestException(
+        `Database "${rawDb.name}" is not running (status: ${String(rawDb.status || 'unknown').toLowerCase()}). Start it before running a backup.`,
+      );
+    }
+
+    const password = this.encryption.decrypt(rawDb.password);
+    try {
+      if (rawDb.type === 'POSTGRES') {
+        const buffer = await this.execDockerArgsBuffer([
+          'exec',
+          '-e',
+          `PGPASSWORD=${password}`,
+          rawDb.containerId,
+          'pg_dump',
+          '--clean',
+          '--if-exists',
+          '--no-owner',
+          '-U',
+          rawDb.username,
+          rawDb.dbName,
+        ]);
+        return { dbName: rawDb.name, type: rawDb.type, ext: 'sql', buffer };
+      }
+      if (rawDb.type === 'MYSQL') {
+        const buffer = await this.execDockerArgsBuffer([
+          'exec',
+          rawDb.containerId,
+          'mysqldump',
+          '--no-tablespaces',
+          `-u${rawDb.username}`,
+          `-p${password}`,
+          rawDb.dbName,
+        ]);
+        return { dbName: rawDb.name, type: rawDb.type, ext: 'sql', buffer };
+      }
+      if (rawDb.type === 'MONGODB') {
+        const buffer = await this.execDockerArgsBuffer([
+          'exec',
+          rawDb.containerId,
+          'mongodump',
+          `--username=${rawDb.username}`,
+          `--password=${password}`,
+          '--authenticationDatabase=admin',
+          `--db=${rawDb.dbName}`,
+          '--archive',
+        ]);
+        return {
+          dbName: rawDb.name,
+          type: rawDb.type,
+          ext: 'archive',
+          buffer,
+        };
+      }
+      await this.execDockerArgs([
+        'exec',
+        '-e',
+        `REDISCLI_AUTH=${password}`,
+        rawDb.containerId,
+        'redis-cli',
+        'SAVE',
+      ]);
+      const buffer = await this.execDockerArgsBuffer([
+        'exec',
+        rawDb.containerId,
+        'cat',
+        '/data/dump.rdb',
+      ]);
+      return { dbName: rawDb.name, type: rawDb.type, ext: 'rdb', buffer };
+    } catch (err: any) {
+      const detail = String(err?.message || err)
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .slice(-2)
+        .join(' ');
+      throw new BadRequestException(
+        `Could not dump database "${rawDb.name}": ${detail || 'the dump command failed'}`,
+      );
+    }
+  }
+
+  /** Uploads a verified backup file to MinIO and saves backup history. */
+  async storeBackupFile(
+    userId: string,
+    id: string,
+    organizationId: string | undefined,
+    input: { fileName: string; buffer: Buffer },
+  ) {
+    const rawDb = await this.prisma.databaseInstance.findFirst({
+      where: { id, ...workspaceWhere(userId, organizationId) },
+    });
+    if (!rawDb) throw new NotFoundException('Database instance not found');
+    if (!rawDb.containerId || rawDb.status !== 'ACTIVE') {
+      throw new BadRequestException(
+        `Database "${rawDb.name}" is not running. Start it before saving the backup.`,
+      );
+    }
+
+    try {
+      await this.s3.send(new HeadBucketCommand({ Bucket: BACKUP_BUCKET }));
+    } catch {
+      await this.s3.send(new CreateBucketCommand({ Bucket: BACKUP_BUCKET }));
+    }
+
+    const storageKey = input.fileName;
+    await this.s3.send(
+      new PutObjectCommand({
+        Bucket: BACKUP_BUCKET,
+        Key: storageKey,
+        Body: input.buffer,
+      }),
+    );
+
+    const sizeMb = parseFloat(
+      (input.buffer.length / (1024 * 1024)).toFixed(4),
+    );
+    const backup = await this.prisma.databaseBackup.create({
+      data: {
+        databaseId: rawDb.id,
+        name: input.fileName,
+        storageKey,
+        sizeMb,
+        status: 'COMPLETED',
+      },
+    });
+    await this.prisma.databaseInstance.update({
+      where: { id: rawDb.id },
+      data: { lastBackupAt: new Date() },
+    });
+    return backup;
+  }
+
   async attachToProject(
     userId: string,
     dbId: string,
@@ -1527,7 +1680,10 @@ export class DatabasesService implements OnModuleInit, OnModuleDestroy {
     for await (const chunk of stream) {
       chunks.push(Buffer.from(chunk));
     }
-    const dumpBuffer = Buffer.concat(chunks);
+    const storedBuffer = Buffer.concat(chunks);
+    const dumpBuffer = backup.storageKey.endsWith('.gz')
+      ? zlib.gunzipSync(storedBuffer)
+      : storedBuffer;
 
     if (rawDb.type === 'POSTGRES') {
       await this.execDockerArgsWithInput(

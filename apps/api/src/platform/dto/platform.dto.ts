@@ -3,6 +3,7 @@ import {
   ArrayMinSize,
   IsArray,
   IsBoolean,
+  IsEmail,
   IsIn,
   IsInt,
   IsNotEmpty,
@@ -249,21 +250,67 @@ export class ExtendPodDto {
 
 export class CreatePipelineDto {
   @IsString()
-  @IsNotEmpty()
-  @MaxLength(150)
-  name: string;
-
-  // Step keys in run order: prepare, checkpoint, result, notify.
-  @IsArray()
-  @ArrayMinSize(1)
-  @ArrayMaxSize(8)
-  @IsString({ each: true })
   @IsOptional()
-  steps?: string[];
+  @IsIn(['db_backup', 'app_deploy', 'report_export', 'webhook_dispatch'])
+  jobType?: string;
+
+  @IsString()
+  @IsOptional()
+  @MaxLength(100)
+  databaseId?: string;
+
+  @IsString()
+  @IsOptional()
+  @MaxLength(100)
+  appId?: string;
+
+  @IsString()
+  @IsOptional()
+  @MaxLength(200)
+  imageTag?: string;
+
+  @IsString()
+  @IsOptional()
+  @MaxLength(60)
+  source?: string;
+
+  @IsString()
+  @IsOptional()
+  @IsIn(['csv', 'json', 'pdf'])
+  format?: string;
+
+  @IsString()
+  @IsOptional()
+  @MaxLength(40)
+  dateFrom?: string;
+
+  @IsString()
+  @IsOptional()
+  @MaxLength(40)
+  dateTo?: string;
+
+  @IsString()
+  @IsOptional()
+  @MaxLength(2000)
+  targetUrl?: string;
+
+  @IsString()
+  @IsOptional()
+  @MaxLength(50000)
+  payloadJson?: string;
 
   @IsBoolean()
   @IsOptional()
-  simulateFailStep3?: boolean;
+  notifyByEmail?: boolean;
+
+  @IsEmail()
+  @IsOptional()
+  recipientEmail?: string;
+
+  @IsString()
+  @IsOptional()
+  @MaxLength(500)
+  webhookUrl?: string;
 }
 
 export class UpsertPrivateLinkDto {
@@ -273,8 +320,8 @@ export class UpsertPrivateLinkDto {
 
   @IsString()
   @IsOptional()
-  @MaxLength(120)
-  vpcPeerId?: string;
+  @MaxLength(500)
+  webhookUrl?: string;
 }
 
 export class AddMediaDomainDto {
@@ -295,6 +342,11 @@ export class OptimizeMediaDto {
   @IsNotEmpty()
   @MaxLength(2000)
   imageUrl: string;
+
+  @IsString()
+  @IsOptional()
+  @MaxLength(10)
+  format?: string;
 }
 
 export class CreateSupportTicketDto {
