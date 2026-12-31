@@ -45,7 +45,7 @@ class EnvVarBodyDto {
   key: string;
 
   @IsString()
-  @MaxLength(65536)
+  @MaxLength(32768)
   value: string;
 
   @IsBoolean()
@@ -156,6 +156,38 @@ class CreateMonorepoDto {
   @ValidateNested({ each: true })
   @Type(() => MonorepoServiceDto)
   services: MonorepoServiceDto[];
+}
+
+class EnvImportEntryDto {
+  @IsString()
+  @MaxLength(128)
+  @Matches(/^[A-Za-z_][A-Za-z0-9_]*$/, {
+    message: 'Environment variable key must be a valid identifier',
+  })
+  key: string;
+
+  @IsString()
+  @MaxLength(32768)
+  value: string;
+}
+
+class EnvImportDto {
+  @IsArray()
+  @ArrayMaxSize(200)
+  @ValidateNested({ each: true })
+  @Type(() => EnvImportEntryDto)
+  entries: EnvImportEntryDto[];
+
+  @IsString()
+  @IsOptional()
+  @IsIn(['ALL', 'DEVELOPMENT', 'PREVIEW', 'PRODUCTION'])
+  environment?: string;
+}
+
+class LinkServiceDto {
+  @IsString()
+  @MaxLength(100)
+  targetProjectId: string;
 }
 
 class AddTagsDto {
@@ -440,8 +472,9 @@ export class ProjectsController {
     );
   }
 
+  // Irreversible cascade delete is owner-only; developers can stop/archive.
   @Delete(':id')
-  @RequireRole('OWNER', 'DEVELOPER')
+  @RequireRole('OWNER')
   remove(@Request() req: any, @Param('id') id: string) {
     return this.projectsService.remove(req.user.id, id, req.organizationId);
   }
@@ -491,12 +524,39 @@ export class ProjectsController {
     );
   }
 
+  @Post(':id/env/import')
+  @RequireRole('OWNER', 'DEVELOPER')
+  importEnv(
+    @Request() req: any,
+    @Param('id') id: string,
+    @Body() body: EnvImportDto,
+  ) {
+    return this.projectsService.importEnvVars(
+      req.user.id,
+      id,
+      body.entries,
+      body.environment,
+      req.organizationId,
+    );
+  }
+
+  // Safe export: secret values are never included (see service).
+  @Get(':id/env/export')
+  @RequireRole('OWNER', 'DEVELOPER')
+  exportEnv(@Request() req: any, @Param('id') id: string) {
+    return this.projectsService.exportEnvVars(
+      req.user.id,
+      id,
+      req.organizationId,
+    );
+  }
+
   @Post(':id/link-service')
   @RequireRole('OWNER', 'DEVELOPER')
   linkService(
     @Request() req: any,
     @Param('id') id: string,
-    @Body() body: { targetProjectId: string },
+    @Body() body: LinkServiceDto,
   ) {
     return this.projectsService.linkBackendService(
       req.user.id,

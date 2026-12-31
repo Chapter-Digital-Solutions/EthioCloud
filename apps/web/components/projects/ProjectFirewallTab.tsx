@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ShieldAlert, Plus, Trash2, CheckCircle2 } from "lucide-react";
 import { api, getApiErrorMessage } from "../../lib/api";
+import { isValidIpOrCidr } from "../dashboard/shared";
 
 interface FirewallConfig {
   enabled: boolean;
@@ -11,10 +12,11 @@ interface FirewallConfig {
   blockedIps: string[];
   rateLimitRpm: number;
   rateLimitPath: string;
-  proxySynced?: boolean;
+  proxySynced?: boolean | null;
   enforcement?: {
-    blockedIps: boolean;
-    blockBots: boolean;
+    // null = edge state could not be read; never assume rules are live.
+    blockedIps: boolean | null;
+    blockBots: boolean | null;
     rateLimitRpm: boolean;
     ddosProtection: boolean;
   };
@@ -79,7 +81,9 @@ export function ProjectFirewallTab({
       setDirty(false);
       if (res.data.proxySynced) {
         setMsg(
-          "IP blocklist and bot shield saved and synced to the Caddy edge proxy. Note: the rate-limit and DDoS toggles are stored configuration only — the edge does not enforce them yet.",
+          next.enabled
+            ? "Saved and synced to the Caddy edge proxy: IP blocklist and scanner shield are enforced on this project's subdomain and verified custom domains. The rate-limit and DDoS settings are stored configuration only — the edge does not enforce them yet."
+            : "Saved and synced: firewall enforcement is off, so no IP or scanner rules are applied at the edge. Your saved list is kept for when you re-enable it.",
         );
       } else {
         setErrMsg("Rules saved, but the Caddy edge proxy did not confirm the sync — IP blocking may not be enforced yet. Save again once Caddy is reachable.");
@@ -98,9 +102,10 @@ export function ProjectFirewallTab({
       setErrMsg("Enter an IP address or CIDR range to block.");
       return;
     }
-    const ipPattern = /^(\d{1,3}\.){3}\d{1,3}(\/\d{1,2})?$|^[0-9a-fA-F:]+(\/\d{1,3})?$/;
-    if (!ipPattern.test(candidate)) {
-      setErrMsg(`"${candidate}" does not look like an IPv4/IPv6 address or CIDR range.`);
+    if (!isValidIpOrCidr(candidate)) {
+      setErrMsg(
+        `"${candidate}" is not a valid IPv4/IPv6 address or CIDR range (a /0 range that blocks everyone is not allowed).`,
+      );
       return;
     }
     if (config.blockedIps.includes(candidate)) {
@@ -155,8 +160,13 @@ export function ProjectFirewallTab({
             Edge Firewall &amp; Rate Limiting
           </h3>
           <p className="text-xs text-[var(--text-muted)]">
-            IP blocklist and bot shield are enforced at the Caddy edge. Rate-limit and DDoS settings are stored but not yet enforced — they are labelled below.
+            IP blocklist and scanner shield are enforced at the Caddy edge on this project&apos;s subdomain and verified custom domains (preview domains are not covered). Rate-limit and DDoS settings are stored but not yet enforced — they are labelled below.
           </p>
+          {config.proxySynced === null && (
+            <p className="text-xs text-amber-400 mt-1">
+              Could not read the Caddy edge state, so whether saved rules are currently live is unknown. Save again once Caddy is reachable to re-sync.
+            </p>
+          )}
         </div>
         {canMutate && (
           <button
@@ -188,28 +198,39 @@ export function ProjectFirewallTab({
           {
             key: "enabled" as const,
             title: "Firewall Enforcement",
-            desc: "Enable edge filtering and IP blocklist enforcement on Caddy.",
-            enforced: true,
+            desc: "Master switch for edge IP blocking and the scanner shield on Caddy. When off, saved rules below are kept but not applied.",
+            badge: config.enabled
+              ? config.proxySynced === null
+                ? { label: "Edge state unknown", ok: false }
+                : { label: "Enforced at edge", ok: true }
+              : { label: "Off — rules not applied", ok: false },
           },
           {
             key: "ddosProtection" as const,
             title: "DDoS Mitigation",
             desc: "Stored configuration only — the edge does not enforce DDoS mitigation yet. Do not rely on this toggle for protection.",
-            enforced: false,
+            badge: { label: "Not yet enforced", ok: false },
           },
           {
             key: "blockBots" as const,
-            title: "Abusive Bot Shield",
-            desc: "Block known automated scrapers and vulnerability scanners at the edge.",
-            enforced: true,
+            title: "Scanner Shield",
+            desc: "Block known vulnerability scanners (Nikto, sqlmap, masscan, etc.) by User-Agent at the edge. Normal API clients, search engines and uptime monitors are not blocked; User-Agent can be spoofed, so this stops scanner noise, not determined attackers.",
+            badge:
+              config.enforcement?.blockBots === true
+                ? { label: "Enforced at edge", ok: true }
+                : config.enforcement?.blockBots === null
+                  ? { label: "Edge state unknown", ok: false }
+                  : config.blockBots && config.enabled
+                    ? { label: "Not synced to edge", ok: false }
+                    : { label: "Off", ok: false },
           },
         ].map((item) => (
           <div key={item.key} className="p-4 flex items-center justify-between gap-4">
             <div>
               <p className="text-xs font-medium text-[var(--text-primary)]">
                 {item.title}{" "}
-                <span className={`ml-1 px-1.5 py-0.5 rounded border font-mono text-[11px] ${item.enforced ? "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]" : "border-amber-500/35 bg-amber-500/10 text-amber-400"}`}>
-                  {item.enforced ? "Enforced at edge" : "Not yet enforced"}
+                <span className={`ml-1 px-1.5 py-0.5 rounded border font-mono text-[11px] ${item.badge.ok ? "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]" : "border-amber-500/35 bg-amber-500/10 text-amber-400"}`}>
+                  {item.badge.label}
                 </span>
               </p>
               <p className="text-xs text-[var(--text-muted)]">{item.desc}</p>
@@ -301,6 +322,13 @@ export function ProjectFirewallTab({
             </div>
           )}
         </div>
+        <p className="px-4 pt-3 text-xs text-[var(--text-muted)]">
+          Matching visitors get HTTP 403 at the edge before reaching your app.
+          Careful with shared addresses: many mobile users in Ethiopia sit behind carrier NAT, so blocking one shared IP can block many legitimate visitors.
+          {config.blockedIps.length > 0 && config.enforcement?.blockedIps === false && config.enabled
+            ? " These rules are saved but not confirmed live on the edge — save again to re-sync."
+            : ""}
+        </p>
         {config.blockedIps.length === 0 ? (
           <p className="p-4 text-xs text-[var(--text-muted)]">
             No blocked IPs configured. Add an IPv4/IPv6 address or CIDR range above.

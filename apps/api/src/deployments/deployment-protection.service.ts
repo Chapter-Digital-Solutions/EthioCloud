@@ -11,6 +11,7 @@ import * as https from 'https';
 import * as argon2 from 'argon2';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { workspaceWhere } from '../common/workspace/workspace-scope';
+import { ActivityService } from '../activity/activity.service';
 
 /**
  * Deployment protection (Vercel-style password gate) for preview URLs,
@@ -105,7 +106,10 @@ export class DeploymentProtectionService {
     process.env.CADDY_ADMIN_URL || 'http://localhost:2019';
   private readonly serverName = 'semay_http';
 
-  constructor(@Optional() private readonly prisma?: PrismaService) {}
+  constructor(
+    @Optional() private readonly prisma?: PrismaService,
+    @Optional() private readonly activity?: ActivityService,
+  ) {}
 
   private db(): any {
     if (!this.prisma) {
@@ -205,19 +209,40 @@ export class DeploymentProtectionService {
     const existing = await this.getConfig(projectId);
 
     if (!input.enabled) {
-      if (existing) {
-        await this.db().systemSetting.deleteMany({
-          where: { key: protectionSettingKey(projectId) },
-        });
-      }
-      const hosts = await this.liveProtectedHosts(project, existing);
+      // Always include the production host: a stale prod gate must not
+      // survive just because the config row is already gone. If Caddy
+      // cannot be updated the config is still deleted (so the user is
+      // not trapped), but syncError says plainly that live URLs may
+      // still ask for the password until the next deployment removes
+      // the stale gate — never a clean "public again" claim.
+      const hosts = new Set(
+        await this.liveProtectedHosts(project, existing),
+      );
+      hosts.add(this.subdomainHost(project.name));
       const removed: string[] = [];
       let syncError: string | null = null;
       for (const host of hosts) {
         const ok = await this.removeHostRoute(host);
         if (ok) removed.push(host);
-        else syncError = 'Caddy could not be updated for every host.';
+        else
+          syncError =
+            'Protection is off in Semay, but Caddy could not be updated for every host, so live URLs may still ask for the password until the next deployment.';
       }
+      if (existing) {
+        await this.db().systemSetting.deleteMany({
+          where: { key: protectionSettingKey(projectId) },
+        });
+      }
+      void this.activity?.recordAudit({
+        organizationId: project.organizationId,
+        actorUserId: userId,
+        category: 'deploy',
+        action: 'DEPLOYMENT_PROTECTION_DISABLED',
+        title: `Turned off deployment protection for ${project.name}`,
+        subtitle: syncError
+          ? 'Caddy sync failed; stale gate may remain until next deploy'
+          : 'Preview URLs are public again',
+      });
       return this.toStatus(null, removed, syncError);
     }
 
@@ -285,10 +310,26 @@ export class DeploymentProtectionService {
     }
     if (!config.includeProduction) {
       // Turning production protection back off must un-gate the prod host.
-      await this.removeHostRoute(this.subdomainHost(project.name)).catch(
-        () => false,
-      );
+      const removedProd = await this.removeHostRoute(
+        this.subdomainHost(project.name),
+      ).catch(() => false);
+      if (!removedProd && existing?.includeProduction && !syncError) {
+        syncError =
+          'Protection is saved, but the production subdomain gate could not be removed in Caddy right now; it may still ask for the password until the next deployment.';
+      }
     }
+    void this.activity?.recordAudit({
+      organizationId: project.organizationId,
+      actorUserId: userId,
+      category: 'deploy',
+      action: existing?.enabled
+        ? 'DEPLOYMENT_PROTECTION_UPDATED'
+        : 'DEPLOYMENT_PROTECTION_ENABLED',
+      title: `${existing?.enabled ? 'Updated' : 'Enabled'} deployment protection for ${project.name}`,
+      subtitle: config.includeProduction
+        ? 'Previews + production subdomain'
+        : 'Previews only',
+    });
     return this.toStatus(config, enforced, syncError);
   }
 

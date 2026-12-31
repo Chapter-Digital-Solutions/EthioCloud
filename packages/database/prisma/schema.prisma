@@ -486,7 +486,7 @@ model ProjectPageView {
   projectId   String   @map("project_id")
   path        String   @db.VarChar(255)
   referrer    String?  @db.VarChar(255)
-  country     String   @default("ET") @db.VarChar(16)
+  country     String   @default("Unknown") @db.VarChar(16)
   visitorHash String   @map("visitor_hash") @db.VarChar(64)
   createdAt   DateTime @default(now()) @map("created_at")
 

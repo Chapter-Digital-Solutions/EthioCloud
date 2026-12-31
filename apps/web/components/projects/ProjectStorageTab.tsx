@@ -18,6 +18,9 @@ interface BucketOption {
   tier: string;
   sizeMb: number;
   usedMb: number;
+  isPublic?: boolean;
+  storageAvailable?: boolean;
+  usageSource?: string;
 }
 
 export function ProjectStorageTab({
@@ -35,23 +38,26 @@ export function ProjectStorageTab({
   const [attachingId, setAttachingId] = useState<string | null>(null);
   const [msg, setMsg] = useState("");
   const [errMsg, setErrMsg] = useState("");
+  const [attachedBucketName, setAttachedBucketName] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
     const failed: string[] = [];
-    const [dbRes, bRes] = await Promise.all([
+    const [dbRes, bRes, attachRes] = await Promise.all([
       api.get<DbOption[]>("/databases").catch(() => { failed.push("databases"); return { data: [] as DbOption[] }; }),
       api.get<BucketOption[]>("/storage/buckets").catch(() => { failed.push("storage buckets"); return { data: [] as BucketOption[] }; }),
+      api.get<{ bucketName: string | null }>(`/projects/${projectId}/storage/attachment`).catch(() => { failed.push("bucket attachment state"); return { data: { bucketName: null } }; }),
     ]);
     setDbs(Array.isArray(dbRes.data) ? dbRes.data : []);
     setBuckets(Array.isArray(bRes.data) ? bRes.data : []);
+    setAttachedBucketName(attachRes.data?.bucketName ?? null);
     setErrMsg(
       failed.length > 0
         ? `Could not load ${failed.join(" and ")} — those lists may be incomplete, not empty.`
         : "",
     );
     setLoading(false);
-  }, []);
+  }, [projectId]);
 
   useEffect(() => {
     load();
@@ -99,6 +105,7 @@ export function ProjectStorageTab({
         bucketId: b.id,
       });
       setMsg(res.data?.message || `Attached bucket ${b.name} to project.`);
+      setAttachedBucketName(b.name);
       onAttached();
     } catch (err) {
       setErrMsg(getApiErrorMessage(err, "Failed to attach bucket."));
@@ -106,6 +113,27 @@ export function ProjectStorageTab({
       setAttachingId(null);
     }
   };
+
+  const detachBucket = async (b: BucketOption) => {
+    if (!window.confirm(`Disconnect bucket "${b.name}" from this project? Its injected S3_* / SEMAY_STORAGE_* env vars will be removed; the bucket and its objects are not deleted.`)) return;
+    setAttachingId(b.id);
+    setMsg("");
+    setErrMsg("");
+    try {
+      const res = await api.post(`/projects/${projectId}/storage/detach-bucket`, {
+        bucketId: b.id,
+      });
+      setMsg(res.data?.message || `Disconnected bucket ${b.name}. Redeploy for the change to take effect.`);
+      setAttachedBucketName(null);
+      onAttached();
+    } catch (err) {
+      setErrMsg(getApiErrorMessage(err, "Failed to disconnect bucket."));
+    } finally {
+      setAttachingId(null);
+    }
+  };
+
+  const storageDown = buckets.length > 0 && buckets.some((b) => b.storageAvailable === false);
 
   return (
     <div className="space-y-6">
@@ -115,8 +143,13 @@ export function ProjectStorageTab({
         </h3>
         <p className="text-xs text-[var(--text-muted)]">
           Connect workspace Postgres, Redis, MySQL, MongoDB, or S3 storage buckets directly to inject connection env vars and join private Docker networks.
-          Changes apply on the next deployment. The API does not report which resources are already attached, so check Env &amp; Linking for DATABASE_URL / S3_* keys.
+          Changes apply on the next deployment. One bucket can be attached at a time (connecting another replaces the injected storage env vars).
         </p>
+        {storageDown && (
+          <p role="alert" className="text-xs text-amber-400 mt-1">
+            Object storage (MinIO) did not answer just now — bucket usage below is the last recorded value, not live, and uploads/downloads may fail until it is back.
+          </p>
+        )}
         {!canMutate && (
           <p className="text-xs text-[var(--text-muted)] mt-1">
             Read-only VIEWER access: connecting or disconnecting resources needs an Owner or Developer.
@@ -213,32 +246,51 @@ export function ProjectStorageTab({
             <p className="p-4 text-sm text-[var(--text-muted)]">No storage buckets in this workspace yet.{canMutate ? " Use \u201cManage buckets\u201d above to create one." : ""}</p>
           ) : (
             <div className="divide-y divide-[var(--border-hairline)]">
-              {buckets.map((b) => (
+              {buckets.map((b) => {
+                const attached = attachedBucketName === b.name;
+                return (
                 <div key={b.id} className="px-4 py-3 flex items-center justify-between gap-3">
                   <div className="min-w-0">
-                    <p className="text-xs font-medium text-[var(--text-primary)] truncate">{b.name}</p>
+                    <p className="text-xs font-medium text-[var(--text-primary)] truncate">
+                      <Link href={`/storage/${b.id}`} className="hover:underline">{b.name}</Link>
+                      {attached && (
+                        <span className="ml-2 px-1.5 py-0.5 rounded border border-[#10B981]/35 bg-[#10B981]/10 font-mono text-[11px] text-[#10B981]">Connected</span>
+                      )}
+                    </p>
                     <p className="font-mono text-xs text-[var(--text-muted)]">
-                      {b.usedMb} / {b.sizeMb} MB
+                      {b.tier.replace("_", " ")} · {b.isPublic ? "public read" : "private"} · {Number(b.usedMb || 0).toFixed(1)} / {b.sizeMb} MB recorded usage
                     </p>
                   </div>
                   {canMutate && (
-                    <button
-                      type="button"
-                      disabled={attachingId === b.id}
-                      onClick={() => attachBucket(b)}
-                      className="semay-btn-secondary min-h-10 px-3 rounded text-xs font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                    >
-                      <Link2 className="w-3 h-3 text-[#10B981]" />
-                      {attachingId === b.id ? "Attaching..." : "Connect"}
-                    </button>
+                    attached ? (
+                      <button
+                        type="button"
+                        disabled={attachingId === b.id}
+                        onClick={() => detachBucket(b)}
+                        className="min-h-10 px-3 rounded border border-[var(--border-hairline)] text-xs text-[var(--text-muted)] hover:text-rose-400 cursor-pointer disabled:opacity-50 shrink-0"
+                      >
+                        {attachingId === b.id ? "Working..." : "Disconnect"}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={attachingId === b.id}
+                        onClick={() => attachBucket(b)}
+                        className="semay-btn-secondary min-h-10 px-3 rounded text-xs font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 shrink-0"
+                      >
+                        <Link2 className="w-3 h-3 text-[#10B981]" />
+                        {attachingId === b.id ? "Attaching..." : "Connect"}
+                      </button>
+                    )
                   )}
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
           {buckets.length > 0 && (
             <p className="px-4 py-3 text-xs text-[var(--text-muted)] border-t border-[var(--border-hairline)]">
-              Bucket disconnect is not available yet (no API endpoint) — remove the S3_* env vars in Env &amp; Linking and redeploy to detach manually.
+              Usage is the last recorded value (refreshed when a bucket is opened or uploaded to in Storage), not a live measurement. Tier size caps console uploads; open a bucket in Storage to browse files and get presigned download links.
             </p>
           )}
         </section>

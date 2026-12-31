@@ -72,10 +72,11 @@ export function DeploymentProtectionPanel({
       setPassword("");
       setFeedback({
         ok: !res.data.syncError,
-        text: !enabled
-          ? "Deployment protection is off. Preview URLs are public again."
-          : res.data.syncError ||
-            `Deployment protection is on. ${res.data.enforcedHosts.length > 0 ? `Gated now: ${res.data.enforcedHosts.join(", ")}.` : "It will gate preview URLs as they deploy."}`,
+        text: res.data.syncError
+          ? res.data.syncError
+          : !enabled
+            ? "Deployment protection is off. Preview URLs are public again."
+            : `Deployment protection is on. ${res.data.enforcedHosts.length > 0 ? `Gated now: ${res.data.enforcedHosts.join(", ")}.` : "It will gate preview URLs as they deploy."}`,
       });
     } catch (err) {
       setFeedback({

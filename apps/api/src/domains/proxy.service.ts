@@ -64,6 +64,47 @@ export function parseEdgeIpv4(raw: string | undefined): string | null {
   return value;
 }
 
+/**
+ * Second-level public suffixes where the registrable (apex) domain has
+ * three labels, e.g. `example.co.et` / `example.co.uk`. Apex detection by
+ * label count alone mislabels those as subdomains and would tell the user
+ * to add a CNAME at a root that cannot hold one. This is a deliberately
+ * small list covering Ethiopia + common ccTLD patterns, not the full PSL.
+ */
+const SECOND_LEVEL_SUFFIXES = new Set([
+  'co.et', 'com.et', 'org.et', 'net.et', 'gov.et', 'edu.et', 'mil.et',
+  'co.uk', 'org.uk', 'ac.uk', 'gov.uk', 'com.au', 'net.au', 'org.au',
+  'co.nz', 'com.br', 'com.cn', 'com.tw', 'co.jp', 'co.kr', 'co.in',
+  'com.mx', 'co.za', 'com.ng', 'co.ke', 'com.gh', 'com.eg', 'co.tz',
+]);
+
+export function isApexDomain(host: string): boolean {
+  const labels = (host || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\.$/, '')
+    .split('.')
+    .filter(Boolean);
+  if (labels.length === 2) return true;
+  if (labels.length === 3) {
+    return SECOND_LEVEL_SUFFIXES.has(labels.slice(1).join('.'));
+  }
+  return false;
+}
+
+/**
+ * User-Agent pattern for the bot shield. Deliberately limited to known
+ * vulnerability scanners / aggressive scrapers. Generic tokens (`bot`,
+ * `crawler`, `curl/`, `python-requests`, `go-http-client`,
+ * `headlesschrome`) must NOT be here: they match legitimate API clients,
+ * uptime monitors, search engines and webhook senders, so blocking them
+ * would break the tenant's own integrations while claiming "bot
+ * protection". UA matching is trivially spoofed anyway; this only stops
+ * unsophisticated scanner noise.
+ */
+export const SCANNER_USER_AGENT_PATTERN =
+  '(?i)(nikto|sqlmap|masscan|nmap|dirbuster|gobuster|wpscan|zgrab|nuclei|hydra|nessus|openvas|acunetix|netsparker|scrapy)';
+
 @Injectable()
 export class ProxyService implements OnModuleInit {
   private readonly logger = new Logger(ProxyService.name);
@@ -587,6 +628,7 @@ export class ProxyService implements OnModuleInit {
    */
   async pruneStaleRoutes(
     keepHosts: string[],
+    keepFirewallIds?: string[],
   ): Promise<{ pruned: string[]; failed: string[] } | null> {
     let routes: unknown;
     try {
@@ -619,6 +661,13 @@ export class ProxyService implements OnModuleInit {
         .filter((h) => isValidHostname(h))
         .map((h) => this.routeIdFor(h.toLowerCase())),
     );
+    // Firewall routes are pruned only when the caller supplies the exact
+    // keep-set from the DB (enabled configs). Without it (undefined) fw-*
+    // routes are left alone: guessing could strip a tenant's IP blocks,
+    // while a stale fw-* route can block a re-claimed domain's new owner,
+    // so callers that can compute the set must pass it.
+    const keepFwIds =
+      keepFirewallIds === undefined ? null : new Set(keepFirewallIds);
     const staleIds = Array.from(
       new Set(
         routes
@@ -626,8 +675,10 @@ export class ProxyService implements OnModuleInit {
           .filter(
             (id: unknown): id is string =>
               typeof id === 'string' &&
-              /^route-[a-z0-9-]+$/.test(id) &&
-              !keepIds.has(id),
+              ((/^route-[a-z0-9-]+$/.test(id) && !keepIds.has(id)) ||
+                (keepFwIds !== null &&
+                  /^fw-(bots-)?[a-z0-9-]+$/.test(id) &&
+                  !keepFwIds.has(id))),
           ),
       ),
     );
@@ -780,6 +831,57 @@ export class ProxyService implements OnModuleInit {
     return `http://${host}:${this.getTlsConfig().httpPort}`;
   }
 
+  /** Caddy route ids for a project's firewall (project names are globally
+   * unique slugs, so the name-derived id cannot collide across tenants). */
+  firewallRouteIds(projectName: string): { ipId: string; botId: string } {
+    const slug = this.slugifyLabel(projectName, 'app');
+    const fwHash = crypto
+      .createHash('sha256')
+      .update(projectName.toLowerCase())
+      .digest('hex')
+      .slice(0, 12);
+    return { ipId: `fw-${slug}-${fwHash}`, botId: `fw-bots-${slug}-${fwHash}` };
+  }
+
+  /**
+   * Live edge state for a project's firewall routes, read from Caddy.
+   * Returns null when Caddy cannot be read — callers must report
+   * enforcement as unknown, never assume the stored config is live.
+   */
+  async getFirewallRouteState(
+    projectName: string,
+  ): Promise<{ ipRoutePresent: boolean; botRoutePresent: boolean } | null> {
+    try {
+      const res = await this.caddyRequest(
+        'GET',
+        `/config/apps/http/servers/${this.serverName}/routes`,
+      );
+      if (!res.ok) return null;
+      const routes = res.text ? JSON.parse(res.text) : [];
+      if (!Array.isArray(routes)) return null;
+      const { ipId, botId } = this.firewallRouteIds(projectName);
+      const ids = new Set(routes.map((r: any) => r?.['@id']));
+      return { ipRoutePresent: ids.has(ipId), botRoutePresent: ids.has(botId) };
+    } catch {
+      return null;
+    }
+  }
+
+  /** Remove a project's firewall routes (rename/delete/stop cleanup, so a
+   * later project reusing the name does not inherit the old IP blocks). */
+  async removeProjectFirewall(projectName: string): Promise<boolean> {
+    const { ipId, botId } = this.firewallRouteIds(projectName);
+    try {
+      const [a, b] = await Promise.all([
+        this.caddyRequest('DELETE', `/id/${ipId}`),
+        this.caddyRequest('DELETE', `/id/${botId}`),
+      ]);
+      return (a.ok || a.status === 404) && (b.ok || b.status === 404);
+    } catch {
+      return false;
+    }
+  }
+
   async applyProjectFirewall(
     projectName: string,
     customDomains: string[],
@@ -791,14 +893,7 @@ export class ProxyService implements OnModuleInit {
       const ready = await this.ensureCaddyServer();
       if (!ready) return false;
 
-      const slug = this.slugifyLabel(projectName, 'app');
-      const fwHash = crypto
-        .createHash('sha256')
-        .update(projectName.toLowerCase())
-        .digest('hex')
-        .slice(0, 12);
-      const fwId = `fw-${slug}-${fwHash}`;
-      const botFwId = `fw-bots-${slug}-${fwHash}`;
+      const { ipId: fwId, botId: botFwId } = this.firewallRouteIds(projectName);
       await this.caddyRequest('DELETE', `/id/${fwId}`).catch(() => {});
       await this.caddyRequest('DELETE', `/id/${botFwId}`).catch(() => {});
 
@@ -812,16 +907,20 @@ export class ProxyService implements OnModuleInit {
       ).filter(isValidHostname);
       if (hosts.length === 0) return false;
       const validBlockedIps = blockedIps.filter((entry) => {
-        const [ip, prefix] = String(entry).split('/');
+        const parts = String(entry).split('/');
+        if (parts.length > 2) return false;
+        const [ip, prefix] = parts;
         if (!net.isIP(ip)) return false;
         if (prefix === undefined) return true;
+        // Digits only (rejects '' -> 0) and never /0: a /0 block would
+        // deny every visitor, which is a lockout, not a firewall rule.
+        if (!/^\d+$/.test(prefix)) return false;
         const n = Number(prefix);
-        return (
-          Number.isInteger(n) && n >= 0 && n <= (net.isIPv6(ip) ? 128 : 32)
-        );
+        return n >= 1 && n <= (net.isIPv6(ip) ? 128 : 32);
       });
 
-      let ok = true;
+      // Stored entries that are all invalid must not report a clean sync.
+      let ok = !(blockedIps.length > 0 && validBlockedIps.length === 0);
       if (validBlockedIps.length > 0) {
         const fwRoute = {
           '@id': fwId,
@@ -863,8 +962,7 @@ export class ProxyService implements OnModuleInit {
               host: hosts,
               header_regexp: {
                 'User-Agent': {
-                  pattern:
-                    '(?i)(scrapy|nikto|sqlmap|masscan|nmap|dirbuster|gobuster|wpscan|curl/|wget/|python-requests|go-http-client|headlesschrome|bot|crawler|spider)',
+                  pattern: SCANNER_USER_AGENT_PATTERN,
                 },
               },
             },

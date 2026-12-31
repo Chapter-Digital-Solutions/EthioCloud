@@ -198,7 +198,7 @@ describe('DeploymentsGateway Authentication & Authorization', () => {
     expect(outsider.emit).toHaveBeenCalledWith('runtime:status', {
       projectId: 'proj-1',
       streaming: false,
-      reason: 'Forbidden',
+      reason: 'Runtime logs are available to owners and developers only.',
     });
   });
 });

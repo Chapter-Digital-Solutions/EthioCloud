@@ -14,7 +14,7 @@ import * as crypto from 'crypto';
 import * as dns from 'dns';
 import { execFile } from 'child_process';
 import { PrismaService } from '../common/prisma/prisma.service';
-import { ProxyService, isValidHostname } from './proxy.service';
+import { ProxyService, isValidHostname, isApexDomain } from './proxy.service';
 import { BillingService } from '../billing/billing.service';
 import { workspaceWhere } from '../common/workspace/workspace-scope';
 import { ActivityService } from '../activity/activity.service';
@@ -211,6 +211,22 @@ export class DomainsService implements OnModuleInit, OnModuleDestroy {
     expectedTarget: string,
     verificationToken: string,
   ): Promise<DnsProofState> {
+    return (await this.dnsProof(domain, expectedTarget, verificationToken))
+      .state;
+  }
+
+  /**
+   * Like dnsProofState, but also reports HOW ownership was proven.
+   * `traffic` (CNAME/A to the edge) means visitors and ACME can reach
+   * Caddy; `txt` proves ownership only — no traffic flows and no
+   * certificate can be issued until a CNAME/A record is added, so
+   * callers must not report TLS as merely "provisioning" for TXT-only.
+   */
+  async dnsProof(
+    domain: string,
+    expectedTarget: string,
+    verificationToken: string,
+  ): Promise<{ state: DnsProofState; kind: 'traffic' | 'txt' | null }> {
     let sawUnknown = false;
     const noteError = (err: any) => {
       if (!DNS_ABSENT_CODES.has(err?.code)) sawUnknown = true;
@@ -236,7 +252,7 @@ export class DomainsService implements OnModuleInit, OnModuleDestroy {
         }
         return false;
       };
-      if (cnames.some(isAllowedTarget)) return 'present';
+      if (cnames.some(isAllowedTarget)) return { state: 'present', kind: 'traffic' };
     } catch (err) {
       noteError(err);
     }
@@ -245,7 +261,7 @@ export class DomainsService implements OnModuleInit, OnModuleDestroy {
     if (edgeIpv4) {
       try {
         const addresses = await dns.promises.resolve4(domain);
-        if (addresses.some((a) => a.trim() === edgeIpv4)) return 'present';
+        if (addresses.some((a) => a.trim() === edgeIpv4)) return { state: 'present', kind: 'traffic' };
       } catch (err) {
         noteError(err);
       }
@@ -254,12 +270,12 @@ export class DomainsService implements OnModuleInit, OnModuleDestroy {
     try {
       const txtRecords = await dns.promises.resolveTxt(`_semay.${domain}`);
       const flat = txtRecords.flat().map((v) => v.trim());
-      if (flat.includes(verificationToken)) return 'present';
+      if (flat.includes(verificationToken)) return { state: 'present', kind: 'txt' };
     } catch (err) {
       noteError(err);
     }
 
-    return sawUnknown ? 'unknown' : 'absent';
+    return { state: sawUnknown ? 'unknown' : 'absent', kind: null };
   }
 
   /**
@@ -330,6 +346,7 @@ export class DomainsService implements OnModuleInit, OnModuleDestroy {
         const unrouted = await this.proxy
           .removeRoute(dom.domain)
           .catch(() => false);
+        await this.reapplyProjectFirewall(dom.project.id);
         summary.unverified += 1;
         this.logger.warn(
           `Domain ${dom.domain} lost DNS ownership proof; unverified${unrouted ? ' and unrouted' : ' (route removal unconfirmed; pruning reconciler will remove it)'}.`,
@@ -340,7 +357,7 @@ export class DomainsService implements OnModuleInit, OnModuleDestroy {
       const cutoff = new Date(now.getTime() - ttlDays * 24 * 60 * 60_000);
       const staleClaims = await this.prisma.customDomain.findMany({
         where: { verified: false, createdAt: { lt: cutoff } },
-        select: { id: true, domain: true },
+        select: { id: true, domain: true, projectId: true },
         orderBy: { createdAt: 'asc' },
         take: 500,
       });
@@ -355,6 +372,9 @@ export class DomainsService implements OnModuleInit, OnModuleDestroy {
           // Unverified claims should have no route; remove defensively so
           // an expired name never keeps serving the old claimant's app.
           await this.proxy.removeRoute(claim.domain).catch(() => false);
+          if ((claim as any).projectId) {
+            await this.reapplyProjectFirewall((claim as any).projectId);
+          }
           this.logger.log(
             `Expired unverified domain claim ${claim.domain} (older than ${ttlDays} days); name freed.`,
           );
@@ -363,6 +383,50 @@ export class DomainsService implements OnModuleInit, OnModuleDestroy {
       return summary;
     } finally {
       this.ownershipCheckRunning = false;
+    }
+  }
+
+  /**
+   * Re-sync a project's Caddy firewall routes with its current verified
+   * domain set. Firewall matchers embed hostnames, so every domain
+   * add/verify/remove/unverify must re-apply: otherwise a newly verified
+   * domain escapes the IP blocklist, and a removed domain that another
+   * tenant later claims would still match the old project's block route.
+   * Best-effort: failures are logged, and syncAllRoutes() re-applies all
+   * firewalls (and prunes stale fw-* routes) on boot as the backstop.
+   */
+  async reapplyProjectFirewall(projectId: string): Promise<boolean> {
+    try {
+      if (
+        typeof this.proxy.applyProjectFirewall !== 'function' ||
+        !this.prisma.projectFirewallConfig?.findUnique
+      ) {
+        return false;
+      }
+      const [project, config, domains] = await Promise.all([
+        this.prisma.project.findUnique({
+          where: { id: projectId },
+          select: { name: true },
+        }),
+        this.prisma.projectFirewallConfig.findUnique({ where: { projectId } }),
+        this.prisma.customDomain.findMany({
+          where: { projectId, verified: true },
+          select: { domain: true },
+        }),
+      ]);
+      if (!project || !config) return false;
+      return await this.proxy.applyProjectFirewall(
+        project.name,
+        domains.map((d: any) => d.domain),
+        Array.isArray(config.blockedIps) ? config.blockedIps : [],
+        Boolean(config.enabled),
+        { blockBots: Boolean(config.blockBots) },
+      );
+    } catch (err: any) {
+      this.logger.warn(
+        `Firewall re-apply for project ${projectId} failed: ${err?.message || err}`,
+      );
+      return false;
     }
   }
 
@@ -496,6 +560,9 @@ export class DomainsService implements OnModuleInit, OnModuleDestroy {
     });
 
     for (const dom of verifiedDomains) {
+      // Archived projects are stopped for good; keeping their domain
+      // routes would serve (or squat) traffic the DB says is gone.
+      if ((dom.project as any)?.status === 'ARCHIVED') continue;
       keepHosts.add(dom.domain);
       if (dom.redirectTo) {
         await this.proxy.registerRedirect(
@@ -537,9 +604,57 @@ export class DomainsService implements OnModuleInit, OnModuleDestroy {
       return { prunedRoutes: [] as string[], pruneSkipped: true };
     }
 
+    // Firewalls: Caddy config may have been wiped/rebuilt while routes
+    // above were re-registered, so re-apply every enabled project's
+    // IP/bot routes (they insert ahead of app routes) and compute the
+    // fw-* keep-set so stale firewall routes (renamed/deleted projects,
+    // disabled configs) are pruned instead of blocking a name's next
+    // owner. If configs cannot be loaded, fw pruning is skipped
+    // (undefined keep-set) rather than guessed.
+    let keepFirewallIds: string[] | undefined;
+    try {
+      if (this.prisma.projectFirewallConfig?.findMany) {
+        const configs = await this.prisma.projectFirewallConfig.findMany({
+          where: { enabled: true },
+          include: { project: { select: { id: true, name: true } } },
+          take: 1000,
+        });
+        keepFirewallIds = [];
+        for (const cfg of configs) {
+          const blockedIps = Array.isArray(cfg.blockedIps)
+            ? cfg.blockedIps
+            : [];
+          if (blockedIps.length === 0 && !cfg.blockBots) continue;
+          const applied = await this.reapplyProjectFirewall(cfg.projectId);
+          if (
+            applied &&
+            typeof this.proxy.firewallRouteIds === 'function' &&
+            cfg.project?.name
+          ) {
+            const ids = this.proxy.firewallRouteIds(cfg.project.name);
+            if (blockedIps.length > 0) keepFirewallIds.push(ids.ipId);
+            if (cfg.blockBots) keepFirewallIds.push(ids.botId);
+          } else {
+            // Could not confirm this project's routes; do not prune any
+            // fw-* route this boot rather than risk stripping blocks.
+            keepFirewallIds = undefined;
+            break;
+          }
+        }
+      }
+    } catch (err: any) {
+      this.logger.warn(
+        `Firewall re-apply/prune skipped: could not load firewall configs (${err?.message || err}).`,
+      );
+      keepFirewallIds = undefined;
+    }
+
     const prune =
       typeof this.proxy.pruneStaleRoutes === 'function'
-        ? await this.proxy.pruneStaleRoutes(Array.from(keepHosts))
+        ? await this.proxy.pruneStaleRoutes(
+            Array.from(keepHosts),
+            keepFirewallIds,
+          )
         : null;
     if (!prune) {
       this.logger.warn(
@@ -573,7 +688,7 @@ export class DomainsService implements OnModuleInit, OnModuleDestroy {
       // Apex domains cannot CNAME: publish the A-record target when the
       // operator configured EDGE_IPV4, null (honest "none") otherwise.
       aRecordTarget,
-      isApex: d.domain.split('.').length === 2,
+      isApex: isApexDomain(d.domain),
     }));
   }
 
@@ -597,7 +712,7 @@ export class DomainsService implements OnModuleInit, OnModuleDestroy {
       expectedTarget: this.proxy.getSubdomainHost(project.name),
       isLocalDomain: this.proxy.isLocalDomain(d.domain),
       aRecordTarget,
-      isApex: d.domain.split('.').length === 2,
+      isApex: isApexDomain(d.domain),
     }));
   }
 
@@ -677,7 +792,7 @@ export class DomainsService implements OnModuleInit, OnModuleDestroy {
       expectedTarget: this.proxy.getSubdomainHost(project.name),
       isLocalDomain: this.proxy.isLocalDomain(domain),
       aRecordTarget: this.edgeIpv4(),
-      isApex: domain.split('.').length === 2,
+      isApex: isApexDomain(domain),
     };
   }
 
@@ -733,13 +848,14 @@ export class DomainsService implements OnModuleInit, OnModuleDestroy {
       );
     }
     this.assertDomainClaimable(record.domain);
-    const proofState: DnsProofState = isLocal
-      ? 'present'
-      : await this.dnsProofState(
+    const proof = isLocal
+      ? { state: 'present' as DnsProofState, kind: 'traffic' as const }
+      : await this.dnsProof(
           record.domain,
           expectedTarget,
           record.verificationToken,
         );
+    const proofState = proof.state;
 
     if (proofState !== 'present') {
       // Continuous ownership: a previously verified domain whose DNS proof
@@ -757,6 +873,7 @@ export class DomainsService implements OnModuleInit, OnModuleDestroy {
           );
         }
         await this.proxy.removeRoute?.(record.domain)?.catch?.(() => false);
+        await this.reapplyProjectFirewall(record.projectId);
       }
       const aRecordTarget = this.edgeIpv4();
       throw new BadRequestException(
@@ -784,9 +901,16 @@ export class DomainsService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
+    // The verified host set changed: firewall matchers must include it.
+    await this.reapplyProjectFirewall(record.projectId);
+
     let sslStatus: string;
     if (!routeSynced) {
       sslStatus = 'PENDING_PROXY';
+    } else if (proof.kind === 'txt') {
+      // Ownership proven, but no CNAME/A points traffic (or ACME) at the
+      // edge, so TLS cannot provision until traffic DNS is added.
+      sslStatus = 'PENDING_DNS';
     } else if (isLocal) {
       sslStatus = 'LOCAL_INTERNAL';
     } else {
@@ -819,7 +943,7 @@ export class DomainsService implements OnModuleInit, OnModuleDestroy {
         message: `Domain ${record.domain} verified (${updated.sslStatus})`,
       },
     );
-    return updated;
+    return { ...updated, proofKind: proof.kind };
   }
 
   async syncDomainRoute(
@@ -869,15 +993,29 @@ export class DomainsService implements OnModuleInit, OnModuleDestroy {
       );
     }
 
+    if (synced) {
+      await this.reapplyProjectFirewall(record.projectId);
+    }
     if (
       synced &&
-      ['PENDING_PROXY', 'FAILED', 'PROVISIONING'].includes(record.sslStatus)
+      ['PENDING_PROXY', 'FAILED', 'PROVISIONING', 'PENDING_DNS'].includes(
+        record.sslStatus,
+      )
     ) {
-      const sslStatus = this.proxy.isLocalDomain(record.domain)
-        ? 'LOCAL_INTERNAL'
-        : (await this.proxy.isDomainTlsActive(record.domain))
-          ? 'SECURED'
-          : 'PROVISIONING';
+      let sslStatus: string;
+      if (this.proxy.isLocalDomain(record.domain)) {
+        sslStatus = 'LOCAL_INTERNAL';
+      } else if (await this.proxy.isDomainTlsActive(record.domain)) {
+        sslStatus = 'SECURED';
+      } else {
+        // Still TXT-only? Then traffic DNS is the blocker, not ACME.
+        const proof = await this.dnsProof(
+          record.domain,
+          this.proxy.getSubdomainHost(record.project.name),
+          record.verificationToken,
+        ).catch(() => null);
+        sslStatus = proof?.kind === 'txt' ? 'PENDING_DNS' : 'PROVISIONING';
+      }
       await this.prisma.customDomain.update({
         where: { id: record.id },
         data: { sslStatus },
@@ -1032,6 +1170,9 @@ export class DomainsService implements OnModuleInit, OnModuleDestroy {
     const proxySynced = await this.proxy
       .removeRoute(record.domain)
       .catch(() => false);
+    // Drop the host from the project's firewall matcher too, so a future
+    // claimant of this name is not blocked by this project's rules.
+    await this.reapplyProjectFirewall(record.projectId);
     return {
       success: true,
       proxySynced: Boolean(proxySynced),

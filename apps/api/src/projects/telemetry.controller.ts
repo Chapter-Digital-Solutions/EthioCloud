@@ -30,6 +30,12 @@ import { evaluateFeatureToggle } from '../platform/platform.service';
 export class TelemetryRateLimitGuard implements CanActivate, OnModuleDestroy {
   private readonly limiter = new SharedRateLimiter('telemetry');
   private readonly limit = Number(process.env.TELEMETRY_RATE_LIMIT_MAX || 120);
+  // Per-project cap as well as per-IP: project ids are public (they sit
+  // in the snippet), so a distributed sender must not be able to flood
+  // one project's analytics or the table itself.
+  private readonly projectLimit = Number(
+    process.env.TELEMETRY_PROJECT_RATE_LIMIT_MAX || 600,
+  );
   private readonly windowMs = Number(
     process.env.TELEMETRY_RATE_LIMIT_WINDOW_MS || 60_000,
   );
@@ -42,17 +48,20 @@ export class TelemetryRateLimitGuard implements CanActivate, OnModuleDestroy {
     const req = context.switchToHttp().getRequest();
     const res = context.switchToHttp().getResponse();
     const ip = req.ip || req.socket?.remoteAddress || 'unknown';
-    const result = await this.limiter.consume(
-      String(ip),
-      this.limit,
-      this.windowMs,
-    );
-    if (!result.allowed) {
-      res?.setHeader?.('Retry-After', String(result.retryAfterSec));
-      throw new HttpException(
-        'Telemetry rate limit exceeded.',
-        HttpStatus.TOO_MANY_REQUESTS,
-      );
+    const checks: Array<[string, number]> = [[`ip:${ip}`, this.limit]];
+    const projectId = extractTelemetryProjectId(req.body);
+    if (projectId) {
+      checks.push([`project:${projectId}`, this.projectLimit]);
+    }
+    for (const [key, limit] of checks) {
+      const result = await this.limiter.consume(key, limit, this.windowMs);
+      if (!result.allowed) {
+        res?.setHeader?.('Retry-After', String(result.retryAfterSec));
+        throw new HttpException(
+          'Telemetry rate limit exceeded.',
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      }
     }
     return true;
   }
@@ -94,6 +103,18 @@ export function parseTelemetryBody(body: unknown): Record<string, any> {
     throw new BadRequestException('Telemetry payload must be a JSON object.');
   }
   return value;
+}
+
+/** Best-effort project id for rate-limit keying; never throws. */
+export function extractTelemetryProjectId(body: unknown): string | null {
+  try {
+    const parsed = parseTelemetryBody(body);
+    return typeof parsed.projectId === 'string' && parsed.projectId
+      ? parsed.projectId.slice(0, 100)
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 function requireProjectId(body: Record<string, any>): string {
@@ -209,8 +230,10 @@ export class TelemetryController {
       projectId,
       path: optionalString(body, 'path', 300),
       referrer: optionalString(body, 'referrer', 200),
-      // No fabricated default country: unknown stays unknown downstream.
-      country: optionalString(body, 'country', 2) || cfCountry,
+      // Country comes only from the edge header, never the client body
+      // (a body-supplied country is trivially fabricated). Unknown
+      // stays unknown downstream.
+      country: cfCountry,
       ip,
       userAgent,
     });
@@ -224,6 +247,7 @@ export class TelemetryController {
   @HttpCode(202)
   async collectVitals(
     @Body() rawBody: unknown,
+    @Headers('user-agent') userAgent?: string,
     @Headers('dnt') dnt?: string,
     @Headers('sec-gpc') gpc?: string,
   ) {
@@ -242,6 +266,7 @@ export class TelemetryController {
       fcp: optionalNumber(body, 'fcp', 600_000),
       ttfb: optionalNumber(body, 'ttfb', 600_000),
       device: optionalString(body, 'device', 40),
+      userAgent,
     });
     return {
       accepted: result.recorded,

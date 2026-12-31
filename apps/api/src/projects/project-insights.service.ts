@@ -107,8 +107,9 @@ export class ProjectInsightsService {
     return new Date(Date.now() - days * 24 * 60 * 60 * 1000);
   }
 
-  private percentile(values: number[], p: number): number {
-    if (values.length === 0) return 0;
+  /** Null (not 0) when there are no samples: 0 ms would be a fabricated metric. */
+  private percentile(values: number[], p: number): number | null {
+    if (values.length === 0) return null;
     const sorted = [...values].sort((a, b) => a - b);
     const idx = Math.min(
       sorted.length - 1,
@@ -119,16 +120,30 @@ export class ProjectInsightsService {
 
   private normalizeIpOrCidr(entry: string): string {
     const trimmed = entry.trim();
-    const [ip, prefixStr] = trimmed.split('/');
+    const parts = trimmed.split('/');
+    if (parts.length > 2) {
+      throw new BadRequestException(`Invalid IP address or CIDR: '${entry}'`);
+    }
+    const [ip, prefixStr] = parts;
     const ipVersion = net.isIP(ip);
     if (!ipVersion) {
       throw new BadRequestException(`Invalid IP address or CIDR: '${entry}'`);
     }
     if (prefixStr !== undefined) {
+      // Digits only: Number('') === 0 previously turned '1.2.3.4/' into a
+      // /0 block of the entire internet. /0 itself is rejected for the
+      // same reason — it denies every visitor, including the owner.
+      if (!/^\d+$/.test(prefixStr)) {
+        throw new BadRequestException(`Invalid CIDR prefix in '${entry}'`);
+      }
       const prefix = Number(prefixStr);
       const maxPrefix = ipVersion === 4 ? 32 : 128;
-      if (!Number.isInteger(prefix) || prefix < 0 || prefix > maxPrefix) {
-        throw new BadRequestException(`Invalid CIDR prefix in '${entry}'`);
+      if (prefix < 1 || prefix > maxPrefix) {
+        throw new BadRequestException(
+          prefix === 0
+            ? `'${entry}' would block every visitor (a /0 range). Block a narrower range, or stop the project instead.`
+            : `Invalid CIDR prefix in '${entry}'`,
+        );
       }
       return `${ip}/${prefix}`;
     }
@@ -269,6 +284,7 @@ export class ProjectInsightsService {
     fcp?: number;
     ttfb?: number;
     device?: string;
+    userAgent?: string;
   }) {
     const project = await this.prisma.project.findUnique({
       where: { id: input.projectId },
@@ -276,6 +292,9 @@ export class ProjectInsightsService {
     });
     if (!project) {
       throw new NotFoundException('Project not found');
+    }
+    if (this.isBotUserAgent(input.userAgent)) {
+      return { recorded: false, reason: 'bot' as const };
     }
     const values = {
       lcp: this.clampVital(input.lcp, 600_000),
@@ -333,25 +352,44 @@ export class ProjectInsightsService {
         .slice(0, 8);
     };
 
-    const dailyMap = new Map<
-      string,
-      { views: number; visitors: Set<string> }
-    >();
+    // Zero-filled UTC buckets (hourly for 24h, daily otherwise) so gaps
+    // render as gaps instead of vanishing, and bucket days match the
+    // UTC day used in the visitor hash.
+    const hourly = range === '24h';
+    const bucketMs = hourly ? 60 * 60_000 : 24 * 60 * 60_000;
+    const bucketCount = hourly ? 24 : range === '30d' ? 30 : 7;
+    const endBucket = Math.floor(Date.now() / bucketMs) * bucketMs;
+    const buckets = Array.from({ length: bucketCount }, (_, i) => ({
+      start: endBucket - (bucketCount - 1 - i) * bucketMs,
+      views: 0,
+      visitors: new Set<string>(),
+    }));
     for (const r of rows) {
-      const day = r.createdAt.toLocaleDateString('en-US', {
-        month: 'short',
-        day: 'numeric',
-      });
-      if (!dailyMap.has(day)) {
-        dailyMap.set(day, { views: 0, visitors: new Set() });
-      }
-      const entry = dailyMap.get(day)!;
-      entry.views += 1;
-      entry.visitors.add(r.visitorHash);
+      const start =
+        Math.floor(new Date(r.createdAt).getTime() / bucketMs) * bucketMs;
+      const bucket = buckets.find((b) => b.start === start);
+      if (!bucket) continue;
+      bucket.views += 1;
+      bucket.visitors.add(r.visitorHash);
     }
+    const dailySeries = buckets.map((b) => {
+      const d = new Date(b.start);
+      return {
+        day: hourly
+          ? `${String(d.getUTCHours()).padStart(2, '0')}:00 UTC`
+          : d.toISOString().slice(0, 10),
+        views: b.views,
+        visitors: b.visitors.size,
+      };
+    });
 
     return {
       range,
+      seriesGranularity: hourly ? 'hour' : 'day',
+      // Visitor hashes rotate daily, so a multi-day unique count is a
+      // count of visitor-days, not distinct people over the whole range.
+      uniqueVisitorsNote:
+        'Unique visitors are counted per UTC day (hashes rotate daily), so multi-day totals are visitor-days.',
       truncated: rows.length >= ANALYTICS_ROW_CAP,
       privacy: ANALYTICS_PRIVACY_DISCLOSURE,
       totalPageViews: rows.length,
@@ -367,11 +405,7 @@ export class ProjectInsightsService {
       referrers: countBy((r) => r.referrer || 'Direct').map(
         ([referrer, views]) => ({ referrer, views }),
       ),
-      dailySeries: Array.from(dailyMap.entries()).map(([day, val]) => ({
-        day,
-        views: val.views,
-        visitors: val.visitors.size,
-      })),
+      dailySeries,
     };
   }
 
@@ -384,24 +418,36 @@ export class ProjectInsightsService {
     await this.assertProject(userId, projectId, organizationId);
     const since = this.getRangeStart(range);
 
-    const rows = await this.prisma.projectWebVital.findMany({
+    const SAMPLE_CAP = 1000;
+    const fetched = await this.prisma.projectWebVital.findMany({
       where: { projectId, createdAt: { gte: since } },
       orderBy: { createdAt: 'desc' },
-      take: 1000,
+      take: SAMPLE_CAP + 1,
     });
+    const truncated = fetched.length > SAMPLE_CAP;
+    const rows = fetched.slice(0, SAMPLE_CAP);
 
     const numList = (k: 'lcp' | 'cls' | 'inp' | 'fcp' | 'ttfb') =>
       rows.map((r) => r[k]).filter((v): v is number => typeof v === 'number');
 
+    const metricSamples = {
+      lcp: numList('lcp').length,
+      cls: numList('cls').length,
+      inp: numList('inp').length,
+      fcp: numList('fcp').length,
+      ttfb: numList('ttfb').length,
+    };
     const lcpP75 = this.percentile(numList('lcp'), 75);
     const clsP75 = this.percentile(numList('cls'), 75);
     const inpP75 = this.percentile(numList('inp'), 75);
     const fcpP75 = this.percentile(numList('fcp'), 75);
     const ttfbP75 = this.percentile(numList('ttfb'), 75);
 
-    // Real Experience Score (0-100) weighted across LCP, CLS, INP
-    let score = 100;
-    if (rows.length > 0) {
+    // Semay composite (not a Google score): penalties past the Core Web
+    // Vitals "good" thresholds. Only computed when all three core
+    // metrics actually have samples — otherwise it would invent a 100.
+    let score: number | null = null;
+    if (lcpP75 !== null && clsP75 !== null && inpP75 !== null) {
       const lcpPenalty =
         lcpP75 > 2500 ? Math.min(40, (lcpP75 - 2500) / 100) : 0;
       const clsPenalty = clsP75 > 0.1 ? Math.min(30, (clsP75 - 0.1) * 100) : 0;
@@ -447,10 +493,14 @@ export class ProjectInsightsService {
     return {
       range,
       // p75 values come from at most the 1,000 most recent samples.
-      sampleCap: 1000,
+      sampleCap: SAMPLE_CAP,
+      truncated,
+      metricSamples,
+      scoreNote:
+        'Semay composite of LCP/CLS/INP p75 vs Core Web Vitals thresholds; shown only when all three have samples. Not a Google score.',
       privacy: ANALYTICS_PRIVACY_DISCLOSURE,
       sampleCount: rows.length,
-      score: rows.length > 0 ? score : null,
+      score,
       lcpP75,
       clsP75,
       inpP75,
@@ -467,6 +517,12 @@ export class ProjectInsightsService {
     organizationId?: string,
   ) {
     const project = await this.assertProject(userId, projectId, organizationId);
+    // Clamp tail here too: slice(-NaN) returns everything, and an
+    // unbounded tail would spawn oversized docker-logs reads.
+    const safeTail = Math.min(
+      1000,
+      Math.max(10, Math.floor(Number(tail)) || 200),
+    );
     const containerIds = Array.from(
       new Set(
         [
@@ -474,31 +530,39 @@ export class ProjectInsightsService {
           ...(project.containerId ? [project.containerId] : []),
         ].filter(Boolean),
       ),
-    );
+    ).slice(0, 10);
     if (containerIds.length === 0) {
       return {
         containerId: null,
         containerIds: [],
         status: project.status,
         lines: [],
+        unavailable: false,
         fetchedAt: new Date().toISOString(),
       };
     }
 
     const perReplica = await Promise.all(
       containerIds.map(async (cid, idx) => {
-        const replicaLines = await this.appRunner.getRuntimeLogs(cid, tail);
+        const replicaLines = await this.appRunner.getRuntimeLogs(
+          cid,
+          safeTail,
+        );
         return containerIds.length > 1
           ? replicaLines.map((l) => `[r${idx + 1}] ${l}`)
           : replicaLines;
       }),
     );
-    const lines = perReplica.flat().slice(-tail);
+    const lines = perReplica.flat().slice(-safeTail);
     return {
       containerId: project.containerId || containerIds[0],
       containerIds,
       status: project.status,
       lines,
+      // Containers are recorded but produced no lines: either the app
+      // truly logged nothing or docker/the container is gone. The UI
+      // must not present that as a healthy empty stream.
+      unavailable: lines.length === 0,
       fetchedAt: new Date().toISOString(),
     };
   }
@@ -594,12 +658,101 @@ export class ProjectInsightsService {
     };
   }
 
-  async getFirewall(
+  /** Env keys attachStorageBucket injects (environment ALL). */
+  private static readonly BUCKET_ENV_KEYS = [
+    'SEMAY_STORAGE_BUCKET',
+    'SEMAY_STORAGE_ENDPOINT',
+    'SEMAY_STORAGE_ACCESS_KEY',
+    'SEMAY_STORAGE_SECRET_KEY',
+    'AWS_ACCESS_KEY_ID',
+    'AWS_SECRET_ACCESS_KEY',
+    'AWS_REGION',
+    'AWS_ENDPOINT_URL_S3',
+    'S3_BUCKET',
+  ];
+
+  /**
+   * Which bucket (if any) is attached to this project, derived from the
+   * injected SEMAY_STORAGE_BUCKET env var — the actual mechanism the app
+   * reads at deploy time, so this cannot drift from reality.
+   */
+  async getStorageAttachment(
     userId: string,
     projectId: string,
     organizationId?: string,
   ) {
     await this.assertProject(userId, projectId, organizationId);
+    const vars = await this.prisma.environmentVariable.findMany({
+      where: {
+        projectId,
+        environment: 'ALL',
+        key: { in: ProjectInsightsService.BUCKET_ENV_KEYS },
+      },
+      select: { key: true, value: true },
+    });
+    const bucketVar = vars.find((v) => v.key === 'SEMAY_STORAGE_BUCKET');
+    return {
+      bucketName: bucketVar?.value || null,
+      envKeysPresent: vars.map((v) => v.key),
+    };
+  }
+
+  async detachStorageBucket(
+    userId: string,
+    projectId: string,
+    bucketId: string,
+    organizationId?: string,
+  ) {
+    const project = await this.assertProject(userId, projectId, organizationId);
+    const bucket = await this.prisma.storageBucket.findFirst({
+      where: { id: bucketId, ...workspaceWhere(userId, organizationId) },
+    });
+    if (!bucket) {
+      throw new NotFoundException('Storage bucket not found');
+    }
+    const attachment = await this.getStorageAttachment(
+      userId,
+      projectId,
+      organizationId,
+    );
+    if (attachment.bucketName !== bucket.name) {
+      throw new BadRequestException(
+        attachment.bucketName
+          ? `Bucket '${attachment.bucketName}' is attached to this project, not '${bucket.name}'. Detach that bucket instead; nothing was changed.`
+          : `Bucket '${bucket.name}' is not attached to this project; nothing was changed.`,
+      );
+    }
+    const removed = await this.prisma.environmentVariable.deleteMany({
+      where: {
+        projectId,
+        environment: 'ALL',
+        key: { in: ProjectInsightsService.BUCKET_ENV_KEYS },
+      },
+    });
+    void this.activity?.recordAudit({
+      organizationId: project.organizationId,
+      actorUserId: userId,
+      category: 'storage',
+      action: 'BUCKET_DETACHED',
+      title: 'Storage bucket detached from project',
+      subtitle: `${bucket.name} -/-> ${project.name}`,
+    });
+    return {
+      success: true,
+      message: `Bucket '${bucket.name}' detached from '${project.name}' (${removed.count} storage env vars removed). The bucket and its objects are untouched. Redeploy the project to apply the change to running containers.`,
+    };
+  }
+
+  async getFirewall(
+    userId: string,
+    projectId: string,
+    organizationId?: string,
+  ) {
+    const project = await this.assertProject(
+      userId,
+      projectId,
+      organizationId,
+    );
     let config = await this.prisma.projectFirewallConfig.findUnique({
       where: { projectId },
     });
@@ -608,7 +761,9 @@ export class ProjectInsightsService {
         data: {
           projectId,
           enabled: true,
-          ddosProtection: true,
+          // Stored-only toggle; default off so a fresh config never
+          // claims DDoS protection the edge does not provide.
+          ddosProtection: false,
           blockBots: false,
           blockedIps: [],
           rateLimitRpm: 120,
@@ -616,7 +771,39 @@ export class ProjectInsightsService {
         },
       });
     }
-    return config;
+    // Enforcement truth from the live edge, not the stored row: null means
+    // Caddy could not be read, so the UI must say "unknown", not assume
+    // the saved rules are active. Rate-limit/DDoS are never enforced
+    // (stock Caddy build has no rate-limit module; no DDoS layer exists).
+    const edgeState =
+      typeof this.proxy.getFirewallRouteState === 'function'
+        ? await this.proxy
+            .getFirewallRouteState(project.name)
+            .catch(() => null)
+        : null;
+    const enforcement = {
+      blockedIps:
+        edgeState === null
+          ? null
+          : Boolean(
+              config.enabled &&
+                config.blockedIps.length > 0 &&
+                edgeState.ipRoutePresent,
+            ),
+      blockBots:
+        edgeState === null
+          ? null
+          : Boolean(
+              config.enabled && config.blockBots && edgeState.botRoutePresent,
+            ),
+      rateLimitRpm: false as const,
+      ddosProtection: false as const,
+    };
+    return {
+      ...config,
+      proxySynced: edgeState === null ? null : true,
+      enforcement,
+    };
   }
 
   async updateFirewall(
@@ -628,6 +815,11 @@ export class ProjectInsightsService {
     const project = await this.assertProject(userId, projectId, organizationId);
     const existing = await this.getFirewall(userId, projectId, organizationId);
 
+    if (Array.isArray(dto.blockedIps) && dto.blockedIps.length > 500) {
+      throw new BadRequestException(
+        'At most 500 blocked IP/CIDR entries are supported per project.',
+      );
+    }
     const normalizedIps = Array.isArray(dto.blockedIps)
       ? Array.from(
           new Set(
@@ -644,6 +836,15 @@ export class ProjectInsightsService {
         ? Math.min(Math.max(Math.round(dto.rateLimitRpm), 10), 10000)
         : existing.rateLimitRpm;
 
+    if (
+      typeof dto.rateLimitPath === 'string' &&
+      dto.rateLimitPath.trim() &&
+      !/^\/[A-Za-z0-9\/_\-.~%*]*$/.test(dto.rateLimitPath.trim())
+    ) {
+      throw new BadRequestException(
+        'Rate-limit route pattern must start with / and contain only path characters (for example /api/*).',
+      );
+    }
     const rateLimitPath =
       typeof dto.rateLimitPath === 'string' && dto.rateLimitPath.trim()
         ? dto.rateLimitPath.trim().slice(0, 255)
@@ -675,7 +876,7 @@ export class ProjectInsightsService {
       category: 'deploy',
       action: 'FIREWALL_UPDATED',
       title: 'Project firewall updated',
-      subtitle: `${project.name} · ${updated.blockedIps.length} blocked IPs · ${updated.rateLimitRpm} req/min`,
+subtitle: `${project.name} · ${updated.blockedIps.length} blocked IPs · bot shield ${updated.blockBots ? 'on' : 'off'} · edge sync ${proxySynced ? 'confirmed' : 'unconfirmed'}`,
     });
 
     return {
@@ -685,8 +886,12 @@ export class ProjectInsightsService {
       // proxy; per-path rate limiting and DDoS toggles are stored config
       // that the edge does not enforce yet.
       enforcement: {
-        blockedIps: proxySynced,
-        blockBots: proxySynced,
+        // Only claim enforcement for rules that are enabled, non-empty
+        // and confirmed synced to Caddy.
+        blockedIps: Boolean(
+          proxySynced && updated.enabled && updated.blockedIps.length > 0,
+        ),
+        blockBots: Boolean(proxySynced && updated.enabled && updated.blockBots),
         rateLimitRpm: false,
         ddosProtection: false,
       },
@@ -834,10 +1039,12 @@ export class ProjectInsightsService {
 
     if (vitals.length >= 10) {
       const lcpP75 = this.percentile(
-        vitals.map((v) => v.lcp as number),
+        vitals
+          .map((v) => v.lcp)
+          .filter((v): v is number => typeof v === 'number'),
         75,
       );
-      if (lcpP75 > 4000) {
+      if (lcpP75 !== null && lcpP75 > 4000) {
         alerts.push({
           severity: 'warning',
           kind: 'lcp-poor',

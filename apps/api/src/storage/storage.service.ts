@@ -21,6 +21,7 @@ import {
   CreateBucketCommand,
   DeleteBucketCommand,
   ListObjectsV2Command,
+  ListBucketsCommand,
   PutObjectCommand,
   DeleteObjectCommand,
   HeadObjectCommand,
@@ -375,6 +376,54 @@ export class StorageService {
     }
   }
 
+  /**
+   * Best-effort MinIO bucket quota so the tier size is a real cap for
+   * tenant S3 credentials too, not only for console uploads. Failure is
+   * reported (quotaSync: 'unconfirmed'), never silently claimed.
+   */
+  private async applyBucketQuota(
+    bucketName: string,
+    sizeMb: number,
+  ): Promise<boolean> {
+    try {
+      await this.runMinioMc([
+        'mc',
+        '--config-dir',
+        '/tmp/semay-mc',
+        'quota',
+        'set',
+        `semay/${bucketName}`,
+        '--size',
+        `${Math.max(1, Math.round(sizeMb / 1024))}GB`,
+      ]);
+      return true;
+    } catch (err: any) {
+      this.logger.warn(
+        `Could not set MinIO quota for bucket ${bucketName}: ${err.message}. Tier size is enforced for console uploads only until this succeeds.`,
+      );
+      return false;
+    }
+  }
+
+  /** Is MinIO reachable right now? Bounded so list views never hang. */
+  private async probeStorageAvailable(): Promise<boolean> {
+    try {
+      await Promise.race([
+        this.s3.send(new ListBucketsCommand({})),
+        new Promise((_, reject) => {
+          const timer = setTimeout(
+            () => reject(new Error('probe timeout')),
+            2500,
+          );
+          timer.unref?.();
+        }),
+      ]);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   private async cleanupBucketCredentials(
     bucketName: string,
     accessKey: string,
@@ -581,6 +630,7 @@ export class StorageService {
         .catch(() => {});
       throw dbErr;
     }
+    const quotaApplied = await this.applyBucketQuota(dto.name, sizeMb);
     void this.activity?.recordAudit({
       organizationId: created.organizationId,
       actorUserId: userId,
@@ -592,6 +642,7 @@ export class StorageService {
     return {
       ...created,
       secretKey: generatedSecretKey,
+      quotaSync: quotaApplied ? 'applied' : 'unconfirmed',
     };
   }
 
@@ -606,9 +657,16 @@ export class StorageService {
       where,
       orderBy: { createdAt: 'desc' },
     });
+    // usedMb here is the last recorded value (refreshed when a bucket is
+    // opened/uploaded to), not a live MinIO measurement; storageAvailable
+    // says whether MinIO answered at all, so an outage is never shown as
+    // "0 MB used / empty".
+    const storageAvailable = await this.probeStorageAvailable();
     return buckets.map(({ secretKey: _secretKey, ...rest }: any) => ({
       ...rest,
       endpointUrl: this.publicEndpointUrl(rest.endpointUrl, rest.name),
+      storageAvailable,
+      usageSource: 'recorded' as const,
     }));
   }
 
@@ -654,6 +712,7 @@ export class StorageService {
 
     // Fetch live files list from MinIO (paginated)
     let files: any[] = [];
+    let filesAvailable = true;
     try {
       const objects = await this.listAllObjects(bucket.name);
       files = objects.map((obj) => ({
@@ -679,6 +738,9 @@ export class StorageService {
         bucket.usedMb = usedMb;
       }
     } catch (err: any) {
+      // MinIO unreachable: files=[] would look like an empty bucket and
+      // usedMb is stale. Flag it so the UI says so instead.
+      filesAvailable = false;
       this.logger.warn(
         `Could not list files for bucket ${bucket.name}: ${err.message}`,
       );
@@ -694,6 +756,8 @@ export class StorageService {
         ? { secretKey: this.encryption.decrypt(secretKey) }
         : {}),
       files,
+      filesAvailable,
+      usageLive: filesAvailable,
     };
   }
 

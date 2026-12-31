@@ -211,6 +211,31 @@ export class ProjectInsightsController {
     );
   }
 
+  @Get('storage/attachment')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  getStorageAttachment(@Request() req: any, @Param('id') id: string) {
+    return this.insights.getStorageAttachment(
+      req.user.id,
+      id,
+      req.organizationId,
+    );
+  }
+
+  @Post('storage/detach-bucket')
+  @RequireRole('OWNER', 'DEVELOPER')
+  detachBucket(
+    @Request() req: any,
+    @Param('id') id: string,
+    @Body() dto: AttachBucketDto,
+  ) {
+    return this.insights.detachStorageBucket(
+      req.user.id,
+      id,
+      dto.bucketId,
+      req.organizationId,
+    );
+  }
+
   @Get('firewall')
   @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
   getFirewall(@Request() req: any, @Param('id') id: string) {

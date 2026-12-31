@@ -164,18 +164,21 @@ export function scanProjectConfig(project: any): SecurityFindingInput[] {
     }));
   }
   const fw = project?.firewallConfig;
-  if (fw?.enabled && fw?.ddosProtection === false) {
+  // DDoS/rate-limit toggles are stored config only — the edge does not
+  // enforce them. Never recommend enabling them as protection; flag the
+  // false sense of security when they are on / relied upon instead.
+  if (fw?.enabled && fw?.ddosProtection === true) {
     findings.push(finding({
       scanKind: 'CONFIG_AUDIT', severity: 'LOW',
-      title: 'Edge Firewall on, but DDoS protection is off',
-      recommendation: 'Enable DDoS protection on the project Firewall tab.',
+      title: 'DDoS toggle is on, but the edge does not enforce DDoS mitigation yet',
+      recommendation: 'Do not rely on this toggle for protection; it is stored configuration only. IP blocking and the scanner shield are the enforced firewall rules.',
     }));
   }
   if (fw?.enabled && Number(fw?.rateLimitRpm) > 2000) {
     findings.push(finding({
       scanKind: 'CONFIG_AUDIT', severity: 'LOW',
-      title: `Firewall rate limit is very high (${fw.rateLimitRpm} req/min)`,
-      recommendation: 'A limit this high barely slows credential stuffing or scraping. Lower it on the Firewall tab unless the traffic is expected.',
+      title: `Firewall rate limit (${fw.rateLimitRpm} req/min) is stored but not enforced at the edge yet`,
+      recommendation: 'Per-path rate limiting is not active on the current Caddy build, so this value does not throttle traffic. Add rate limiting in your app for sensitive routes.',
     }));
   }
   return findings;

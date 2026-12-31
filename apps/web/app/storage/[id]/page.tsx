@@ -46,6 +46,9 @@ interface StorageBucket {
   isPublic: boolean;
   createdAt: string;
   files: StorageFile[];
+  // false when MinIO could not list objects: files/usedMb are not live.
+  filesAvailable?: boolean;
+  usageLive?: boolean;
 }
 
 export default function BucketExplorer({ params }: { params: Promise<{ id: string }> }) {
@@ -445,10 +448,15 @@ export default function BucketExplorer({ params }: { params: Promise<{ id: strin
                 <div className="text-center py-12 text-[var(--text-muted)] text-xs">
                   <FileText className="w-10 h-10 text-slate-600 mx-auto mb-2" />
                   <p className="font-semibold text-[var(--text-primary)]">No objects listed.</p>
-                  <p className="text-[12px] text-[var(--text-muted)] mt-1">
-                    {canMutate ? "Upload files above (max 100 MB each) to store them in MinIO S3. " : "Files uploaded by workspace members will appear here. "}
-                    If you expect files here, object storage may be unreachable — the API cannot currently distinguish an empty bucket from an unreachable one, so use Refresh to re-check.
-                  </p>
+                  {bucket.filesAvailable === false ? (
+                    <p role="alert" className="text-[12px] text-amber-400 mt-1">
+                      Object storage (MinIO) is unreachable right now, so this list and the usage figure are not live — the bucket may not be empty. Use Refresh to re-check.
+                    </p>
+                  ) : (
+                    <p className="text-[12px] text-[var(--text-muted)] mt-1">
+                      {canMutate ? "Upload files above (max 100 MB each) to store them in MinIO S3." : "Files uploaded by workspace members will appear here."}
+                    </p>
+                  )}
                 </div>
               ) : visibleFileRows.length === 0 ? (
                 <div className="text-center py-8 text-[var(--text-muted)] text-xs space-y-3">

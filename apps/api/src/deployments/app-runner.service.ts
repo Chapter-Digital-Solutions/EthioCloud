@@ -713,6 +713,11 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
   async removeProjectProxyRoute(projectName: string): Promise<void> {
     const host = this.proxy.getSubdomainHost(projectName);
     await this.proxy.removeRoute(host).catch(() => {});
+    // Firewall routes are keyed by project name; leaving them would make
+    // a future project reusing this name inherit the old IP blocks.
+    await this.proxy.removeProjectFirewall?.(projectName)?.catch?.(
+      () => false,
+    );
     await this.protection?.removeForHost(host).catch(() => false);
   }
 
@@ -747,6 +752,10 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
     const oldHost = this.proxy.getSubdomainHost(oldName);
     const newHost = this.proxy.getSubdomainHost(newName);
     await this.proxy.removeRoute(oldHost).catch(() => {});
+    // Old-name firewall routes must not outlive the rename (name reuse
+    // would inherit them). The renamed project's rules re-sync on the
+    // next firewall save or API boot (syncAllRoutes re-applies all).
+    await this.proxy.removeProjectFirewall?.(oldName)?.catch?.(() => false);
 
     let hostPorts = [...(this.runningApps.get(projectId)?.ports || [])].filter(
       (p) => p > 0,

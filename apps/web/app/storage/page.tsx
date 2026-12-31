@@ -37,6 +37,8 @@ interface StorageBucket {
   endpointUrl: string;
   isPublic: boolean;
   createdAt: string;
+  storageAvailable?: boolean;
+  usageSource?: string;
 }
 
 type Tier = "STARTER_1GB" | "PRO_20GB" | "SCALE_100GB";
@@ -259,8 +261,13 @@ export default function StorageList() {
       <div className="grid grid-cols-1 sm:grid-cols-3 border border-[var(--border-hairline)] rounded-md bg-[var(--bg-surface)] divide-y sm:divide-y-0 sm:divide-x divide-[var(--border-hairline)]">
         <StatCard label="Total buckets" value={loadError && buckets.length === 0 ? "—" : buckets.length} />
         <StatCard label="Allocated capacity" value={loadError && buckets.length === 0 ? "—" : `${totalAllocatedGb} GB`} />
-        <StatCard label="Data stored" value={loadError && buckets.length === 0 ? "—" : `${totalUsedMb} MB`} />
+        <StatCard label="Data stored (last recorded)" value={loadError && buckets.length === 0 ? "—" : `${totalUsedMb} MB`} />
       </div>
+      {buckets.some((b) => b.storageAvailable === false) && (
+        <p role="alert" className="text-xs text-amber-400">
+          Object storage (MinIO) did not answer just now — usage figures are last recorded values, not live, and uploads/downloads may fail until it is back.
+        </p>
+      )}
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">

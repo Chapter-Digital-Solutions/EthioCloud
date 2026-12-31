@@ -29,6 +29,43 @@ import { CreateProjectDto } from './dto/create-project.dto';
 import { UpdateProjectDto } from './dto/update-project.dto';
 import { workspaceWhere } from '../common/workspace/workspace-scope';
 import { assertPublicHttpUrl } from '../common/config/url-safety';
+import { isApexDomain, parseEdgeIpv4 } from '../domains/proxy.service';
+
+/** Keys Semay sets itself at deploy time; user values are dropped by the
+ *  deploy engine (validateEnvVars), so reject them at save instead of
+ *  silently storing a value that never reaches the container. */
+export const RESERVED_PROJECT_ENV_KEYS = new Set(['PORT', 'NODE_ENV']);
+export const PUBLIC_ENV_PREFIXES = [
+  'NEXT_PUBLIC_',
+  'VITE_',
+  'PUBLIC_',
+  'REACT_APP_',
+];
+/** Must match the deploy engine's per-value cap (validateEnvVars). */
+export const MAX_ENV_VALUE_LENGTH = 32_768;
+export const KNOWN_FRAMEWORKS = new Set([
+  'nextjs', 'react', 'vue', 'angular', 'astro', 'vite', 'nodejs', 'node',
+  'express', 'nestjs', 'fastapi', 'django', 'flask', 'python', 'laravel',
+  'symfony', 'php', 'springboot', 'spring-boot', 'spring', 'java', 'go',
+  'golang', 'gin', 'fiber', 'echo', 'dotnet', 'aspnet', 'aspnetcore',
+  'csharp', 'static', 'docker',
+]);
+/** Display labels API clients send ('Next.js') map to preset ids ('nextjs').
+ *  Without this, create stored the label and every Settings save then
+ *  failed with "Unknown framework" (live-verified 2026-12-31). */
+const FRAMEWORK_ALIASES: Record<string, string> = {
+  'next.js': 'nextjs',
+  'node.js': 'nodejs',
+  'vue.js': 'vue',
+  'express.js': 'express',
+  'nest.js': 'nestjs',
+  'react.js': 'react',
+  'angular.js': 'angular',
+};
+export function normalizeFramework(raw: string): string {
+  const fw = String(raw || '').trim().toLowerCase();
+  return FRAMEWORK_ALIASES[fw] ?? fw;
+}
 
 @Injectable()
 export class ProjectsService implements OnModuleInit, OnModuleDestroy {
@@ -225,10 +262,89 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
   }
 
   private assertValidEnvKey(key: string) {
-    if (!/^[A-Za-z_][A-Za-z0-9_]{0,254}$/.test(key || '')) {
+    // 128 max: the deploy engine rejects longer keys, so fail at save time.
+    if (!/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(key || '')) {
       throw new BadRequestException(
-        'Environment variable key must be a valid identifier (letters, numbers, underscore; not starting with a number).',
+        'Environment variable key must be a valid identifier (letters, numbers, underscore; not starting with a number; at most 128 characters).',
       );
+    }
+    if (RESERVED_PROJECT_ENV_KEYS.has(key)) {
+      throw new BadRequestException(
+        key === 'PORT'
+          ? 'PORT is set by Semay from the Container Port setting (Settings tab) and cannot be overridden as an env var.'
+          : 'NODE_ENV is set by Semay per deployment environment and cannot be overridden as an env var.',
+      );
+    }
+  }
+
+  private assertValidEnvValue(key: string, value: unknown) {
+    if (typeof value !== 'string' || value.length > MAX_ENV_VALUE_LENGTH) {
+      throw new BadRequestException(
+        `Environment variable '${key}' must be a string of at most ${MAX_ENV_VALUE_LENGTH} characters (the deploy engine limit).`,
+      );
+    }
+    if (/[\r\n\0]/.test(value)) {
+      throw new BadRequestException(
+        `Environment variable '${key}' contains a line break, which cannot be injected safely. Remove line breaks (use a single-line encoded value, e.g. base64, for keys/certs).`,
+      );
+    }
+  }
+
+  /** Settings fields the deploy engine consumes: reject values it would
+   *  throw on (or silently ignore) at deploy time, at save time instead. */
+  private assertValidSettingsFields(dto: UpdateProjectDto) {
+    if (dto.framework !== undefined && dto.framework !== null) {
+      const fw = normalizeFramework(dto.framework);
+      if (!KNOWN_FRAMEWORKS.has(fw)) {
+        throw new BadRequestException(
+          `Unknown framework '${String(dto.framework).slice(0, 50)}'. Pick a framework preset from the Settings list.`,
+        );
+      }
+    }
+    for (const [label, cmd] of [
+      ['Install command', dto.installCommand],
+      ['Build command', dto.buildCommand],
+      ['Start command', dto.startCommand],
+    ] as const) {
+      if (cmd !== undefined && cmd !== null && /[\r\n\0]/.test(cmd)) {
+        throw new BadRequestException(
+          `${label} must be a single line (it is embedded in the generated Dockerfile).`,
+        );
+      }
+    }
+    for (const [label, dir] of [
+      ['Root directory', dto.rootDirectory],
+      ['Output directory', dto.outputDirectory],
+    ] as const) {
+      if (dir === undefined || dir === null || dir.trim() === '') continue;
+      const cleaned = dir.trim().replace(/\\/g, '/');
+      if (
+        cleaned.startsWith('/') ||
+        /^[A-Za-z]:/.test(cleaned) ||
+        cleaned.split('/').includes('..')
+      ) {
+        throw new BadRequestException(
+          `${label} must be a relative path inside the repository (no leading / and no .. segments).`,
+        );
+      }
+    }
+    if (
+      dto.healthCheckPath !== undefined &&
+      dto.healthCheckPath !== null &&
+      dto.healthCheckPath.trim() !== '' &&
+      (!dto.healthCheckPath.trim().startsWith('/') ||
+        /[\s\0]/.test(dto.healthCheckPath.trim()))
+    ) {
+      throw new BadRequestException(
+        'Health check path must start with / and contain no spaces (for example /health).',
+      );
+    }
+    if (
+      dto.displayName !== undefined &&
+      dto.displayName !== null &&
+      /[\r\n\0]/.test(dto.displayName)
+    ) {
+      throw new BadRequestException('Display name must be a single line.');
     }
   }
 
@@ -374,7 +490,7 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
       data: {
         name: dto.name,
         displayName: dto.displayName?.trim() || dto.name,
-        framework: dto.framework,
+        framework: normalizeFramework(dto.framework),
         appType,
         webhookSecret,
         repositoryUrl: dto.repositoryUrl,
@@ -979,8 +1095,26 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
     const project = await this.prisma.project.findFirst({
       where: whereClause,
       include: {
+        // Bounded + no buildLogs: the console polls this every few
+        // seconds, and build logs (up to 2 MB per deployment) for the
+        // whole history made every poll huge. Logs load on demand via
+        // GET /deployments/:id/logs and stream over the socket.
         deployments: {
           orderBy: { createdAt: 'desc' },
+          take: 50,
+          select: {
+            id: true,
+            status: true,
+            commitHash: true,
+            commitMessage: true,
+            branch: true,
+            environment: true,
+            prNumber: true,
+            url: true,
+            failureReason: true,
+            duration: true,
+            createdAt: true,
+          },
         },
         envVars: true,
         domains: {
@@ -991,16 +1125,31 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
     if (!project) {
       throw new NotFoundException('Project not found');
     }
-    return this.sanitizeProject(project, role);
+    const deploymentsTotal =
+      typeof this.prisma.deployment?.count === 'function'
+        ? await this.prisma.deployment.count({ where: { projectId: id } })
+        : project.deployments.length;
+    return {
+      ...this.sanitizeProject(project, role),
+      deploymentsTotal,
+    };
   }
 
   private normalizeEnvScope(
     environment?: string,
   ): 'ALL' | 'DEVELOPMENT' | 'PREVIEW' | 'PRODUCTION' {
     const upper = (environment || 'ALL').trim().toUpperCase();
-    return ['ALL', 'DEVELOPMENT', 'PREVIEW', 'PRODUCTION'].includes(upper)
-      ? (upper as 'ALL' | 'DEVELOPMENT' | 'PREVIEW' | 'PRODUCTION')
-      : 'ALL';
+    if (
+      !['ALL', 'DEVELOPMENT', 'PREVIEW', 'PRODUCTION'].includes(upper)
+    ) {
+      // Never silently widen an unknown scope to ALL: a typo on delete
+      // would remove the all-environments entry, and on save would leak a
+      // production secret into previews.
+      throw new BadRequestException(
+        `Unknown environment scope '${String(environment).slice(0, 40)}'. Use ALL, DEVELOPMENT, PREVIEW, or PRODUCTION.`,
+      );
+    }
+    return upper as 'ALL' | 'DEVELOPMENT' | 'PREVIEW' | 'PRODUCTION';
   }
 
   async update(
@@ -1017,6 +1166,7 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
     }
     if (dto.name) this.assertValidProjectName(dto.name);
     this.assertValidBranch(dto.branch);
+    this.assertValidSettingsFields(dto);
 
     const effectiveReplicas = dto.replicas ?? project.replicas ?? 1;
     const effectiveMin = dto.minReplicas ?? project.minReplicas ?? 1;
@@ -1076,7 +1226,9 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
         ...(dto.displayName !== undefined
           ? { displayName: dto.displayName.trim() || null }
           : {}),
-        ...(dto.framework ? { framework: dto.framework } : {}),
+        ...(dto.framework
+          ? { framework: normalizeFramework(dto.framework) }
+          : {}),
         ...(dto.appType ? { appType: dto.appType } : {}),
         ...(dto.branch ? { branch: dto.branch } : {}),
         ...(dto.buildCommand !== undefined
@@ -1149,6 +1301,19 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
       throw new NotFoundException('Project not found');
     }
 
+    const wasRunning = Boolean(
+      project.containerId || (project.containerIds?.length ?? 0) > 0,
+    );
+    // Cancel queued/building deployments first so a build finishing
+    // after the stop cannot revive the app.
+    const cancelledBuilds =
+      await this.deploymentsService.cancelActiveDeployments?.(
+        id,
+        'Deployment cancelled because the project was stopped.',
+      );
+    // Preview containers are public too: stopping the project must not
+    // leave preview URLs serving.
+    await this.deploymentsService.cleanupAllProjectPreviews?.(id, project.name);
     await this.appRunner.stopApp(id, project.containerId, project.containerIds);
     await this.appRunner.removeProjectProxyRoute(project.name);
     await this.prisma.project.update({
@@ -1160,9 +1325,21 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
       },
     });
 
+    void this.activity?.recordAudit({
+      organizationId: project.organizationId,
+      actorUserId: userId,
+      category: 'deploy',
+      action: 'PROJECT_STOPPED',
+      title: 'Application stopped',
+      subtitle: project.name,
+    });
+
     return {
       success: true,
-      message: `Application '${project.name}' has been stopped.`,
+      message:
+        wasRunning || cancelledBuilds > 0
+          ? `Application '${project.name}' has been stopped.`
+          : `Application '${project.name}' was already stopped; no container was running.`,
     };
   }
 
@@ -1178,16 +1355,45 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
         'Project is archived. Unarchive it before starting.',
       );
     }
+    if (project.status !== 'STOPPED') {
+      throw new BadRequestException(
+        'Project is not stopped. Use Redeploy or Restart to deploy a new version.',
+      );
+    }
 
+    // triggerDeployment rejects STOPPED projects, so flip to ACTIVE
+    // first — but revert if the deployment is not accepted, instead of
+    // leaving a stopped app marked ACTIVE with nothing running.
     await this.prisma.project.update({
       where: { id },
       data: { status: 'ACTIVE' },
     });
-
-    return this.deploymentsService.triggerDeployment(id, {
-      branch: project.branch || 'main',
-      commitMessage: 'Application Started',
-    });
+    try {
+      const deployment = await this.deploymentsService.triggerDeployment(
+        id,
+        {
+          branch: project.branch || 'main',
+          commitMessage: 'Application Started',
+          environment: 'PRODUCTION',
+        },
+        organizationId,
+        userId,
+      );
+      void this.activity?.recordAudit({
+        organizationId: project.organizationId,
+        actorUserId: userId,
+        category: 'deploy',
+        action: 'PROJECT_STARTED',
+        title: 'Application start requested',
+        subtitle: project.name,
+      });
+      return deployment;
+    } catch (err) {
+      await this.prisma.project
+        .update({ where: { id }, data: { status: 'STOPPED' } })
+        .catch(() => {});
+      throw err;
+    }
   }
 
   async restart(userId: string, id: string, organizationId?: string) {
@@ -1202,11 +1408,24 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
         'Project is archived. Unarchive it before restarting.',
       );
     }
+    if (project.status === 'STOPPED') {
+      throw new BadRequestException(
+        'Project is stopped. Start it instead of restarting.',
+      );
+    }
 
-    return this.deploymentsService.triggerDeployment(id, {
-      branch: project.branch || 'main',
-      commitMessage: 'Application Restarted',
-    });
+    // Honest semantics: restart is a fresh production deployment (full
+    // rebuild), not a container bounce. The console labels it that way.
+    return this.deploymentsService.triggerDeployment(
+      id,
+      {
+        branch: project.branch || 'main',
+        commitMessage: 'Application Restarted (redeploy)',
+        environment: 'PRODUCTION',
+      },
+      organizationId,
+      userId,
+    );
   }
 
   async archive(userId: string, id: string, organizationId?: string) {
@@ -1224,6 +1443,13 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
       };
     }
 
+    // Cancel queued/building deployments so a build cannot revive the
+    // project after it is archived.
+    await this.deploymentsService.cancelActiveDeployments?.(
+      id,
+      'Deployment cancelled because the project was archived.',
+    );
+    await this.deploymentsService.cleanupAllProjectPreviews?.(id, project.name);
     // Stop active containers & remove subdomain routing WITHOUT deleting database records,
     // env vars, deployments, storage buckets, or customer data.
     await this.appRunner.stopApp(id, project.containerId, project.containerIds);
@@ -1623,7 +1849,7 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
       throw new NotFoundException('Project not found');
     }
     await this.cleanupProjectWorkers(id);
-    await this.deploymentsService.cleanupAllProjectPreviews(id, project.name);
+    await this.deploymentsService.cleanupAllProjectPreviews?.(id, project.name);
     await this.appRunner.stopApp(id, project.containerId, project.containerIds);
     await this.appRunner.removeProjectProxyRoute(project.name);
     await this.appRunner.removeProjectNetwork(id);
@@ -1665,11 +1891,7 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
 
     const trimmedKey = (key || '').trim();
     this.assertValidEnvKey(trimmedKey);
-    if (typeof value !== 'string' || value.length > 65536) {
-      throw new BadRequestException(
-        'Environment variable value must be a string of at most 65536 characters.',
-      );
-    }
+    this.assertValidEnvValue(trimmedKey, value);
 
     const validEnv = this.normalizeEnvScope(environment);
 
@@ -1733,8 +1955,7 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
     // Public-prefixed vars are baked into static/SSR client bundles at
     // build time. Marking one "secret" only masks it in this console; it
     // is still shipped to every visitor. Say so at save time.
-    const PUBLIC_PREFIXES = ['NEXT_PUBLIC_', 'VITE_', 'PUBLIC_', 'REACT_APP_'];
-    const isPublicPrefixed = PUBLIC_PREFIXES.some((p) =>
+    const isPublicPrefixed = PUBLIC_ENV_PREFIXES.some((p) =>
       trimmedKey.startsWith(p),
     );
     const warnings: string[] = [];
@@ -1753,7 +1974,165 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
       ...saved,
       value: saved.isSecret ? '••••••••' : this.encryption.decrypt(saved.value),
       masked: Boolean(saved.isSecret),
+      // Running containers keep the old value until the next deployment.
+      redeployRequired: validEnv !== 'DEVELOPMENT',
       ...(warnings.length > 0 ? { warnings } : {}),
+    };
+  }
+
+  /**
+   * Bulk .env import: validate EVERY entry before writing any, so a bad
+   * line (reserved key, newline value, oversize) cannot leave a half-
+   * imported set behind. Duplicate keys: last wins, reported. Existing
+   * keys in the same scope are overwritten, reported by name.
+   */
+  async importEnvVars(
+    userId: string,
+    projectId: string,
+    entries: Array<{ key: string; value: string }>,
+    environment = 'ALL',
+    organizationId?: string,
+  ) {
+    const project = await this.prisma.project.findFirst({
+      where: { id: projectId, ...workspaceWhere(userId, organizationId) },
+    });
+    if (!project) throw new NotFoundException('Project not found');
+    const validEnv = this.normalizeEnvScope(environment);
+    if (!Array.isArray(entries) || entries.length === 0) {
+      throw new BadRequestException('No env vars to import.');
+    }
+    if (entries.length > 200) {
+      throw new BadRequestException(
+        'Import is limited to 200 variables at a time.',
+      );
+    }
+    const byKey = new Map<string, string>();
+    const duplicateKeys: string[] = [];
+    for (const entry of entries) {
+      const key = String(entry?.key || '').trim();
+      this.assertValidEnvKey(key);
+      this.assertValidEnvValue(key, entry?.value);
+      if (byKey.has(key) && !duplicateKeys.includes(key)) {
+        duplicateKeys.push(key);
+      }
+      byKey.set(key, entry.value);
+    }
+    const existing = await this.prisma.environmentVariable.findMany({
+      where: { projectId, environment: validEnv },
+      select: { key: true },
+    });
+    const existingKeys = new Set(existing.map((e: any) => e.key));
+    const overwrittenKeys = [...byKey.keys()].filter((k) =>
+      existingKeys.has(k),
+    );
+    const totalAfter =
+      (await this.prisma.environmentVariable
+        .count({ where: { projectId } })
+        .catch(() => existing.length)) +
+      ([...byKey.keys()].length - overwrittenKeys.length);
+    if (totalAfter > 200) {
+      throw new BadRequestException(
+        'Environment variable limit reached for this project (200). Nothing was imported.',
+      );
+    }
+    for (const [key, value] of byKey) {
+      await this.prisma.environmentVariable.upsert({
+        where: {
+          projectId_key_environment: {
+            projectId,
+            key,
+            environment: validEnv,
+          },
+        },
+        create: {
+          projectId,
+          key,
+          value: this.encryption.encrypt(value),
+          environment: validEnv,
+          isSecret: true,
+        },
+        update: { value: this.encryption.encrypt(value), isSecret: true },
+      });
+    }
+    const publicKeys = [...byKey.keys()].filter((k) =>
+      PUBLIC_ENV_PREFIXES.some((p) => k.startsWith(p)),
+    );
+    const warnings: string[] = [];
+    if (publicKeys.length > 0) {
+      warnings.push(
+        `Public-prefixed keys (${publicKeys.join(', ')}) are embedded in the browser bundle and visible to every visitor. Never put a real secret in them.`,
+      );
+    }
+    if (validEnv === 'DEVELOPMENT') {
+      warnings.push(
+        'Development-scoped variables are not injected into deployments.',
+      );
+    }
+    void this.activity?.recordAudit({
+      organizationId: project.organizationId,
+      actorUserId: userId,
+      category: 'deploy',
+      action: 'ENV_VARS_IMPORTED',
+      title: `Imported ${byKey.size} environment variables`,
+      subtitle: `Project ${project.name} (${validEnv})`,
+    });
+    return {
+      success: true,
+      imported: byKey.size,
+      environment: validEnv,
+      overwrittenKeys,
+      duplicateKeys,
+      redeployRequired: validEnv !== 'DEVELOPMENT',
+      ...(warnings.length > 0 ? { warnings } : {}),
+      message: `Imported ${byKey.size} env var(s) into ${validEnv} scope. They apply on the next deployment — redeploy to apply.`,
+    };
+  }
+
+  /**
+   * Safe .env export: secret values are NEVER exported (write-only in this
+   * console); they appear as empty assignments to fill in locally. Only
+   * explicitly non-secret values are included, quoted. Scope is preserved
+   * as comments because plain .env has no scope concept.
+   */
+  async exportEnvVars(
+    userId: string,
+    projectId: string,
+    organizationId?: string,
+  ) {
+    const project = await this.prisma.project.findFirst({
+      where: { id: projectId, ...workspaceWhere(userId, organizationId) },
+      select: { id: true, name: true },
+    });
+    if (!project) throw new NotFoundException('Project not found');
+    const vars = await this.prisma.environmentVariable.findMany({
+      where: { projectId },
+      orderBy: [{ environment: 'asc' }, { key: 'asc' }],
+    });
+    const lines: string[] = [
+      `# Semay env export for ${project.name} — secret values are write-only and are NOT included.`,
+      '# Fill in the empty values from your own records before using this file.',
+    ];
+    let maskedCount = 0;
+    let currentScope = '';
+    for (const v of vars as any[]) {
+      if (v.environment !== currentScope) {
+        currentScope = v.environment;
+        lines.push('', `# scope: ${currentScope}`);
+      }
+      if (v.isSecret) {
+        maskedCount += 1;
+        lines.push(`${v.key}= # secret, set locally`);
+      } else {
+        const raw = this.encryption.decrypt(v.value);
+        const quoted = `"${String(raw).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\$/g, '\\$')}"`;
+        lines.push(`${v.key}=${quoted}`);
+      }
+    }
+    return {
+      filename: `${project.name}.env.example`,
+      content: `${lines.join('\n')}\n`,
+      total: vars.length,
+      maskedCount,
     };
   }
 
@@ -1823,7 +2202,8 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
 
     return {
       success: true,
-      message: `Environment variable '${key}' (${targetEnv}) removed successfully.`,
+      redeployRequired: targetEnv !== 'DEVELOPMENT',
+      message: `Environment variable '${key}' (${targetEnv}) removed. The running container keeps the old value until the next deployment — redeploy to apply.`,
     };
   }
 
@@ -1865,6 +2245,11 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
     backendProjectId: string,
     organizationId?: string,
   ) {
+    if (!backendProjectId || backendProjectId === frontendProjectId) {
+      throw new BadRequestException(
+        'Choose a different service to link — a project cannot be its own backend.',
+      );
+    }
     const frontend = await this.prisma.project.findFirst({
       where: {
         id: frontendProjectId,
@@ -1880,17 +2265,50 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
       },
       include: {
         deployments: {
-          where: { status: 'READY' },
+          // Production only: a preview URL must never be baked into the
+          // frontend's public bundle as its API endpoint.
+          where: { status: 'READY', environment: 'PRODUCTION' },
           orderBy: { createdAt: 'desc' },
           take: 1,
         },
       },
     });
     if (!backend) throw new NotFoundException('Backend project not found');
+    if (backend.archivedAt) {
+      throw new BadRequestException(
+        `'${backend.name}' is archived and its containers are stopped. Unarchive and redeploy it before linking.`,
+      );
+    }
 
-    const backendUrl =
-      backend.deployments?.[0]?.url ||
-      `http://${backend.name.toLowerCase().replace(/[^a-z0-9-]/g, '-')}.localhost:8080`;
+    const rawUrl = backend.deployments?.[0]?.url;
+    if (!rawUrl) {
+      // No fake localhost fallback: that URL would be shipped to every
+      // visitor's browser and fail there, not here.
+      throw new BadRequestException(
+        `'${backend.name}' has no live production deployment yet, so there is no URL to link. Deploy it to production first, then link again.`,
+      );
+    }
+    const backendUrl = /^https?:\/\//i.test(rawUrl)
+      ? rawUrl
+      : `https://${rawUrl}`;
+
+    const existing = await this.prisma.environmentVariable.findMany({
+      where: {
+        projectId: frontendProjectId,
+        environment: 'ALL',
+        key: { in: ['NEXT_PUBLIC_API_URL', 'VITE_API_URL'] },
+      },
+      select: { key: true, value: true },
+    });
+    const overwrittenKeys = (existing as any[])
+      .filter((e) => {
+        try {
+          return this.encryption.decrypt(e.value) !== backendUrl;
+        } catch {
+          return true;
+        }
+      })
+      .map((e) => e.key);
 
     for (const key of ['NEXT_PUBLIC_API_URL', 'VITE_API_URL']) {
       await this.addOrUpdateEnvVar(
@@ -1904,10 +2322,17 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
       );
     }
 
+    const warning = overwrittenKeys.length
+      ? ` This replaced the existing ${overwrittenKeys.join(' and ')} value(s).`
+      : '';
     return {
       success: true,
       backendUrl,
-      message: `Linked '${backend.name}' (${backendUrl}) to '${frontend.name}' as NEXT_PUBLIC_API_URL & VITE_API_URL.`,
+      overwrittenKeys,
+      redeployRequired: true,
+      message:
+        `Linked '${backend.name}' (${backendUrl}) to '${frontend.name}' as NEXT_PUBLIC_API_URL & VITE_API_URL (all environments). ` +
+        `Redeploy '${frontend.name}' to bake the new URL into its bundle.${warning}`,
     };
   }
 

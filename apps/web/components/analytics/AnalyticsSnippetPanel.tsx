@@ -28,31 +28,58 @@ export function buildAnalyticsSnippet(
     if(navigator.doNotTrack==="1"||window.doNotTrack==="1"||navigator.globalPrivacyControl) return;
     if(localStorage.getItem("semayAnalyticsOptOut")==="1") return;
   }catch(e){}
-  var endpoint=${JSON.stringify(apiBase)};
+  var endpoint=${JSON.stringify(apiBase.replace(/\/+$/, ""))};
   var projectId=${JSON.stringify(projectId)};
   function send(kind,data){
     try{
       var body=new URLSearchParams();
       body.set("payload",JSON.stringify(Object.assign({projectId:projectId,path:location.pathname},data)));
-      if(navigator.sendBeacon) navigator.sendBeacon(endpoint+"/telemetry/"+kind,body);
+      var url=endpoint+"/telemetry/"+kind;
+      if(!(navigator.sendBeacon&&navigator.sendBeacon(url,body))){
+        fetch(url,{method:"POST",body:body,keepalive:true,mode:"no-cors"}).catch(function(){});
+      }
     }catch(e){}
   }
+  var lastPath=location.pathname;
   send("pageview",{referrer:document.referrer||""});
-  var vitals={device:innerWidth<768?"mobile":innerWidth<1024?"tablet":"desktop"};
+  // SPA route changes (Next.js/React routers) are page views too.
+  function routeChanged(){
+    if(location.pathname===lastPath) return;
+    lastPath=location.pathname;
+    send("pageview",{referrer:""});
+  }
+  try{
+    ["pushState","replaceState"].forEach(function(m){
+      var orig=history[m];
+      history[m]=function(){var r=orig.apply(this,arguments);routeChanged();return r;};
+    });
+    addEventListener("popstate",routeChanged);
+  }catch(e){}
+  var vitals={path:lastPath,device:innerWidth<768?"mobile":innerWidth<1024?"tablet":"desktop"};
   try{
     var nav=performance.getEntriesByType("navigation")[0];
     if(nav) vitals.ttfb=Math.round(nav.responseStart);
     new PerformanceObserver(function(l){l.getEntries().forEach(function(e){
       if(e.name==="first-contentful-paint") vitals.fcp=Math.round(e.startTime);
     });}).observe({type:"paint",buffered:true});
-    new PerformanceObserver(function(l){var es=l.getEntries();if(es.length)vitals.lcp=Math.round(es[es.length-1].startTime);})
+    var interacted=false;
+    ["pointerdown","keydown"].forEach(function(t){addEventListener(t,function(){interacted=true;},{once:true,capture:true});});
+    new PerformanceObserver(function(l){if(interacted)return;var es=l.getEntries();if(es.length)vitals.lcp=Math.round(es[es.length-1].startTime);})
       .observe({type:"largest-contentful-paint",buffered:true});
-    var cls=0;
-    new PerformanceObserver(function(l){l.getEntries().forEach(function(e){if(!e.hadRecentInput)cls+=e.value;});})
-      .observe({type:"layout-shift",buffered:true});
+    // Session-window CLS (max window, 1s gap / 5s cap), as Google defines it.
+    var cls=0,clsWindow=0,clsFirst=0,clsLast=0;
+    new PerformanceObserver(function(l){l.getEntries().forEach(function(e){
+      if(e.hadRecentInput)return;
+      if(clsWindow&&(e.startTime-clsLast>1000||e.startTime-clsFirst>5000)){clsWindow=0;}
+      if(!clsWindow)clsFirst=e.startTime;
+      clsWindow+=e.value;clsLast=e.startTime;
+      if(clsWindow>cls)cls=clsWindow;
+    });}).observe({type:"layout-shift",buffered:true});
+    // Approximate INP: worst interaction duration (exact INP needs
+    // per-interaction grouping the raw Event Timing entries don't give).
     var inp=0;
-    new PerformanceObserver(function(l){l.getEntries().forEach(function(e){if(e.duration>inp)inp=e.duration;});})
-      .observe({type:"event",buffered:true,durationThreshold:40});
+    new PerformanceObserver(function(l){l.getEntries().forEach(function(e){if(e.interactionId&&e.duration>inp)inp=e.duration;});})
+      .observe({type:"event",buffered:true,durationThreshold:16});
     var sent=false;
     function flush(){
       if(sent) return; sent=true;
@@ -117,9 +144,13 @@ export function AnalyticsSnippetPanel({ projectId }: { projectId: string }) {
       <div className="flex gap-2 text-xs text-[var(--text-muted)]">
         <ShieldCheck className="w-4 h-4 shrink-0 text-[#10B981]" />
         <p>
-          Paste before <code className="font-mono">&lt;/body&gt;</code> and
-          redeploy. It records page path (never the query string), referrer
-          host, country when the edge provides one, and Core Web Vitals. No
+          Paste before <code className="font-mono">&lt;/body&gt;</code> (or
+          into your root layout) and redeploy, then visit your site once —
+          the first page view and vitals sample should appear here within a
+          minute. SPA route changes count as page views. It records page
+          path (never the query string), referrer host, country when the
+          edge provides one, and Core Web Vitals (INP is approximated by
+          the worst interaction). No
           cookies or fingerprinting; raw IPs and user-agents are never stored —
           unique visitors use a daily-rotating keyed hash. Visitors with
           Do-Not-Track / Global Privacy Control, known bots, and anyone who sets{" "}

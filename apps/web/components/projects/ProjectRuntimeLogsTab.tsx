@@ -19,10 +19,17 @@ interface RuntimeLogsResponse {
   containerId: string | null;
   status: string;
   lines: string[];
+  unavailable?: boolean;
   fetchedAt: string;
 }
 
-export function ProjectRuntimeLogsTab({ projectId }: { projectId: string }) {
+export function ProjectRuntimeLogsTab({
+  projectId,
+  canMutate = true,
+}: {
+  projectId: string;
+  canMutate?: boolean;
+}) {
   const [lines, setLines] = useState<string[]>([]);
   const [containerId, setContainerId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -34,10 +41,17 @@ export function ProjectRuntimeLogsTab({ projectId }: { projectId: string }) {
   const [refreshing, setRefreshing] = useState(false);
   const [wsError, setWsError] = useState(false);
   const [tail, setTail] = useState(150);
+  const [snapshotReady, setSnapshotReady] = useState(false);
+  const [snapshotUnavailable, setSnapshotUnavailable] = useState(false);
+  const [streamReason, setStreamReason] = useState("");
   const [autoScroll, setAutoScroll] = useState(true);
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   const fetchSnapshot = useCallback(async () => {
+    if (!canMutate) {
+      setLoading(false);
+      return;
+    }
     setRefreshing(true);
     try {
       const res = await api.get<RuntimeLogsResponse>(
@@ -45,14 +59,16 @@ export function ProjectRuntimeLogsTab({ projectId }: { projectId: string }) {
       );
       setContainerId(res.data?.containerId || null);
       setLines(Array.isArray(res.data?.lines) ? res.data.lines : []);
+      setSnapshotUnavailable(Boolean(res.data?.unavailable));
       setError("");
     } catch (err) {
       setError(getApiErrorMessage(err, "Could not load runtime logs."));
     } finally {
       setLoading(false);
       setRefreshing(false);
+      setSnapshotReady(true);
     }
-  }, [projectId, tail]);
+  }, [projectId, tail, canMutate]);
 
   useEffect(() => {
     fetchSnapshot();
@@ -60,7 +76,9 @@ export function ProjectRuntimeLogsTab({ projectId }: { projectId: string }) {
 
   // Attach live docker logs -f stream over WebSocket
   useEffect(() => {
-    if (!streaming) {
+    // Stream only after the snapshot lands, with tail=0, so the socket
+    // does not replay (and duplicate) lines already in the snapshot.
+    if (!streaming || !canMutate || !snapshotReady) {
       setWsConnected(false);
       return;
     }
@@ -71,14 +89,18 @@ export function ProjectRuntimeLogsTab({ projectId }: { projectId: string }) {
 
     socket.on("connect", () => {
       setWsError(false);
-      setWsConnected(true);
-      socket.emit("join:runtime", { projectId });
+      setStreamReason("");
+      socket.emit("join:runtime", { projectId, tail: 0 });
     });
 
-    socket.on("runtime:status", (payload: { streaming: boolean; containerId?: string }) => {
-      if (payload.containerId) setContainerId(payload.containerId);
-      setWsConnected(Boolean(payload.streaming));
-    });
+    socket.on(
+      "runtime:status",
+      (payload: { streaming: boolean; containerId?: string; reason?: string }) => {
+        if (payload.containerId) setContainerId(payload.containerId);
+        setWsConnected(Boolean(payload.streaming));
+        setStreamReason(payload.streaming ? "" : payload.reason || "");
+      },
+    );
 
     socket.on("runtime:log", (payload: { projectId: string; line: string }) => {
       if (payload?.projectId !== projectId || !payload.line) return;
@@ -102,7 +124,7 @@ export function ProjectRuntimeLogsTab({ projectId }: { projectId: string }) {
       socket.disconnect();
       setWsConnected(false);
     };
-  }, [projectId, streaming]);
+  }, [projectId, streaming, canMutate, snapshotReady]);
 
   useEffect(() => {
     if (streaming && autoScroll) {
@@ -119,6 +141,21 @@ export function ProjectRuntimeLogsTab({ projectId }: { projectId: string }) {
     }
     return true;
   });
+
+  if (!canMutate) {
+    return (
+      <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-2">
+        <h3 className="font-display text-sm font-semibold text-[var(--text-primary)]">
+          Runtime Logs &amp; Observability
+        </h3>
+        <p className="text-xs text-[var(--text-muted)]">
+          Runtime logs are available to owners and developers only, because
+          application output can contain secrets. Viewers can still read
+          build logs in the Deployments tab.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-4">
@@ -159,7 +196,17 @@ export function ProjectRuntimeLogsTab({ projectId }: { projectId: string }) {
           </button>
           <button
             type="button"
-            onClick={() => setStreaming((v) => !v)}
+            onClick={() => {
+              if (streaming) {
+                setStreaming(false);
+              } else {
+                // Resume: reload the snapshot first so lines logged
+                // while paused are not silently missing.
+                setSnapshotReady(false);
+                setStreaming(true);
+                void fetchSnapshot();
+              }
+            }}
             aria-pressed={streaming}
             className={`min-h-10 px-3 rounded border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer ${
               streaming
@@ -168,7 +215,17 @@ export function ProjectRuntimeLogsTab({ projectId }: { projectId: string }) {
             }`}
           >
             <Radio className={`w-3 h-3 ${wsConnected ? "animate-pulse" : ""}`} />
-            <span>{streaming ? (wsConnected ? "Streaming" : wsError ? "Stream offline" : "Connecting") : "Paused"}</span>
+            <span>
+              {streaming
+                ? wsConnected
+                  ? "Streaming"
+                  : streamReason
+                    ? "Stream ended"
+                    : wsError
+                      ? "Stream offline"
+                      : "Connecting"
+                : "Paused"}
+            </span>
           </button>
           <label className="sr-only" htmlFor="log-tail">Snapshot lines</label>
           <select
@@ -238,6 +295,19 @@ export function ProjectRuntimeLogsTab({ projectId }: { projectId: string }) {
           Live stream could not connect — showing the last snapshot. Use refresh, or pause and resume streaming to reconnect.
         </p>
       )}
+      {streaming && streamReason && (
+        <p role="alert" className="text-xs text-amber-400">
+          {streamReason}
+        </p>
+      )}
+      {snapshotUnavailable && lines.length === 0 && !loading && (
+        <p className="text-xs text-amber-400">
+          A container is recorded for this project but returned no log
+          lines — the app may have logged nothing yet, or the container is
+          no longer reachable. Refresh, or redeploy if the app should be
+          running.
+        </p>
+      )}
 
       <div className="rounded-md border border-[var(--border-hairline)] bg-[#0A0C10] overflow-hidden">
         <div className="px-4 py-2 border-b border-white/10 flex items-center justify-between text-xs font-mono text-zinc-400">
@@ -255,7 +325,11 @@ export function ProjectRuntimeLogsTab({ projectId }: { projectId: string }) {
               No active container attached to this project. Deploy or start the project to stream runtime logs.
             </p>
           ) : filtered.length === 0 ? (
-            <p className="text-zinc-500">No log lines match the current filter.</p>
+            <p className="text-zinc-500">
+              {lines.length === 0
+                ? "No runtime log lines yet. New output from the container will appear here while streaming."
+                : "No log lines match the current filter."}
+            </p>
           ) : (
             filtered.map((line, idx) => (
               <div

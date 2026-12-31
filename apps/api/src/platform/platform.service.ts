@@ -1509,13 +1509,13 @@ export class PlatformService implements OnModuleInit, OnModuleDestroy {
         severity: 'MEDIUM',
         title: 'Edge Firewall is disabled',
         recommendation:
-          'Enable DDoS protection and rate limiting on the project Firewall tab.',
+          'Enable the firewall on the project Firewall tab to block abusive IPs and known scanners at the edge. (DDoS and rate-limit toggles there are stored config, not yet enforced.)',
       });
     } else {
       findings.push({
         scanKind: 'CONFIG_AUDIT',
         severity: 'PASS',
-        title: 'Edge Firewall & Rate Limiting active',
+        title: 'Edge Firewall enabled (IP/scanner rules; rate limiting not enforced yet)',
         recommendation: 'No action required.',
       });
     }

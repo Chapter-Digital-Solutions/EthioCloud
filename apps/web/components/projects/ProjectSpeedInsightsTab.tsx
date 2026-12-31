@@ -8,18 +8,21 @@ import { AnalyticsSnippetPanel } from "../analytics/AnalyticsSnippetPanel";
 interface SpeedInsightsData {
   range: string;
   sampleCount: number;
+  truncated?: boolean;
+  metricSamples?: { lcp: number; cls: number; inp: number; fcp: number; ttfb: number };
+  scoreNote?: string;
   score: number | null;
-  lcpP75: number;
-  clsP75: number;
-  inpP75: number;
-  fcpP75: number;
-  ttfbP75: number;
+  lcpP75: number | null;
+  clsP75: number | null;
+  inpP75: number | null;
+  fcpP75: number | null;
+  ttfbP75: number | null;
   routes: Array<{
     path: string;
     samples: number;
-    lcpP75: number;
-    clsP75: number;
-    inpP75: number;
+    lcpP75: number | null;
+    clsP75: number | null;
+    inpP75: number | null;
   }>;
 }
 
@@ -56,9 +59,12 @@ export function ProjectSpeedInsightsTab({
   }, [load]);
 
 
-  const hasSamples = (data?.sampleCount ?? 0) > 0;
-  const vital = (value: number | undefined, format: (n: number) => string) =>
-    loading || !hasSamples || value === undefined ? "—" : format(value);
+  const vital = (
+    value: number | null | undefined,
+    format: (n: number) => string,
+  ) => (loading || value === null || value === undefined ? "—" : format(value));
+  const samplesNote = (n: number | undefined) =>
+    loading || n === undefined ? "" : `${n} sample${n === 1 ? "" : "s"}`;
 
   const scoreColor =
     data?.score === null || data?.score === undefined
@@ -110,9 +116,14 @@ export function ProjectSpeedInsightsTab({
 
       <div className="grid grid-cols-2 md:grid-cols-6 border border-[var(--border-hairline)] rounded-md bg-[var(--bg-surface)] divide-y md:divide-y-0 md:divide-x divide-[var(--border-hairline)]">
         <div className="p-4">
-          <p className="text-xs text-[var(--text-muted)]">RES Score</p>
+          <p className="text-xs text-[var(--text-muted)]">Semay score</p>
           <p className={`font-mono text-xl font-semibold mt-1 ${scoreColor}`}>
             {loading ? "—" : data?.score !== null && data?.score !== undefined ? data.score : "N/A"}
+          </p>
+          <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+            {data?.score === null || data?.score === undefined
+              ? "Needs LCP + CLS + INP samples"
+              : "Composite vs CWV thresholds"}
           </p>
         </div>
         <div className="p-4">
@@ -120,30 +131,35 @@ export function ProjectSpeedInsightsTab({
           <p className="font-mono text-lg font-semibold text-[var(--text-primary)] mt-1">
             {vital(data?.lcpP75, (n) => `${Math.round(n)} ms`)}
           </p>
+          <p className="font-mono text-[11px] text-[var(--text-muted)] mt-0.5">{samplesNote(data?.metricSamples?.lcp)}</p>
         </div>
         <div className="p-4">
           <p className="text-xs text-[var(--text-muted)]">CLS (p75)</p>
           <p className="font-mono text-lg font-semibold text-[var(--text-primary)] mt-1">
             {vital(data?.clsP75, (n) => n.toFixed(3))}
           </p>
+          <p className="font-mono text-[11px] text-[var(--text-muted)] mt-0.5">{samplesNote(data?.metricSamples?.cls)}</p>
         </div>
         <div className="p-4">
           <p className="text-xs text-[var(--text-muted)]">INP (p75)</p>
           <p className="font-mono text-lg font-semibold text-[var(--text-primary)] mt-1">
             {vital(data?.inpP75, (n) => `${Math.round(n)} ms`)}
           </p>
+          <p className="font-mono text-[11px] text-[var(--text-muted)] mt-0.5">{samplesNote(data?.metricSamples?.inp)}</p>
         </div>
         <div className="p-4">
           <p className="text-xs text-[var(--text-muted)]">FCP (p75)</p>
           <p className="font-mono text-lg font-semibold text-[var(--text-primary)] mt-1">
             {vital(data?.fcpP75, (n) => `${Math.round(n)} ms`)}
           </p>
+          <p className="font-mono text-[11px] text-[var(--text-muted)] mt-0.5">{samplesNote(data?.metricSamples?.fcp)}</p>
         </div>
         <div className="p-4">
           <p className="text-xs text-[var(--text-muted)]">TTFB (p75)</p>
           <p className="font-mono text-lg font-semibold text-[var(--text-primary)] mt-1">
             {vital(data?.ttfbP75, (n) => `${Math.round(n)} ms`)}
           </p>
+          <p className="font-mono text-[11px] text-[var(--text-muted)] mt-0.5">{samplesNote(data?.metricSamples?.ttfb)}</p>
         </div>
       </div>
 
@@ -157,11 +173,16 @@ export function ProjectSpeedInsightsTab({
           </div>
           <span className="font-mono text-xs text-[var(--text-muted)]">
             {data?.sampleCount ?? 0} samples
+            {data?.truncated ? " (most recent 1,000)" : ""}
           </span>
         </div>
         {!data?.routes || data.routes.length === 0 ? (
           <p className="p-5 text-xs text-[var(--text-muted)]">
-            No Core Web Vitals samples yet, so the metrics above show \u2014 rather than fake zeros. Your app can POST metrics to <code className="font-mono">/api/v1/telemetry/vitals</code> with this project&apos;s id; samples then appear here.
+            No Core Web Vitals samples in this period, so the metrics above
+            show — rather than fake zeros. Install the snippet below (it
+            sends both page views and vitals), redeploy, and visit your
+            site; samples appear after the page is hidden or closed. INP
+            only appears once a visitor interacts with the page.
           </p>
         ) : (
           <div className="overflow-x-auto">
@@ -180,9 +201,9 @@ export function ProjectSpeedInsightsTab({
                 <tr key={r.path}>
                   <td className="px-5 py-2.5 text-[var(--text-primary)]">{r.path}</td>
                   <td className="px-5 py-2.5 text-[var(--text-muted)]">{r.samples}</td>
-                  <td className="px-5 py-2.5 text-[var(--text-primary)]">{Math.round(r.lcpP75)} ms</td>
-                  <td className="px-5 py-2.5 text-[var(--text-primary)]">{r.clsP75.toFixed(3)}</td>
-                  <td className="px-5 py-2.5 text-[var(--text-primary)]">{Math.round(r.inpP75)} ms</td>
+                  <td className="px-5 py-2.5 text-[var(--text-primary)]">{r.lcpP75 === null ? "—" : `${Math.round(r.lcpP75)} ms`}</td>
+                  <td className="px-5 py-2.5 text-[var(--text-primary)]">{r.clsP75 === null ? "—" : r.clsP75.toFixed(3)}</td>
+                  <td className="px-5 py-2.5 text-[var(--text-primary)]">{r.inpP75 === null ? "—" : `${Math.round(r.inpP75)} ms`}</td>
                 </tr>
               ))}
             </tbody>
@@ -190,6 +211,9 @@ export function ProjectSpeedInsightsTab({
           </div>
         )}
       </section>
+      {data?.scoreNote && (
+        <p className="text-xs text-[var(--text-muted)]">{data.scoreNote}</p>
+      )}
       <AnalyticsSnippetPanel projectId={projectId} />
     </div>
   );

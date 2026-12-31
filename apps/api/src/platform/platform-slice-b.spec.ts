@@ -83,7 +83,7 @@ describe('Slice B: security scan real checks', () => {
     }
   });
 
-  it('config checks: TLS failed is HIGH, DDoS off / huge rate limit flagged', () => {
+  it('config checks: TLS failed is HIGH, stored-only rate limit flagged honestly', () => {
     const findings = scanProjectConfig({
       domains: [
         { domain: 'shop.example.et', verified: true, sslStatus: 'FAILED' },
@@ -94,11 +94,13 @@ describe('Slice B: security scan real checks', () => {
     expect(findings.find((f) => f.severity === 'HIGH')?.title).toContain(
       'shop.example.et',
     );
-    expect(findings).toHaveLength(3);
+    // TLS-failed HIGH + stored-only rate-limit honesty finding. DDoS off
+    // is NOT a finding: the toggle enforces nothing either way.
+    expect(findings).toHaveLength(2);
     expect(
       scanProjectConfig({
         domains: [{ domain: 'ok.example.et', verified: true, sslStatus: 'SECURED' }],
-        firewallConfig: { enabled: true, ddosProtection: true, rateLimitRpm: 120 },
+        firewallConfig: { enabled: true, ddosProtection: false, rateLimitRpm: 120 },
       }),
     ).toEqual([]);
   });

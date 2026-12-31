@@ -15,6 +15,10 @@ export function sslStatusLabel(sslStatus?: string | null, verified?: boolean): s
       return "TLS provisioning";
     case "PENDING_PROXY":
       return "Verified · route not synced";
+    case "PENDING_DNS":
+      return "Ownership verified · traffic DNS missing";
+    case "FAILED":
+      return "TLS provisioning failed";
     case "PENDING":
       return verified ? "TLS pending" : "DNS pending";
     default:
@@ -25,7 +29,7 @@ export function sslStatusLabel(sslStatus?: string | null, verified?: boolean): s
 export function sslStatusTone(sslStatus?: string | null): "ok" | "warn" | "muted" {
   const s = (sslStatus || "").toUpperCase();
   if (s === "SECURED") return "ok";
-  if (s === "LOCAL_INTERNAL" || s === "PROVISIONING" || s === "PENDING_PROXY") return "warn";
+  if (s === "LOCAL_INTERNAL" || s === "PROVISIONING" || s === "PENDING_PROXY" || s === "PENDING_DNS" || s === "FAILED") return "warn";
   return "muted";
 }
 
@@ -63,8 +67,19 @@ export function isValidHostname(raw: string): boolean {
   );
 }
 
+const SECOND_LEVEL_SUFFIXES = new Set([
+  "co.et", "com.et", "org.et", "net.et", "gov.et", "edu.et", "mil.et",
+  "co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "net.au", "org.au",
+  "co.nz", "com.br", "com.cn", "com.tw", "co.jp", "co.kr", "co.in",
+  "com.mx", "co.za", "com.ng", "co.ke", "com.gh", "com.eg", "co.tz",
+]);
+
+/** Apex (registrable root) detection, incl. example.co.et style roots. */
 export function isApexDomain(host: string): boolean {
-  return host.trim().toLowerCase().replace(/\.$/, "").split(".").length === 2;
+  const labels = host.trim().toLowerCase().replace(/\.$/, "").split(".").filter(Boolean);
+  if (labels.length === 2) return true;
+  if (labels.length === 3) return SECOND_LEVEL_SUFFIXES.has(labels.slice(1).join("."));
+  return false;
 }
 
 /** Validate one IP or CIDR entry (v4 or v6, loose but catches garbage). */
@@ -73,11 +88,14 @@ export function isValidIpOrCidr(raw: string): boolean {
   const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:\/(\d{1,2}))?$/.exec(value);
   if (v4) {
     const octetsOk = v4.slice(1, 5).every((o) => Number(o) <= 255);
-    const prefixOk = v4[5] === undefined || Number(v4[5]) <= 32;
+    // /0 blocks every visitor; the API rejects it, so reject here too.
+    const prefixOk = v4[5] === undefined || (Number(v4[5]) >= 1 && Number(v4[5]) <= 32);
     return octetsOk && prefixOk;
   }
   // IPv6 (with optional prefix) — must contain a colon and only hex/colons.
-  return /^[0-9a-fA-F:]+(?:\/\d{1,3})?$/.test(value) && value.includes(":");
+  const v6 = /^[0-9a-fA-F:]+(?:\/(\d{1,3}))?$/.exec(value);
+  if (!v6 || !value.includes(":")) return false;
+  return v6[1] === undefined || (Number(v6[1]) >= 1 && Number(v6[1]) <= 128);
 }
 
 /** True when an API error looks like plan quota / Spend Guard / payment gating. */

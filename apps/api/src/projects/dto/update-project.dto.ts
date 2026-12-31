@@ -29,7 +29,7 @@ export class UpdateProjectDto {
 
   @IsString()
   @IsOptional()
-  @MaxLength(255)
+  @MaxLength(50)
   framework?: string;
 
   @IsString()
@@ -85,13 +85,13 @@ export class UpdateProjectDto {
   @IsNumber()
   @IsOptional()
   @Min(0.1)
-  @Max(16)
+  @Max(8)
   cpuLimit?: number;
 
   @IsNumber()
   @IsOptional()
   @Min(128)
-  @Max(32768)
+  @Max(16384)
   memoryLimitMb?: number;
 
   @IsInt()

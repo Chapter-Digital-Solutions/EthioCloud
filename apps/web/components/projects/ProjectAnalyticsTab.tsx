@@ -7,6 +7,9 @@ import { AnalyticsSnippetPanel } from "../analytics/AnalyticsSnippetPanel";
 
 interface AnalyticsData {
   range: string;
+  truncated?: boolean;
+  seriesGranularity?: "hour" | "day";
+  uniqueVisitorsNote?: string;
   totalPageViews: number;
   uniqueVisitors: number;
   topPages: Array<{ path: string; views: number }>;
@@ -88,6 +91,17 @@ export function ProjectAnalyticsTab({
         </div>
       )}
 
+      {!loading && !error && data && data.totalPageViews === 0 && (
+        <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-3 text-xs text-[var(--text-muted)]">
+          No page views recorded in this period. If you have not installed
+          the snippet yet, copy it below, paste it before{" "}
+          <code className="font-mono">&lt;/body&gt;</code> (or into your root
+          layout), redeploy, and visit your site — counts appear here within
+          a minute. Visitors with Do-Not-Track / Global Privacy Control and
+          known bots are intentionally not counted.
+        </div>
+      )}
+
       <div className="grid grid-cols-2 md:grid-cols-4 border border-[var(--border-hairline)] rounded-md bg-[var(--bg-surface)] divide-y md:divide-y-0 md:divide-x divide-[var(--border-hairline)]">
         <div className="p-4">
           <p className="text-xs text-[var(--text-muted)]">Page views</p>
@@ -152,9 +166,9 @@ export function ProjectAnalyticsTab({
       {data && data.dailySeries.length > 0 && (
         <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 space-y-3">
           <span className="text-xs font-semibold text-[var(--text-primary)]">
-            Daily page views ({range})
+            {data.seriesGranularity === "hour" ? "Hourly" : "Daily"} page views ({range}, UTC)
           </span>
-          <div className="flex items-end gap-1 h-20" role="img" aria-label={`Daily page views: ${data.dailySeries.map((d) => `${d.day} ${d.views}`).join(", ")}`}>
+          <div className="flex items-end gap-1 h-20" role="img" aria-label={`Page views: ${data.dailySeries.map((d) => `${d.day} ${d.views}`).join(", ")}`}>
             {data.dailySeries.map((d) => {
               const max = Math.max(1, ...data.dailySeries.map((x) => x.views));
               return (
@@ -171,6 +185,17 @@ export function ProjectAnalyticsTab({
             })}
           </div>
         </section>
+      )}
+
+      {data && (
+        <p className="text-xs text-[var(--text-muted)]">
+          {data.uniqueVisitorsNote ||
+            "Unique visitors use daily-rotating hashes."}{" "}
+          Anyone who knows this project&apos;s id can submit events for it,
+          so treat counts as directional, not billing-grade.
+          {data.truncated &&
+            " This range hit the 50,000-event read cap, so totals cover only the most recent events."}
+        </p>
       )}
 
       <AnalyticsSnippetPanel projectId={projectId} />

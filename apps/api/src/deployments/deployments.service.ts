@@ -317,6 +317,15 @@ export class DeploymentsService implements OnModuleInit, OnModuleDestroy {
         'Project is archived. Unarchive it before triggering a deployment.',
       );
     }
+    // A stopped project must stay stopped until Start is pressed: a push
+    // webhook, redeploy, or rollback must not silently revive it (the
+    // container would run while the console still says STOPPED). The
+    // Start flow flips status to ACTIVE before calling this.
+    if (project.status === 'STOPPED') {
+      throw new BadRequestException(
+        'Project is stopped. Start it before triggering a deployment.',
+      );
+    }
 
     const branch = validateBranchName(dto?.branch || project.branch || 'main');
     // Never invent a commit hash: a random value would be used to pin the
@@ -327,7 +336,13 @@ export class DeploymentsService implements OnModuleInit, OnModuleDestroy {
     )
       .replace(/[\r\n]+/g, ' ')
       .slice(0, 500);
-    const archiveKey = dto?.archiveKey?.trim() || project.archiveKey || null;
+    // Only fall back to the stored archive when the project's source IS
+    // the archive. Otherwise a project that once deployed a ZIP and later
+    // switched back to Git would keep redeploying the stale ZIP.
+    const archiveKey =
+      dto?.archiveKey?.trim() ||
+      (project.sourceType === 'ARCHIVE' ? project.archiveKey : null) ||
+      null;
     if (archiveKey) {
       // Archive keys are "<projectId>/<uuid>.zip". Accepting an arbitrary
       // key would let one tenant deploy (and read) another's uploaded source.
@@ -524,7 +539,9 @@ export class DeploymentsService implements OnModuleInit, OnModuleDestroy {
     this.gateway.emitStatus(deployment.id, 'QUEUED');
     void this.activity?.recordAudit({
       organizationId: project.organizationId,
-      actorUserId: project.ownerId,
+      // The actor is whoever triggered it; ownerId is only the fallback
+      // for system paths (webhooks) that carry no user identity.
+      actorUserId: userId || project.ownerId,
       category: 'deploy',
       action: 'DEPLOYMENT_TRIGGERED',
       title: `Triggered deployment for ${project.name}`,
@@ -552,10 +569,12 @@ export class DeploymentsService implements OnModuleInit, OnModuleDestroy {
         deployment.status,
       )
     ) {
-      return {
-        success: false,
-        message: `Deployment is already ${deployment.status.toLowerCase()}`,
-      };
+      // Not a 200 with success:false — clients that only check the HTTP
+      // status would report "cancellation requested" for a deployment
+      // that already finished.
+      throw new ConflictException(
+        `Deployment is already ${deployment.status.toLowerCase()} and cannot be cancelled.`,
+      );
     }
 
     // Try to remove from BullMQ queue if pending
@@ -599,6 +618,43 @@ export class DeploymentsService implements OnModuleInit, OnModuleDestroy {
       message: 'Deployment cancelled successfully',
       deployment: updated,
     };
+  }
+
+  /**
+   * Cancel every QUEUED/BUILDING deployment of a project. Stop/archive
+   * must call this: otherwise a queued build picked up afterwards (or a
+   * running build finishing) revives a project the user just stopped.
+   * The build worker polls deployment status and aborts on CANCELLED.
+   */
+  async cancelActiveDeployments(
+    projectId: string,
+    reason: string,
+  ): Promise<number> {
+    const active = await this.prisma.deployment.findMany({
+      where: { projectId, status: { in: ['QUEUED', 'BUILDING'] } },
+      select: { id: true, buildLogs: true },
+    });
+    for (const dep of active) {
+      try {
+        const job = await this.buildsQueue.getJob(dep.id);
+        if (job) await job.remove();
+      } catch (err: any) {
+        this.logger.warn(
+          `Could not remove queued job for deployment ${dep.id}: ${err.message}`,
+        );
+      }
+      await this.prisma.deployment
+        .update({
+          where: { id: dep.id },
+          data: {
+            status: 'CANCELLED',
+            buildLogs: `${dep.buildLogs || ''}\n[CANCELLED] ${reason}\n`,
+          },
+        })
+        .catch(() => {});
+      this.gateway.emitStatus(dep.id, 'CANCELLED');
+    }
+    return active.length;
   }
 
   /**
@@ -764,6 +820,29 @@ export class DeploymentsService implements OnModuleInit, OnModuleDestroy {
     for (const tag of Array.from(previewTags).slice(1)) {
       await this.appRunner.teardownPreview(projectName, tag, [], []);
     }
+    // Rows must stop claiming READY + a live URL once their containers
+    // and routes are gone (stop/archive/delete all funnel through here).
+    for (const dep of activePreviews) {
+      if (['QUEUED', 'BUILDING', 'READY'].includes(dep.status)) {
+        await this.prisma.deployment
+          .update({
+            where: { id: dep.id },
+            data: {
+              status:
+                dep.status === 'READY' ? 'STOPPED' : 'CANCELLED',
+              containerId: null,
+              containerIds: [],
+              url: null,
+            },
+          })
+          .catch(() => {});
+        this.gateway.emitStatus(
+          dep.id,
+          dep.status === 'READY' ? 'STOPPED' : 'CANCELLED',
+        );
+      }
+    }
+    return activePreviews.length;
   }
 
   async deployFromArchive(
@@ -794,18 +873,17 @@ export class DeploymentsService implements OnModuleInit, OnModuleDestroy {
         'Project is archived. Unarchive it before deploying an archive.',
       );
     }
+    if (project.status === 'STOPPED') {
+      throw new BadRequestException(
+        'Project is stopped. Start it before deploying an archive.',
+      );
+    }
 
     const { archiveKey } = this.archive.saveValidatedArchive(projectId, file);
-    await this.prisma.project.update({
-      where: { id: projectId },
-      data: {
-        sourceType: 'ARCHIVE',
-        archiveKey,
-        status: 'ACTIVE',
-      },
-    });
-
-    return this.triggerDeployment(
+    // Trigger first: mutating the project (source/status) before the
+    // deployment is accepted left a stopped/failed project marked ACTIVE
+    // with a new source when the trigger was rejected (quota/conflict).
+    const deployment = await this.triggerDeployment(
       projectId,
       {
         branch: project.branch || 'archive',
@@ -816,7 +894,19 @@ export class DeploymentsService implements OnModuleInit, OnModuleDestroy {
         environment: 'PRODUCTION',
       },
       organizationId,
+      userId,
     );
+    await this.prisma.project
+      .update({
+        where: { id: projectId },
+        data: { sourceType: 'ARCHIVE', archiveKey },
+      })
+      .catch((err: any) =>
+        this.logger.warn(
+          `Archive deployment ${deployment.id} queued but project source update failed: ${err?.message || err}`,
+        ),
+      );
+    return deployment;
   }
 
   async redeploy(
@@ -850,6 +940,7 @@ export class DeploymentsService implements OnModuleInit, OnModuleDestroy {
         prNumber: deployment.prNumber || undefined,
       },
       organizationId,
+      userId,
     );
   }
 
@@ -911,6 +1002,28 @@ export class DeploymentsService implements OnModuleInit, OnModuleDestroy {
         'This project is archived and cannot receive deployments or rollbacks. Unarchive it first.',
       );
     }
+    if (targetDeployment.project.status === 'STOPPED') {
+      throw new BadRequestException(
+        'This project is stopped. Start it before rolling back.',
+      );
+    }
+    // Rollback is a production operation on a version that actually ran.
+    // The console only offers it for older READY production deployments;
+    // enforce the same here so the API cannot "roll back" to a preview
+    // or a failed build.
+    if (
+      (targetDeployment.environment || 'PRODUCTION').toUpperCase() !==
+      'PRODUCTION'
+    ) {
+      throw new BadRequestException(
+        'Only production deployments can be rolled back to. Redeploy the preview instead.',
+      );
+    }
+    if (targetDeployment.status !== 'READY') {
+      throw new BadRequestException(
+        `Cannot roll back to a deployment that is ${String(targetDeployment.status).toLowerCase()}; only a deployment that reached READY can be restored.`,
+      );
+    }
 
     if (targetDeployment.imageName) {
       const targetEnv = (
@@ -920,6 +1033,22 @@ export class DeploymentsService implements OnModuleInit, OnModuleDestroy {
         targetDeployment.project,
         targetEnv,
       );
+      // The image-swap path bypasses triggerDeployment's one-active-build
+      // guard; a rollback racing a production build would fight over the
+      // same route/containers.
+      const activeBuilds = await this.prisma.deployment.count({
+        where: {
+          projectId: targetDeployment.projectId,
+          environment: 'PRODUCTION',
+          status: { in: ['QUEUED', 'BUILDING'] },
+        },
+      });
+      if (activeBuilds >= 1) {
+        throw new ConflictException(
+          'A production deployment is already queued or building. Wait for it to finish or cancel it before rolling back.',
+        );
+      }
+      const rollbackStartedAt = Date.now();
       let logs = `[ROLLBACK] Rolling back '${targetDeployment.project.name}' to immutable image '${targetDeployment.imageName}'...\n`;
       const rbDeployment = await this.prisma.deployment.create({
         data: {
@@ -966,6 +1095,10 @@ export class DeploymentsService implements OnModuleInit, OnModuleDestroy {
           where: { id: rbDeployment.id },
           data: {
             status: 'READY',
+            duration: Math.max(
+              1,
+              Math.round((Date.now() - rollbackStartedAt) / 1000),
+            ),
             url: result.url,
             containerId: result.containerId,
             containerIds: finalContainerIds,
@@ -1040,6 +1173,11 @@ export class DeploymentsService implements OnModuleInit, OnModuleDestroy {
     if (project.archivedAt || project.status === 'ARCHIVED') {
       throw new BadRequestException(
         'This project is archived and cannot receive deployments. Unarchive it first.',
+      );
+    }
+    if (project.status === 'STOPPED') {
+      throw new BadRequestException(
+        'This project is stopped. Start it before deploying an image.',
       );
     }
     const tag = validateUserImageReference(imageTag).reference;
@@ -1143,12 +1281,19 @@ export class DeploymentsService implements OnModuleInit, OnModuleDestroy {
       throw new ForbiddenException('Not authorized to restart this deployment');
     }
 
-    return this.triggerDeployment(deployment.projectId, {
-      branch: deployment.branch || 'main',
-      commitHash: deployment.commitHash || undefined,
-      commitMessage: `Restart deployment (${deployment.commitHash || deployment.id.substring(0, 8)})`,
-      environment: (deployment.environment as any) || 'PRODUCTION',
-    });
+    return this.triggerDeployment(
+      deployment.projectId,
+      {
+        branch: deployment.branch || 'main',
+        commitHash: deployment.commitHash || undefined,
+        archiveKey: deployment.archiveKey || undefined,
+        commitMessage: `Restart deployment (${deployment.commitHash || deployment.id.substring(0, 8)})`,
+        environment: (deployment.environment as any) || 'PRODUCTION',
+        prNumber: deployment.prNumber || undefined,
+      },
+      organizationId,
+      userId,
+    );
   }
 
   async listAll(
@@ -1350,6 +1495,31 @@ export class DeploymentsService implements OnModuleInit, OnModuleDestroy {
           },
         })
         .catch(() => {});
+      return;
+    }
+    // Stop/archive cancel active deployments, but a job can still be
+    // picked up in the gap (or queued by a path that raced the stop).
+    // Never revive a stopped/archived project from the queue.
+    if (
+      project.archivedAt ||
+      project.status === 'ARCHIVED' ||
+      project.status === 'STOPPED'
+    ) {
+      const reason =
+        project.status === 'STOPPED'
+          ? 'Project was stopped before the build ran.'
+          : 'Project was archived before the build ran.';
+      await this.prisma.deployment
+        .update({
+          where: { id: deploymentId },
+          data: {
+            status: 'CANCELLED',
+            failureReason: reason,
+            buildLogs: `${initialCheck.buildLogs || ''}[CANCELLED] ${reason}\n`,
+          },
+        })
+        .catch(() => {});
+      this.gateway.emitStatus(deploymentId, 'CANCELLED');
       return;
     }
     if (!gitToken) {

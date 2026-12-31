@@ -568,18 +568,23 @@ export function ConsoleShell({
           aria-haspopup="menu"
           aria-expanded={orgMenuOpen}
           title={`${activeOrg.name} (${activeOrg.role})`}
-          className="flex min-h-11 w-full items-center gap-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 text-left transition-colors hover:border-[var(--border-strong)]"
+          className="flex min-h-11 w-full items-center gap-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-2 text-left transition-colors hover:border-[var(--border-strong)]"
         >
           <Building2
             className="h-4 w-4 shrink-0 text-[var(--accent-text)]"
             strokeWidth={1.75}
             aria-hidden="true"
           />
-          <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-[var(--text-primary)]">
-            {activeOrg.name}
-          </span>
-          <span className="shrink-0 rounded-sm border border-[#10B981]/35 bg-[#10B981]/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--accent-text)]">
-            {activeOrg.role}
+          {/* Name gets the full column width and ellipsizes on its own line;
+              the role badge sits below it instead of squeezing the name
+              into "Tsedenia's ..." next to OWNER. Full name in title. */}
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-[13px] font-medium text-[var(--text-primary)]">
+              {activeOrg.name}
+            </span>
+            <span className="mt-1 inline-block rounded-sm border border-[#10B981]/35 bg-[#10B981]/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--accent-text)]">
+              {activeOrg.role}
+            </span>
           </span>
           <ChevronsUpDown
             className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]"

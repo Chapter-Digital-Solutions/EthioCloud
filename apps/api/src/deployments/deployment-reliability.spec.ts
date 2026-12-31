@@ -169,6 +169,7 @@ describe('Deployment Reliability, Auto-Detection & Rollback', () => {
         update: jest.fn().mockResolvedValue({}),
       },
       deployment: {
+        count: jest.fn().mockResolvedValue(0),
         create: jest.fn().mockResolvedValue({ id: 'dep-new-1' }),
         findUnique: jest.fn().mockResolvedValue({
           id: 'dep-old-1',
@@ -176,6 +177,7 @@ describe('Deployment Reliability, Auto-Detection & Rollback', () => {
           branch: 'main',
           commitHash: 'abc1234',
           environment: 'PRODUCTION',
+          status: 'READY',
           imageName: 'semay/demo:dep-old-1',
           project: {
             id: 'p1',
