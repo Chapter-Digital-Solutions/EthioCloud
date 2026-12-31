@@ -18,7 +18,7 @@ export class ActivityController {
   constructor(private readonly activityService: ActivityService) {}
 
   @Get('audit-logs')
-  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  @RequireRole('OWNER', 'DEVELOPER')
   listAuditLogs(
     @Request() req: any,
     @Query('category') category?: string,

@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import {
   Image as ImageIcon,
   Network,
@@ -12,7 +12,9 @@ import { ConsoleShell } from "../../components/console/ConsoleShell";
 import { PageContainer } from "../../components/console/PageContainer";
 import { PageHeader } from "../../components/console/PageHeader";
 import { api, getApiErrorMessage } from "../../lib/api";
+import Link from "next/link";
 import { useOrgRole } from "../../hooks/useOrgRole";
+import { copyTextWithFallback, COPY_FAILED_MESSAGE } from "../../components/console/clipboard";
 
 interface LinkRow {
   id: string;
@@ -44,6 +46,7 @@ interface OptimizeResult {
   durationMs: number;
   cachedFile: string;
   dataUrl: string | null;
+  signedUrl?: { signedPath: string; expiresAt: string; ttlHours: number } | null;
 }
 
 function formatBytes(n: number) {
@@ -66,19 +69,24 @@ export default function PrivateLinkAndMediaPage() {
 
   const [savingLink, setSavingLink] = useState(false);
   const [addingDomain, setAddingDomain] = useState(false);
-  const [testingDomain, setTestingDomain] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [selectedRuleId, setSelectedRuleId] = useState("");
   const [imageUrl, setImageUrl] = useState("");
   const [optimizeFormat, setOptimizeFormat] = useState("webp");
   const [optimizing, setOptimizing] = useState(false);
   const [result, setResult] = useState<OptimizeResult | null>(null);
+  const [signedSamples, setSignedSamples] = useState<Record<string, string>>({});
 
   const [error, setError] = useState("");
   const [optimizeError, setOptimizeError] = useState("");
+  const [search, setSearch] = useState("");
   const { role } = useOrgRole();
   const canEdit = role === 'OWNER' || role === 'DEVELOPER';
 
   const load = useCallback(async () => {
+    setLoading(true);
     try {
       setError("");
       const res = await api.get("/platform/network-media");
@@ -94,6 +102,8 @@ export default function PrivateLinkAndMediaPage() {
       );
     } catch (err: unknown) {
       setError(getApiErrorMessage(err, "Failed to load network & media config."));
+    } finally {
+      setLoading(false);
     }
   }, []);
 
@@ -114,26 +124,51 @@ export default function PrivateLinkAndMediaPage() {
       setWebhookUrl("");
       await load();
     } catch (err: unknown) {
-      setError(getApiErrorMessage(err, "Failed to save private link."));
+      setError(getApiErrorMessage(err, "Failed to save egress IP tracking."));
     } finally {
       setSavingLink(false);
     }
   };
 
-  const deleteLink = async (id: string) => {
+  const clearWebhook = async (link: LinkRow) => {
+    setError("");
+    try {
+      const project = projects.find((p) => p.name === link.projectName);
+      if (!project) {
+        setError("Project not found for this tracked IP.");
+        return;
+      }
+      await api.post("/platform/network-media/private-link", {
+        projectId: project.id,
+        webhookUrl: "",
+      });
+      await load();
+    } catch (err: unknown) {
+      setError(getApiErrorMessage(err, "Failed to clear the webhook."));
+    }
+  };
+
+  const deleteLink = async (id: string, name: string) => {
+    if (!window.confirm(`Stop tracking the egress IP for ${name}?`)) return;
+    setDeletingId(id);
     setError("");
     try {
       await api.delete(`/platform/network-media/private-link/${id}`);
       await load();
     } catch (err: unknown) {
-      setError(getApiErrorMessage(err, "Failed to delete private link."));
+      setError(getApiErrorMessage(err, "Failed to delete egress IP tracking."));
+    } finally {
+      setDeletingId(null);
     }
   };
 
-  const copyText = async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch {}
+  const copyText = async (key: string, text: string) => {
+    if (await copyTextWithFallback(text)) {
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(null), 1500);
+    } else {
+      setError(COPY_FAILED_MESSAGE);
+    }
   };
 
   const addDomain = async (e: FormEvent) => {
@@ -143,9 +178,13 @@ export default function PrivateLinkAndMediaPage() {
     setAddingDomain(true);
     try {
       const width = Number(maxWidth);
+      if (!Number.isFinite(width) || width < 64 || width > 8192) {
+        setError("Max width must be between 64 and 8192 pixels.");
+        return;
+      }
       await api.post("/platform/network-media/media-domain", {
         hostname: hostname.trim(),
-        maxWidth: Number.isFinite(width) && width >= 64 ? width : 1920,
+        maxWidth: width,
       });
       setHostname("");
       await load();
@@ -156,7 +195,9 @@ export default function PrivateLinkAndMediaPage() {
     }
   };
 
-  const removeMedia = async (id: string) => {
+  const removeMedia = async (id: string, hostname: string) => {
+    if (!window.confirm(`Remove ${hostname} from the media optimizer allowlist? Its sample URLs will stop working.`)) return;
+    setDeletingId(id);
     setError("");
     try {
       await api.delete(`/platform/network-media/media-domain/${id}`);
@@ -164,6 +205,32 @@ export default function PrivateLinkAndMediaPage() {
       await load();
     } catch (err: unknown) {
       setError(getApiErrorMessage(err, "Failed to remove media domain."));
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  const fetchSignedSample = async (rule: MediaRule) => {
+    setError("");
+    try {
+      const res = await api.get(
+        `/platform/network-media/media-domain/${rule.id}/signed-url`,
+        {
+          params: {
+            url: `https://${rule.hostname}/image.jpg`,
+            w: 800,
+            fmt: "webp",
+          },
+        },
+      );
+      const origin =
+        typeof window !== "undefined" ? window.location.origin : "";
+      setSignedSamples((prev) => ({
+        ...prev,
+        [rule.id]: `${origin}/api/v1${res.data.signedPath}`,
+      }));
+    } catch (err: unknown) {
+      setError(getApiErrorMessage(err, "Failed to generate a signed URL."));
     }
   };
 
@@ -194,45 +261,84 @@ export default function PrivateLinkAndMediaPage() {
     }
   };
 
+  const visibleLinks = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return links.filter(
+      (l) =>
+        !q ||
+        `${l.projectName} ${l.staticIp} ${l.webhookUrl || ""}`
+          .toLowerCase()
+          .includes(q),
+    );
+  }, [links, search]);
+  const visibleDomains = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return mediaDomains.filter(
+      (m) => !q || m.hostname.toLowerCase().includes(q),
+    );
+  }, [mediaDomains, search]);
+
   return (
-    <ConsoleShell breadcrumb="Outbound IP & Media">
+    <ConsoleShell breadcrumb="Egress IP & Media">
       <PageContainer>
         <PageHeader
-          title="Outbound IP & Media Optimizer"
-          description="Track the real outbound IP of this server for each project, send an alert webhook when it changes, and let the optimizer take and convert images from allowed domains (WebP/AVIF)."
+          title="Egress IP & Media Optimizer"
+          description="See the egress IP (observed, shared server IP — whitelist this) your projects' outbound traffic appears from, get a signed webhook if it changes, and convert images from allowed domains (WebP/AVIF) via signed, expiring URLs."
           action={
             <button
               type="button"
               onClick={() => void load()}
-              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-md semay-btn-secondary text-xs font-medium"
+              disabled={loading}
+              className="inline-flex items-center gap-1.5 min-h-10 disabled:opacity-50 cursor-pointer px-3 rounded-md semay-btn-secondary text-xs font-medium"
             >
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span>Recheck IP</span>
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+              <span>{loading ? "Checking…" : "Recheck IP"}</span>
             </button>
           }
         />
 
         {error && (
-          <div className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-400">
-            {error}
+          <div role="alert" className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-400 flex flex-wrap items-center gap-2">
+            <span>{error}</span>
+            <button type="button" onClick={() => void load()} className="underline font-semibold cursor-pointer min-h-10 px-2">Retry</button>
+          </div>
+        )}
+        {loading && <p className="text-xs text-[var(--text-muted)]" role="status">Loading network &amp; media config…</p>}
+        {!canEdit && (
+          <p className="text-xs text-[var(--text-muted)]">
+            Read-only viewer: tracked IPs and media domains are visible, changing them needs an Owner or Developer.
+          </p>
+        )}
+        <input
+          type="search"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Search tracked projects, IPs or media domains…"
+          aria-label="Search network records"
+          className="h-9 w-full max-w-md rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-xs text-[var(--text-primary)]"
+        />
+        {!loading && projects.length === 0 && (
+          <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-3 text-sm text-[var(--text-muted)] flex flex-wrap items-center gap-3">
+            <span>No projects yet — egress IP tracking is per project.</span>
+            {canEdit && <Link href="/new" className="inline-flex items-center min-h-10 px-4 rounded-md semay-btn-primary text-xs font-semibold">New project</Link>}
           </div>
         )}
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 space-y-4">
             <div className="flex items-center gap-2">
-              <Network className="w-4 h-4 text-[#0EA5E9]" />
+              <Network className="w-4 h-4 text-[#10B981]" />
               <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
-                Outbound IP Tracker
+                Egress IP (observed, shared server IP — whitelist this)
               </h2>
             </div>
 
             <div className="rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2">
               <span className="text-[var(--text-muted)]">
-                Outbound IP of this server right now
+                Egress IP observed right now (shared by all projects on this server, not assigned to yours)
               </span>
               <code className="font-mono text-sky-400">
-                {outboundIp || "could not detect"}
+                {loading ? "checking…" : outboundIp || "could not detect"}
               </code>
             </div>
 
@@ -262,25 +368,32 @@ export default function PrivateLinkAndMediaPage() {
               <button
                 type="submit"
                 disabled={savingLink || !projectId || !canEdit}
-                className="h-9 px-3.5 rounded semay-btn-primary text-xs font-semibold disabled:opacity-50"
+                className="min-h-10 px-3.5 rounded semay-btn-primary text-xs font-semibold disabled:opacity-50"
               >
-                {savingLink ? "Detecting..." : "Save outbound IP"}
+                {savingLink ? "Detecting..." : "Track egress IP for project"}
               </button>
-              <p className="text-[11px] text-[var(--text-muted)]">
-                Saving asks a public IP service for this server&apos;s real
-                outbound IP and stores it for the project. Use this IP when you
-                whitelist the server on an external firewall or database. The
-                webhook receives a POST when the tracked outbound IP changes.
+              <p className="text-xs text-[var(--text-muted)]">
+                This is the shared egress IP of the Semay server — it is{" "}
+                <strong>not</strong> a static or per-project IP, and it can
+                change. Whitelist it on external firewalls/databases, and add
+                a webhook to be notified (HMAC-signed POST, header{" "}
+                <span className="font-mono">x-semay-signature</span>) when it
+                changes. Semay re-checks hourly. Leave the webhook blank to
+                keep the current one; clear it from the tracked record below.
               </p>
             </form>
 
             <div className="space-y-2 text-xs">
-              {links.length === 0 && (
+              {visibleLinks.length === 0 && (
                 <p className="text-[var(--text-muted)]">
-                  No static IP assigned yet.
+                  {error && links.length === 0
+                    ? "Tracked IPs unavailable — use Retry above."
+                    : links.length > 0
+                      ? "No tracked projects match your search."
+                      : "No egress IP tracked yet."}
                 </p>
               )}
-              {links.map((l) => {
+              {visibleLinks.map((l) => {
                 const matches = Boolean(outboundIp) && outboundIp === l.staticIp;
                 return (
                   <div
@@ -293,7 +406,7 @@ export default function PrivateLinkAndMediaPage() {
                       </span>
                       {outboundIp && (
                         <span
-                          className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                          className={`px-1.5 py-0.5 rounded text-xs font-semibold ${
                             matches
                               ? "bg-emerald-500/15 text-emerald-400"
                               : "bg-amber-500/15 text-amber-400"
@@ -303,38 +416,48 @@ export default function PrivateLinkAndMediaPage() {
                         </span>
                       )}
                     </div>
-                    <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
                       <span className="text-[var(--text-muted)]">
-                        Tracked outbound IP:
+                        Tracked egress IP (observed):
                       </span>
                       <code className="font-mono text-emerald-400">
                         {l.staticIp}
                       </code>
                       <button
                         type="button"
-                        onClick={() => void copyText(l.staticIp)}
-                        className="text-sky-400"
+                        onClick={() => void copyText(`ip-${l.id}`, l.staticIp)}
                         title="Copy IP"
+                        className="text-sky-400 min-h-10 px-1 font-semibold cursor-pointer"
                       >
-                        Copy IP
+                        {copiedKey === `ip-${l.id}` ? "Copied" : "Copy IP"}
                       </button>
                     </div>
                     {l.webhookUrl && (
-                      <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
                         <span className="text-[var(--text-muted)]">
-                          Alert webhook:
+                          Alert webhook (signed):
                         </span>
                         <span className="text-[var(--text-muted)] truncate max-w-[260px]">
                           {l.webhookUrl}
                         </span>
+                        {canEdit && (
+                          <button
+                            type="button"
+                            onClick={() => void clearWebhook(l)}
+                            className="text-amber-400 min-h-10 px-1 font-semibold cursor-pointer"
+                          >
+                            Clear webhook
+                          </button>
+                        )}
                       </div>
                     )}
                     {canEdit && (
                       <div className="flex justify-end">
                         <button
                           type="button"
-                          onClick={() => void deleteLink(l.id)}
-                          className="text-red-400 text-[11px]"
+                          onClick={() => void deleteLink(l.id, l.projectName)}
+                          disabled={deletingId === l.id}
+                          className="text-red-400 text-xs min-h-10 px-2 cursor-pointer disabled:opacity-50"
                           title="Delete record"
                         >
                           Delete
@@ -361,6 +484,8 @@ export default function PrivateLinkAndMediaPage() {
                 value={hostname}
                 onChange={(e) => setHostname(e.target.value)}
                 placeholder="cdn.myshop.com"
+                aria-label="Media domain hostname"
+                disabled={!canEdit}
                 className="flex-1 min-w-[160px] h-9 px-3 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)]"
               />
               <input
@@ -370,29 +495,30 @@ export default function PrivateLinkAndMediaPage() {
                 value={maxWidth}
                 onChange={(e) => setMaxWidth(e.target.value)}
                 title="Largest width in pixels"
+                aria-label="Largest width in pixels"
+                disabled={!canEdit}
                 className="w-24 h-9 px-2 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)]"
               />
               <button
                 type="submit"
                 disabled={addingDomain || !canEdit}
-                className="h-9 px-3.5 rounded semay-btn-primary text-xs font-semibold disabled:opacity-50"
+                className="min-h-10 px-3.5 rounded semay-btn-primary text-xs font-semibold disabled:opacity-50"
               >
                 {addingDomain ? "Adding..." : "Allow Domain"}
               </button>
             </form>
             <div className="space-y-2 text-xs">
-              {mediaDomains.length === 0 && (
+              {visibleDomains.length === 0 && (
                 <p className="text-[var(--text-muted)]">
-                  No domain allowed yet. Add a domain to let the optimizer read
-                  its images.
+                  {error && mediaDomains.length === 0
+                    ? "Media domains unavailable — use Retry above."
+                    : mediaDomains.length > 0
+                      ? "No media domains match your search."
+                      : "No domain allowed yet. Add a domain to let the optimizer read its images."}
                 </p>
               )}
-              {mediaDomains.map((m) => {
-                const origin =
-                  typeof window !== "undefined" ? window.location.origin : "";
-                const sample = `${origin}/api/v1/platform/media/optimize?url=${encodeURIComponent(
-                  `https://${m.hostname}/image.jpg`,
-                )}&w=800&fmt=webp`;
+              {visibleDomains.map((m) => {
+                const sample = signedSamples[m.id] || "";
                 return (
                   <div
                     key={m.id}
@@ -403,34 +529,55 @@ export default function PrivateLinkAndMediaPage() {
                         <p className="font-mono text-[var(--text-primary)]">
                           {m.hostname}
                         </p>
-                        <p className="text-[11px] text-[var(--text-muted)]">
+                        <p className="text-xs text-[var(--text-muted)]">
                           Max {m.maxWidth}px · {m.formats.join(", ")}
                         </p>
                       </div>
                       {canEdit && (
                         <button
                           type="button"
-                          onClick={() => void removeMedia(m.id)}
-                          className="text-red-400"
+                          onClick={() => void removeMedia(m.id, m.hostname)}
+                          disabled={deletingId === m.id}
+                          aria-label={`Remove ${m.hostname}`}
+                          className="text-red-400 min-w-10 min-h-10 inline-flex items-center justify-center cursor-pointer disabled:opacity-50"
                           title="Remove domain"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       )}
                     </div>
-                    <div className="flex items-center gap-2 text-[11px]">
-                      <span className="text-[var(--text-muted)]">Sample URL:</span>
-                      <code className="font-mono text-sky-400 truncate max-w-[260px]">
-                        {sample}
-                      </code>
-                      <button
-                        type="button"
-                        onClick={() => void copyText(sample)}
-                        className="text-sky-400"
-                      >
-                        Copy
-                      </button>
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="text-[var(--text-muted)]">
+                        Signed delivery URL (expires in 24h):
+                      </span>
+                      {sample ? (
+                        <>
+                          <code className="font-mono text-sky-400 truncate max-w-[260px]">
+                            {sample}
+                          </code>
+                          <button
+                            type="button"
+                            onClick={() => void copyText(`sample-${m.id}`, sample)}
+                            className="text-sky-400 min-h-10 px-1 font-semibold cursor-pointer"
+                          >
+                            {copiedKey === `sample-${m.id}` ? "Copied" : "Copy"}
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => void fetchSignedSample(m)}
+                          className="text-sky-400 min-h-10 px-1 font-semibold cursor-pointer"
+                        >
+                          Generate signed sample URL
+                        </button>
+                      )}
                     </div>
+                    <p className="text-xs text-[var(--text-muted)]">
+                      Public delivery requires this HMAC-signed, expiring URL
+                      — unsigned image-proxy URLs do not work. Generate a
+                      fresh one before it expires.
+                    </p>
                   </div>
                 );
               })}
@@ -474,13 +621,14 @@ export default function PrivateLinkAndMediaPage() {
                   <button
                     type="button"
                     onClick={() => void runOptimize()}
-                    disabled={optimizing}
-                    className="h-9 px-3.5 rounded semay-btn-primary text-xs font-semibold disabled:opacity-50"
+                    disabled={optimizing || !canEdit}
+                    title={canEdit ? undefined : "Read-only viewers cannot run the optimizer"}
+                    className="min-h-10 px-3.5 rounded semay-btn-primary text-xs font-semibold disabled:opacity-50"
                   >
                     {optimizing ? "Working..." : "Optimize image"}
                   </button>
                 </div>
-                <p className="text-[11px] text-[var(--text-muted)]">
+                <p className="text-xs text-[var(--text-muted)]">
                   The server downloads the real image, resizes it to the rule
                   width and converts it. Images from other domains are
                   rejected.
@@ -503,7 +651,7 @@ export default function PrivateLinkAndMediaPage() {
                       ({result.savedPercent >= 0 ? "saved" : "grew"}{" "}
                       {Math.abs(result.savedPercent)}%)
                     </p>
-                    <p className="font-mono text-[11px] text-[var(--text-muted)]">
+                    <p className="font-mono text-xs text-[var(--text-muted)]">
                       {result.format.toUpperCase()} ·{" "}
                       {result.originalWidth && result.originalHeight
                         ? `${result.originalWidth}×${result.originalHeight}`
@@ -511,9 +659,22 @@ export default function PrivateLinkAndMediaPage() {
                       → {result.width}×{result.height} · {result.durationMs}ms ·
                       cached as {result.cachedFile}
                     </p>
+                    {result.signedUrl && (
+                      <p className="text-xs text-[var(--text-muted)] break-all">
+                        Signed delivery URL (expires{" "}
+                        {new Date(result.signedUrl.expiresAt).toLocaleString()}
+                        ):{" "}
+                        <code className="font-mono text-sky-400">
+                          {typeof window !== "undefined"
+                            ? window.location.origin
+                            : ""}
+                          /api/v1{result.signedUrl.signedPath}
+                        </code>
+                      </p>
+                    )}
                     <div className="grid grid-cols-2 gap-2">
                       <div className="space-y-1">
-                        <p className="text-[10px] text-[var(--text-muted)]">
+                        <p className="text-xs text-[var(--text-muted)]">
                           Original
                         </p>
                         {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -525,7 +686,7 @@ export default function PrivateLinkAndMediaPage() {
                         />
                       </div>
                       <div className="space-y-1">
-                        <p className="text-[10px] text-[var(--text-muted)]">
+                        <p className="text-xs text-[var(--text-muted)]">
                           Optimized ({result.format.toUpperCase()})
                         </p>
                         {result.dataUrl ? (
@@ -536,7 +697,7 @@ export default function PrivateLinkAndMediaPage() {
                             className="w-full h-28 object-contain rounded border border-[var(--border-hairline)] bg-black/20"
                           />
                         ) : (
-                          <p className="text-[11px] text-[var(--text-muted)]">
+                          <p className="text-xs text-[var(--text-muted)]">
                             Saved to the server cache.
                           </p>
                         )}

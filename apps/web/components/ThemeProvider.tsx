@@ -17,7 +17,12 @@ const ThemeContext = createContext<ThemeContextValue>({
 });
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
-  const [theme, setThemeState] = useState<Theme>("dark");
+  const [theme, setThemeState] = useState<Theme>(() =>
+    typeof document !== "undefined" &&
+    document.documentElement.classList.contains("light")
+      ? "light"
+      : "dark",
+  );
 
   useEffect(() => {
     const saved = localStorage.getItem("semay-theme") as Theme | null;
@@ -25,6 +30,16 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     setThemeState(initial);
     document.documentElement.classList.remove("dark", "light");
     document.documentElement.classList.add(initial);
+
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== "semay-theme") return;
+      const next: Theme = e.newValue === "light" ? "light" : "dark";
+      setThemeState(next);
+      document.documentElement.classList.remove("dark", "light");
+      document.documentElement.classList.add(next);
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
   }, []);
 
   const setTheme = (next: Theme) => {

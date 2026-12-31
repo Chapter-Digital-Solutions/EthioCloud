@@ -2,6 +2,67 @@ import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import * as http from 'http';
 import * as https from 'https';
 import * as tls from 'tls';
+import * as crypto from 'crypto';
+import * as net from 'net';
+
+/**
+ * Strict public-hostname validation. Rejects wildcards, IP literals,
+ * underscores, empty/overlong labels, leading/trailing hyphens, numeric
+ * TLDs, whitespace/control/brace placeholder injection, and anything that
+ * is not a plain dotted hostname. Caddy config is JSON, but host values
+ * also flow into route ids and redirect Location templates, so they are
+ * validated before they ever reach Caddy.
+ */
+export function isValidHostname(host: string): boolean {
+  if (!host || typeof host !== 'string') return false;
+  const h = host.trim().toLowerCase().replace(/\.$/, '');
+  if (h.length < 4 || h.length > 253) return false;
+  if (net.isIP(h)) return false;
+  if (!/^[a-z0-9.-]+$/.test(h)) return false;
+  const labels = h.split('.');
+  if (labels.length < 2) return false;
+  for (const label of labels) {
+    if (label.length < 1 || label.length > 63) return false;
+    if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(label)) return false;
+  }
+  const tld = labels[labels.length - 1];
+  if (!/^[a-z]{2,}$/.test(tld) && tld !== 'localhost' && tld !== 'local') {
+    return false;
+  }
+  return true;
+}
+
+export function isValidPort(port: unknown): port is number {
+  return (
+    typeof port === 'number' &&
+    Number.isInteger(port) &&
+    port >= 1 &&
+    port <= 65535
+  );
+}
+
+/**
+ * Parse a configured port env var. A missing/malformed value falls back to
+ * the environment-appropriate default (443/80 in production, where Caddy is
+ * published on the standard ports; 8443/8080 in local dev) instead of
+ * silently probing a port nothing listens on.
+ */
+export function configuredPort(
+  raw: string | undefined,
+  productionDefault: number,
+  devDefault: number,
+): number {
+  const parsed = Number(raw);
+  if (isValidPort(parsed)) return parsed;
+  return process.env.NODE_ENV === 'production' ? productionDefault : devDefault;
+}
+
+/** EDGE_IPV4 is only published/accepted when it is a real IPv4 literal. */
+export function parseEdgeIpv4(raw: string | undefined): string | null {
+  const value = (raw || '').trim();
+  if (!value || value === '0.0.0.0' || !net.isIPv4(value)) return null;
+  return value;
+}
 
 @Injectable()
 export class ProxyService implements OnModuleInit {
@@ -102,9 +163,20 @@ export class ProxyService implements OnModuleInit {
       cloudflareConfigured: Boolean(cfToken),
       wildcardTlsEnabled,
       mode,
-      httpPort: Number(process.env.CADDY_PUBLIC_PORT || 8080),
-      httpsPort: Number(process.env.CADDY_HTTPS_PORT || 8443),
+      httpPort: configuredPort(process.env.CADDY_PUBLIC_PORT, 80, 8080),
+      httpsPort: configuredPort(process.env.CADDY_HTTPS_PORT, 443, 8443),
+      edgeIpv4: this.getEdgeIpv4(),
     };
+  }
+
+  /**
+   * Public IPv4 of the edge (Caddy) host, when the operator configured one
+   * via EDGE_IPV4. Apex domains cannot CNAME, so this is the A-record
+   * target published to users; null means no A-record target exists and
+   * the UI must say so honestly instead of inventing one.
+   */
+  getEdgeIpv4(): string | null {
+    return parseEdgeIpv4(process.env.EDGE_IPV4);
   }
 
   async isCaddyReachable(): Promise<boolean> {
@@ -117,13 +189,19 @@ export class ProxyService implements OnModuleInit {
   }
 
   async isDomainTlsActive(domain: string): Promise<boolean> {
+    if (!isValidHostname(domain)) return false;
     if (this.isLocalDomain(domain)) {
-      return true;
+      // Local names get Caddy's internal CA; they are never publicly trusted.
+      return process.env.NODE_ENV !== 'production';
     }
     const tlsCfg = this.getTlsConfig();
     const caddyUrl = new URL(this.caddyAdminUrl);
     const host = caddyUrl.hostname || '127.0.0.1';
-    const port = tlsCfg.httpsPort || 8443;
+    // Probe the port Caddy actually serves HTTPS on in this deployment
+    // (443 in production via CADDY_HTTPS_PORT, 8443 in local dev).
+    const port = isValidPort(tlsCfg.httpsPort)
+      ? tlsCfg.httpsPort
+      : configuredPort(process.env.CADDY_HTTPS_PORT, 443, 8443);
 
     return new Promise((resolve) => {
       const socket = tls.connect(
@@ -294,6 +372,7 @@ export class ProxyService implements OnModuleInit {
       await this.caddyRequest('PUT', '/config/apps/tls', {
         automation: { policies },
       });
+      await this.ensureStorageRoute();
       return true;
     } catch (err: any) {
       this.logger.warn(
@@ -303,18 +382,87 @@ export class ProxyService implements OnModuleInit {
     }
   }
 
+  /**
+   * Public S3 hostname (MINIO_PUBLIC_ENDPOINT, e.g. https://storage.example.et)
+   * routed to the internal MinIO service so presigned/object URLs handed to
+   * browsers and tenant apps are actually reachable. Route id is not
+   * `route-*`, so the domain pruning reconciler never deletes it.
+   */
+  async ensureStorageRoute(): Promise<boolean> {
+    const publicEndpoint = (process.env.MINIO_PUBLIC_ENDPOINT || '').trim();
+    if (!publicEndpoint) return false;
+    let host = '';
+    try {
+      host = new URL(publicEndpoint).hostname.toLowerCase();
+    } catch {
+      this.logger.warn(
+        `MINIO_PUBLIC_ENDPOINT is not a valid URL; storage route skipped.`,
+      );
+      return false;
+    }
+    if (!isValidHostname(host)) return false;
+    const upstreamHost = process.env.MINIO_ENDPOINT || 'minio';
+    const upstreamPort = Number(process.env.MINIO_PORT || 9000);
+    if (!isValidPort(upstreamPort)) return false;
+    await this.caddyRequest('DELETE', `/id/storage-public`).catch(() => {});
+    const res = await this.caddyRequest(
+      'POST',
+      `/config/apps/http/servers/${this.serverName}/routes`,
+      {
+        '@id': 'storage-public',
+        match: [{ host: [host] }],
+        handle: [
+          {
+            handler: 'reverse_proxy',
+            upstreams: [{ dial: `${upstreamHost}:${upstreamPort}` }],
+          },
+        ],
+        terminal: true,
+      },
+    );
+    if (!res.ok) {
+      this.logger.warn(
+        `Caddy storage route registration failed for ${host}: ${res.text}`,
+      );
+      return false;
+    }
+    this.logger.log(
+      `Registered Caddy storage route: ${host} -> ${upstreamHost}:${upstreamPort}`,
+    );
+    return true;
+  }
+
+  private routeIdFor(host: string): string {
+    // Hash suffix prevents collisions such as a.b.com vs a-b.com, which
+    // would otherwise overwrite each other's Caddy route.
+    const slug = host
+      .toLowerCase()
+      .replace(/[^a-z0-9]/gi, '-')
+      .slice(0, 60);
+    const hash = crypto
+      .createHash('sha256')
+      .update(host.toLowerCase())
+      .digest('hex')
+      .slice(0, 12);
+    return `route-${slug}-${hash}`;
+  }
+
   async registerRoute(
     host: string,
     upstreamPort: number | number[],
     options?: { healthCheckPath?: string },
   ): Promise<boolean> {
     try {
+      if (!isValidHostname(host)) {
+        this.logger.warn(`Refusing Caddy route for invalid host '${host}'.`);
+        return false;
+      }
       const ready = await this.ensureCaddyServer();
       if (!ready) return false;
-      const routeId = `route-${host.replace(/[^a-z0-9]/gi, '-')}`;
+      const routeId = this.routeIdFor(host);
       const ports = (
         Array.isArray(upstreamPort) ? upstreamPort : [upstreamPort]
-      ).filter((p) => Number.isFinite(p) && p > 0);
+      ).filter(isValidPort);
       if (ports.length === 0) return false;
 
       // Remove existing route with same @id if present
@@ -357,7 +505,8 @@ export class ProxyService implements OnModuleInit {
 
       if (ports.length > 1) {
         const healthUri =
-          options?.healthCheckPath && options.healthCheckPath.startsWith('/')
+          options?.healthCheckPath &&
+          /^\/[a-zA-Z0-9/_\-.~%]*$/.test(options.healthCheckPath)
             ? options.healthCheckPath
             : '/';
         reverseProxyHandler.load_balancing = {
@@ -397,7 +546,7 @@ export class ProxyService implements OnModuleInit {
       }
 
       this.logger.log(
-        `Registered Caddy route: http://${host}:8080 -> [${ports.map((p) => `localhost:${p}`).join(', ')}]${ports.length > 1 ? ' (round_robin + active health checks)' : ''}`,
+        `Registered Caddy route: http://${host}:${this.getTlsConfig().httpPort} -> [${ports.map((p) => `localhost:${p}`).join(', ')}]${ports.length > 1 ? ' (round_robin + active health checks)' : ''}`,
       );
       return true;
     } catch (err: any) {
@@ -408,11 +557,103 @@ export class ProxyService implements OnModuleInit {
     }
   }
 
-  async removeRoute(host: string): Promise<void> {
+  async removeRoute(host: string): Promise<boolean> {
     try {
-      const routeId = `route-${host.replace(/[^a-z0-9]/gi, '-')}`;
-      await this.caddyRequest('DELETE', `/id/${routeId}`);
-    } catch {}
+      if (!isValidHostname(host)) return false;
+      const res = await this.caddyRequest(
+        'DELETE',
+        `/id/${this.routeIdFor(host)}`,
+      );
+      // Also delete the legacy (pre-hash) route id so upgrades do not leave
+      // orphaned routes serving a removed domain.
+      const legacyId = `route-${host.replace(/[^a-z0-9]/gi, '-')}`;
+      await this.caddyRequest('DELETE', `/id/${legacyId}`).catch(() => {});
+      return res.ok || res.status === 404;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Route-pruning reconciler: list Caddy's routes and delete every
+   * `route-*` id whose host is not in `keepHosts` (verified custom domains
+   * + live project/preview subdomains, as computed by DomainsService from
+   * the DB). Non-`route-*` routes (firewall `fw-*`, console/API routes
+   * from the base Caddy config) are never touched.
+   *
+   * Returns null when the route list could not be read/parsed — in that
+   * case nothing is deleted, because pruning blind could take down live
+   * tenants. Individual delete failures are reported, not hidden.
+   */
+  async pruneStaleRoutes(
+    keepHosts: string[],
+  ): Promise<{ pruned: string[]; failed: string[] } | null> {
+    let routes: unknown;
+    try {
+      const res = await this.caddyRequest(
+        'GET',
+        `/config/apps/http/servers/${this.serverName}/routes`,
+      );
+      if (!res.ok) {
+        this.logger.warn(
+          `Route pruning skipped: Caddy route list returned HTTP ${res.status}.`,
+        );
+        return null;
+      }
+      routes = res.text ? JSON.parse(res.text) : [];
+    } catch (err: any) {
+      this.logger.warn(
+        `Route pruning skipped: could not list Caddy routes (${err?.message || err}).`,
+      );
+      return null;
+    }
+    // Caddy returns JSON null for an empty routes array.
+    if (routes === null) routes = [];
+    if (!Array.isArray(routes)) {
+      this.logger.warn('Route pruning skipped: unexpected Caddy route list.');
+      return null;
+    }
+
+    const keepIds = new Set(
+      (keepHosts || [])
+        .filter((h) => isValidHostname(h))
+        .map((h) => this.routeIdFor(h.toLowerCase())),
+    );
+    const staleIds = Array.from(
+      new Set(
+        routes
+          .map((r: any) => r?.['@id'])
+          .filter(
+            (id: unknown): id is string =>
+              typeof id === 'string' &&
+              /^route-[a-z0-9-]+$/.test(id) &&
+              !keepIds.has(id),
+          ),
+      ),
+    );
+
+    const pruned: string[] = [];
+    const failed: string[] = [];
+    for (const id of staleIds) {
+      try {
+        const res = await this.caddyRequest('DELETE', `/id/${id}`);
+        if (res.ok || res.status === 404) pruned.push(id);
+        else failed.push(id);
+      } catch {
+        failed.push(id);
+      }
+    }
+    if (pruned.length > 0) {
+      this.logger.log(
+        `Pruned ${pruned.length} stale Caddy route(s) not backed by the DB: ${pruned.join(', ')}`,
+      );
+    }
+    if (failed.length > 0) {
+      this.logger.warn(
+        `Failed to prune ${failed.length} stale Caddy route(s): ${failed.join(', ')}`,
+      );
+    }
+    return { pruned, failed };
   }
 
   async registerRedirect(
@@ -421,9 +662,31 @@ export class ProxyService implements OnModuleInit {
     statusCode = 301,
   ): Promise<boolean> {
     try {
+      if (!isValidHostname(host)) return false;
+      // Reject Caddy placeholder injection ({http.request...}), userinfo,
+      // whitespace and non-http(s) targets in the Location template.
+      if (/[{}\s]/.test(targetDomain)) return false;
+      let target: URL;
+      try {
+        target = new URL(
+          /^https?:\/\//i.test(targetDomain)
+            ? targetDomain
+            : `https://${targetDomain}`,
+        );
+      } catch {
+        return false;
+      }
+      if (
+        target.username ||
+        target.password ||
+        !isValidHostname(target.hostname) ||
+        (target.port && target.port !== '80' && target.port !== '443')
+      ) {
+        return false;
+      }
       const ready = await this.ensureCaddyServer();
       if (!ready) return false;
-      const routeId = `route-${host.replace(/[^a-z0-9]/gi, '-')}`;
+      const routeId = this.routeIdFor(host);
       await this.caddyRequest('DELETE', `/id/${routeId}`).catch(() => {});
 
       const location =
@@ -472,26 +735,37 @@ export class ProxyService implements OnModuleInit {
     }
   }
 
+  private slugifyLabel(raw: string, fallback: string): string {
+    const slug = (raw || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9-]/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 63)
+      .replace(/-$/, '');
+    return slug || fallback;
+  }
+
   getSubdomainHost(projectName: string): string {
-    const slug = projectName.toLowerCase().replace(/[^a-z0-9-]/g, '-');
+    const slug = this.slugifyLabel(projectName, 'app');
     const baseDomain = process.env.BASE_DOMAIN || 'localhost';
     return `${slug}.${baseDomain}`;
   }
 
   getPreviewSubdomainHost(projectName: string, previewTag: string): string {
-    const slug = projectName.toLowerCase().replace(/[^a-z0-9-]/g, '-');
-    const safeTag = previewTag.toLowerCase().replace(/[^a-z0-9-]/g, '-');
+    const slug = this.slugifyLabel(projectName, 'app');
+    const safeTag = this.slugifyLabel(previewTag, 'preview');
+    const label = `${slug}-${safeTag}`.slice(0, 63).replace(/-$/, '');
     const baseDomain = process.env.BASE_DOMAIN || 'localhost';
-    return `${slug}-${safeTag}.${baseDomain}`;
+    return `${label}.${baseDomain}`;
   }
 
   getPublicUrl(projectName: string, fallbackPort: number): string {
     const host = this.getSubdomainHost(projectName);
-    const proxyPort = process.env.CADDY_PUBLIC_PORT || '8080';
     if (process.env.BASE_DOMAIN) {
       return `https://${host}`;
     }
-    return `http://${host}:${proxyPort}`;
+    return `http://${host}:${this.getTlsConfig().httpPort}`;
   }
 
   getPreviewPublicUrl(
@@ -500,11 +774,10 @@ export class ProxyService implements OnModuleInit {
     fallbackPort: number,
   ): string {
     const host = this.getPreviewSubdomainHost(projectName, previewTag);
-    const proxyPort = process.env.CADDY_PUBLIC_PORT || '8080';
     if (process.env.BASE_DOMAIN) {
       return `https://${host}`;
     }
-    return `http://${host}:${proxyPort}`;
+    return `http://${host}:${this.getTlsConfig().httpPort}`;
   }
 
   async applyProjectFirewall(
@@ -518,9 +791,14 @@ export class ProxyService implements OnModuleInit {
       const ready = await this.ensureCaddyServer();
       if (!ready) return false;
 
-      const slug = projectName.toLowerCase().replace(/[^a-z0-9-]/g, '-');
-      const fwId = `fw-${slug}`;
-      const botFwId = `fw-bots-${slug}`;
+      const slug = this.slugifyLabel(projectName, 'app');
+      const fwHash = crypto
+        .createHash('sha256')
+        .update(projectName.toLowerCase())
+        .digest('hex')
+        .slice(0, 12);
+      const fwId = `fw-${slug}-${fwHash}`;
+      const botFwId = `fw-bots-${slug}-${fwHash}`;
       await this.caddyRequest('DELETE', `/id/${fwId}`).catch(() => {});
       await this.caddyRequest('DELETE', `/id/${botFwId}`).catch(() => {});
 
@@ -531,16 +809,26 @@ export class ProxyService implements OnModuleInit {
 
       const hosts = Array.from(
         new Set([this.getSubdomainHost(projectName), ...customDomains]),
-      );
+      ).filter(isValidHostname);
+      if (hosts.length === 0) return false;
+      const validBlockedIps = blockedIps.filter((entry) => {
+        const [ip, prefix] = String(entry).split('/');
+        if (!net.isIP(ip)) return false;
+        if (prefix === undefined) return true;
+        const n = Number(prefix);
+        return (
+          Number.isInteger(n) && n >= 0 && n <= (net.isIPv6(ip) ? 128 : 32)
+        );
+      });
 
       let ok = true;
-      if (blockedIps.length > 0) {
+      if (validBlockedIps.length > 0) {
         const fwRoute = {
           '@id': fwId,
           match: [
             {
               host: hosts,
-              remote_ip: { ranges: blockedIps },
+              remote_ip: { ranges: validBlockedIps },
             },
           ],
           handle: [

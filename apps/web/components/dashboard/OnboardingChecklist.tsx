@@ -8,10 +8,12 @@ export function OnboardingChecklist({
   hasApps,
   hasDbs,
   hasDomains,
+  canMutate = true,
 }: {
   hasApps: boolean;
   hasDbs: boolean;
   hasDomains: boolean;
+  canMutate?: boolean;
 }) {
   const [dismissed, setDismissed] = useState(true);
 
@@ -19,7 +21,7 @@ export function OnboardingChecklist({
     setDismissed(localStorage.getItem("semay_onboarding_dismissed") === "true");
   }, []);
 
-  if (dismissed || (hasApps && hasDbs && hasDomains)) return null;
+  if (!canMutate || dismissed || (hasApps && hasDbs && hasDomains)) return null;
 
   const dismiss = () => {
     localStorage.setItem("semay_onboarding_dismissed", "true");
@@ -42,7 +44,7 @@ export function OnboardingChecklist({
         </span>
         <div className="w-24 h-1.5 rounded-full bg-[var(--bg-elevated)] overflow-hidden">
           <div
-            className="h-full bg-[#0EA5E9] transition-all"
+            className="h-full bg-[#10B981] transition-all"
             style={{ width: `${(completed / 3) * 100}%` }}
           />
         </div>
@@ -53,13 +55,13 @@ export function OnboardingChecklist({
           <Link
             key={s.num}
             href={s.href}
-            className="inline-flex items-center gap-1.5 text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
+            className="inline-flex items-center gap-1.5 min-h-10 text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
           >
             <span
-              className={`w-4 h-4 rounded-full font-mono text-[10px] font-semibold flex items-center justify-center ${
+              className={`w-4 h-4 rounded-full font-mono text-xs font-semibold flex items-center justify-center ${
                 s.done
                   ? "bg-[#10B981]/20 text-[#10B981]"
-                  : "bg-[#0EA5E9]/15 text-[#0EA5E9]"
+                  : "bg-[#10B981]/15 text-[#10B981]"
               }`}
             >
               {s.num}
@@ -75,7 +77,7 @@ export function OnboardingChecklist({
           type="button"
           onClick={dismiss}
           aria-label="Dismiss onboarding checklist"
-          className="w-6 h-6 rounded inline-flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+          className="w-10 h-10 rounded inline-flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
         >
           <X className="w-3.5 h-3.5" />
         </button>

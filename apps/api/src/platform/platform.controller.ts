@@ -26,6 +26,7 @@ import {
   CreateToggleDto,
   CreateVolumeDto,
   CreateWorkerDto,
+  CopilotChatDto,
   DiagnoseDeploymentDto,
   ExecPodDto,
   ExtendPodDto,
@@ -33,6 +34,7 @@ import {
   RunSecurityScanDto,
   SampleTraceDto,
   TestModelRouterDto,
+  UpdatePipelineScheduleDto,
   UpdateToggleDto,
   UpsertPrivateLinkDto,
 } from './dto/platform.dto';
@@ -85,7 +87,7 @@ export class PlatformController {
   @Get('toggles')
   @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
   listToggles(@Request() req: any) {
-    return this.platform.listToggles(req.user.id, req.organizationId);
+    return this.platform.listToggles(req.user.id, req.organizationId, req.orgRole);
   }
 
   @Get('toggles/evaluate')
@@ -116,19 +118,42 @@ export class PlatformController {
     @Param('id') id: string,
     @Body() dto: UpdateToggleDto,
   ) {
-    return this.platform.updateToggle(id, dto, req.organizationId);
+    return this.platform.updateToggle(id, dto, req.organizationId, req.user.id);
   }
 
   @Delete('toggles/:id')
   @RequireRole('OWNER', 'DEVELOPER')
   deleteToggle(@Request() req: any, @Param('id') id: string) {
-    return this.platform.deleteToggle(id, req.organizationId);
+    return this.platform.deleteToggle(id, req.organizationId, req.user.id);
   }
 
   @Get('copilot')
   @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
   getCopilot(@Request() req: any) {
-    return this.platform.getCopilotData(req.user.id, req.organizationId);
+    return this.platform.getCopilotData(req.user.id, req.organizationId, req.orgRole);
+  }
+
+  @Post('copilot/chat')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  copilotChat(@Request() req: any, @Body() dto: CopilotChatDto) {
+    return this.platform.chatCopilot(
+      req.user.id,
+      req.organizationId,
+      req.orgRole,
+      dto,
+    );
+  }
+
+  @Get('copilot/history')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  copilotHistory(@Request() req: any) {
+    return this.platform.getCopilotHistory(req.user.id, req.organizationId);
+  }
+
+  @Delete('copilot/history')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  clearCopilotHistory(@Request() req: any) {
+    return this.platform.clearCopilotHistory(req.user.id, req.organizationId);
   }
 
   @Post('copilot/diagnose')
@@ -160,13 +185,16 @@ export class PlatformController {
   @Get('model-router')
   @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
   listModelRouter(@Request() req: any) {
-    return this.platform.listModelRouter(req.organizationId);
+    return this.platform.listModelRouter(req.organizationId, req.user.id);
   }
 
   @Post('model-router/test')
   @RequireRole('OWNER', 'DEVELOPER')
   testModelRouter(@Request() req: any, @Body() dto: TestModelRouterDto) {
-    return this.platform.testModelRouter(req.organizationId, dto);
+    return this.platform.testModelRouter(req.organizationId, {
+      ...dto,
+      userId: req.user.id,
+    });
   }
 
   @Get('compute')
@@ -334,6 +362,20 @@ export class PlatformController {
     res.send(file.content);
   }
 
+  @Patch('pipelines/:id/schedule')
+  @RequireRole('OWNER', 'DEVELOPER')
+  setPipelineSchedule(
+    @Request() req: any,
+    @Param('id') id: string,
+    @Body() dto: UpdatePipelineScheduleDto,
+  ) {
+    return this.platform.setPipelineSchedule(
+      id,
+      req.organizationId,
+      dto.scheduleCron ?? null,
+    );
+  }
+
   @Post('pipelines/:id/retry')
   @RequireRole('OWNER', 'DEVELOPER')
   retryPipeline(@Request() req: any, @Param('id') id: string) {
@@ -377,6 +419,24 @@ export class PlatformController {
     @Body() dto: OptimizeMediaDto,
   ) {
     return this.platform.optimizeMedia(id, req.organizationId, dto);
+  }
+
+  @Get('network-media/media-domain/:id/signed-url')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  signedMediaUrl(
+    @Request() req: any,
+    @Param('id') id: string,
+    @Query('url') url: string,
+    @Query('w') w: string,
+    @Query('fmt') fmt: string,
+  ) {
+    return this.platform.createSignedMediaUrl(
+      req.organizationId,
+      id,
+      url,
+      w ? Number(w) : undefined,
+      fmt,
+    );
   }
 
   @Delete('network-media/media-domain/:id')
@@ -427,5 +487,39 @@ export class PlatformController {
       req.organizationId,
       dto,
     );
+  }
+}
+
+/**
+ * Public signed media delivery. No session: the HMAC signature + expiry in
+ * the URL is the credential, and the domain allowlist is re-checked on
+ * every request. Rate-limited like the authenticated transform route.
+ */
+@Controller('platform/media')
+export class PublicMediaController {
+  constructor(private readonly platform: PlatformService) {}
+
+  @Get('optimize')
+  @UseGuards(MediaRateLimitGuard)
+  async optimizeSigned(
+    @Query('org') org: string,
+    @Query('url') url: string,
+    @Query('w') w: string,
+    @Query('fmt') fmt: string,
+    @Query('exp') exp: string,
+    @Query('sig') sig: string,
+    @Res() res: any,
+  ) {
+    const result = await this.platform.optimizeMediaPublic(
+      org || '',
+      url,
+      w ? Number(w) : undefined,
+      fmt,
+      exp,
+      sig,
+    );
+    res.setHeader('Content-Type', result.mime);
+    res.setHeader('Cache-Control', result.cacheControl);
+    res.send(result.buffer);
   }
 }

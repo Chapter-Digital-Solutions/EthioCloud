@@ -207,3 +207,14 @@ describe('ArchiveService Security & Extraction', () => {
     expect(fs.existsSync(path.join(extractDest, 'go.mod'))).toBe(true);
   });
 });
+
+describe('ArchiveService duplicate-entry hardening', () => {
+  it('rejects duplicate entries that would overwrite validated files', () => {
+    const service = new ArchiveService();
+    const zip = buildTestZip([
+      { name: 'index.js', content: Buffer.from('console.log(1)') },
+      { name: 'INDEX.JS', content: Buffer.from('console.log(2)') },
+    ]);
+    expect(() => service.parseZipCentralDirectory(zip)).toThrow(/duplicate/i);
+  });
+});

@@ -89,7 +89,8 @@ describe('ApiKeysService & Scoped JwtAuthGuard', () => {
     const created = await service.createKey('org-1', 'user-1', 'CI Deploy', [
       'projects:read',
     ]);
-    expect(created.rawKey).toMatch(/^smy_live_[0-9a-f]{32}$/);
+    expect(created.rawKey).toMatch(/^smy_live_[0-9a-f]{48}$/);
+    expect(created.expiresAt).toBeTruthy(); // default 90-day expiry
     expect(created.keyPrefix).toBe(created.rawKey.slice(0, 14));
 
     const stored = Object.values(keysStore)[0];

@@ -15,14 +15,18 @@ html.dark {
   --border-hairline: rgba(255, 255, 255, 0.07);
   --border-strong: rgba(255, 255, 255, 0.24);
   --text-primary: #FFFFFF;
+  --text-secondary: #D4D4D8;
   --text-muted: #A1A1AA;
-  --accent-sky: #0EA5E9;
+  --accent-text: #34D399;
+  --scrollbar-thumb: rgba(255, 255, 255, 0.18);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.32);
+  --accent-sky: #10B981;
   --accent-sky-hover: #0284C7;
   --accent-emerald: #10B981;
   --btn-primary-bg: #FFFFFF;
   --btn-primary-hover: #E4E4E7;
   --btn-primary-text: #09090B;
-  --glass-nav: rgba(7, 7, 9, 0.72);
+  --glass-nav: rgba(7, 7, 9, 0.9);
   --specular-top: rgba(255, 255, 255, 0.14);
   color-scheme: dark;
 }
@@ -34,14 +38,18 @@ html.light {
   --border-hairline: rgba(9, 9, 11, 0.10);
   --border-strong: rgba(9, 9, 11, 0.22);
   --text-primary: #09090B;
+  --text-secondary: #27272A;
   --text-muted: #52525B;
-  --accent-sky: #0EA5E9;
+  --accent-text: #047857;
+  --scrollbar-thumb: rgba(9, 9, 11, 0.22);
+  --scrollbar-thumb-hover: rgba(9, 9, 11, 0.38);
+  --accent-sky: #10B981;
   --accent-sky-hover: #0284C7;
   --accent-emerald: #10B981;
   --btn-primary-bg: #09090B;
   --btn-primary-hover: #27272A;
   --btn-primary-text: #FFFFFF;
-  --glass-nav: rgba(248, 248, 250, 0.78);
+  --glass-nav: rgba(248, 248, 250, 0.92);
   --specular-top: rgba(255, 255, 255, 0.9);
   color-scheme: light;
 }
@@ -116,4 +124,84 @@ input:-webkit-autofill:active {
   -webkit-text-fill-color: var(--text-primary) !important;
   caret-color: var(--text-primary) !important;
   transition: background-color 9999s ease-in-out 0s;
+}
+
+/* Low-bandwidth / vestibular safety: kill CSS animation & smooth scroll.
+   JS heavy motion (Lenis + Three.js stage) is gated in app/page.tsx. */
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* ── Landing/auth slice additions (namespaced semay-*) ─────────────────────
+   Focus visibility, light-theme contrast for accent/error text, language
+   toggle touch height, and anchor offset under the fixed navbar. */
+.semay-btn-primary:focus-visible,
+.semay-btn-secondary:focus-visible,
+.semay-focusable:focus-visible {
+  outline: 2px solid var(--accent-emerald);
+  outline-offset: 2px;
+}
+.semay-accent-text { color: #10b981; }
+html.light .semay-accent-text { color: #047857; }
+.semay-accent-hover:hover { color: #10b981; }
+html.light .semay-accent-hover:hover { color: #047857; }
+.semay-error-text { color: #fb7185; }
+html.light .semay-error-text { color: #be123c; }
+.semay-lang-toggle button { min-height: 2.5rem; padding-inline: 0.8rem; }
+.semay-lang-toggle button:focus-visible {
+  outline: 2px solid var(--accent-emerald);
+  outline-offset: -2px;
+}
+section[id^="ch-"] { scroll-margin-top: 4.5rem; }
+
+/* ── Slice A: shell / navigation / visual-system ───────────────────────────
+   Thin themed scrollbars, one global focus ring, theme-safe status text
+   (amber-300/rose-300/sky-300 are unreadable on the light canvas), and a
+   skeleton primitive. Namespaced semay-*; safe to adopt from any slice. */
+.semay-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+  overscroll-behavior: contain;
+}
+.semay-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
+.semay-scroll::-webkit-scrollbar-track { background: transparent; }
+.semay-scroll::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 999px;
+}
+.semay-scroll::-webkit-scrollbar-thumb:hover { background: var(--scrollbar-thumb-hover); }
+.semay-scroll::-webkit-scrollbar-corner { background: transparent; }
+
+:where(a, button, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent-emerald);
+  outline-offset: 2px;
+}
+
+.semay-warn-text { color: #fbbf24; }
+html.light .semay-warn-text { color: #b45309; }
+.semay-info-text { color: #7dd3fc; }
+html.light .semay-info-text { color: #0369a1; }
+.semay-danger-text { color: #fda4af; }
+html.light .semay-danger-text { color: #be123c; }
+
+.semay-skeleton {
+  border-radius: 0.375rem;
+  background: var(--bg-elevated);
+  animation: semay-pulse 1.6s ease-in-out infinite;
+}
+@keyframes semay-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .semay-skeleton { animation: none; }
 }

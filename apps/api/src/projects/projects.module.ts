@@ -8,9 +8,10 @@ import { PrismaModule } from '../common/prisma/prisma.module';
 import { DeploymentsModule } from '../deployments/deployments.module';
 import { BillingModule } from '../billing/billing.module';
 import { DatabasesModule } from '../databases/databases.module';
+import { PlatformModule } from '../platform/platform.module';
 
 @Module({
-  imports: [PrismaModule, DeploymentsModule, BillingModule, DatabasesModule],
+  imports: [PrismaModule, DeploymentsModule, BillingModule, DatabasesModule, PlatformModule],
   controllers: [
     ProjectsController,
     ProjectInsightsController,

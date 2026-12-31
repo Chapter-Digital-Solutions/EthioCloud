@@ -29,6 +29,8 @@ export class DeploymentsProcessor extends WorkerHost {
   async process(job: Job<BuildJobData>): Promise<void> {
     const { projectId, deploymentId, branch, gitToken } = job.data;
     const controller = new AbortController();
+    const maxAttempts = Math.max(1, job.opts?.attempts || 1);
+    const attempt = (job.attemptsMade || 0) + 1;
 
     let timeoutHandle: NodeJS.Timeout | undefined;
     const timeoutPromise = new Promise<never>((_, reject) => {
@@ -46,12 +48,17 @@ export class DeploymentsProcessor extends WorkerHost {
           branch,
           gitToken,
           controller.signal,
+          { attempt, maxAttempts },
         ),
         timeoutPromise,
       ]);
     } catch (err: any) {
       if (err?.message?.includes('timed out after 10 minutes')) {
-        await this.deploymentsService.markBuildTimedOut(deploymentId);
+        // Only terminally fail the deployment on the last attempt; earlier
+        // attempts are retried by BullMQ and must stay QUEUED.
+        if (attempt >= maxAttempts) {
+          await this.deploymentsService.markBuildTimedOut(deploymentId);
+        }
       }
       throw err;
     } finally {

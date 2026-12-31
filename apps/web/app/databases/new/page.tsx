@@ -3,10 +3,11 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { ArrowRight, AlertCircle, Lock, Globe } from "lucide-react";
-import { api } from "../../../lib/api";
+import { api, getApiErrorMessage } from "../../../lib/api";
 import { PageContainer } from "../../../components/console/PageContainer";
 import { PageHeader } from "../../../components/console/PageHeader";
 import { useOrgRole } from "../../../hooks/useOrgRole";
+import { isValidIpOrCidr, isQuotaOrSpendError } from "../../../components/dashboard/shared";
 
 type EngineType = "POSTGRES" | "REDIS" | "MYSQL" | "MONGODB";
 
@@ -64,11 +65,30 @@ export default function NewDatabase() {
   const [ipWhitelist, setIpWhitelist] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const [quotaError, setQuotaError] = useState(false);
+  const [spendWarning, setSpendWarning] = useState("");
 
   useEffect(() => {
     if (!localStorage.getItem("user")) {
       window.location.href = "/login";
+      return;
     }
+    // Surface Birr Spend Guard risk before provisioning, not after a failure.
+    api
+      .get("/billing/spend-guard")
+      .then((res) => {
+        const g = res.data;
+        if (g?.status === "exceeded") {
+          setSpendWarning(
+            `Birr Spend Guard cap reached (${g.spentEtb?.toLocaleString()} / ${g.monthlyCapEtb?.toLocaleString()} ETB) — provisioning a new database will be blocked until the cap is raised or the period resets.`,
+          );
+        } else if (g?.status === "warning") {
+          setSpendWarning(
+            `Birr Spend Guard warning: ${g.spentEtb?.toLocaleString()} / ${g.monthlyCapEtb?.toLocaleString()} ETB spent this period.`,
+          );
+        }
+      })
+      .catch(() => {});
   }, []);
 
   const currentEngine = ENGINES.find((e) => e.id === type) || ENGINES[0];
@@ -80,12 +100,31 @@ export default function NewDatabase() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) {
-      setError("Database name is required.");
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{1,62}$/.test(name.trim())) {
+      setError(
+        "Name must be 2–63 characters: letters, numbers, hyphens, or underscores, starting with a letter or number.",
+      );
       return;
+    }
+    if (publicAccess && ipWhitelist.trim()) {
+      const bad = ipWhitelist.split(",").map((e) => e.trim()).filter(Boolean).filter((e) => !isValidIpOrCidr(e));
+      if (bad.length > 0) {
+        setError(`These whitelist entries are not valid IPs/CIDRs: ${bad.join(", ")}. Use e.g. 203.0.113.10 or 198.51.100.0/24.`);
+        return;
+      }
+    }
+    if (publicAccess && !ipWhitelist.trim()) {
+      if (
+        !window.confirm(
+          "Public access with an empty IP whitelist denies all external IPs (attached Semay apps still connect privately). Provision anyway?",
+        )
+      ) {
+        return;
+      }
     }
     setSubmitting(true);
     setError("");
+    setQuotaError(false);
     try {
       const res = await api.post("/databases", {
         name: name.trim(),
@@ -98,11 +137,10 @@ export default function NewDatabase() {
         ipWhitelist: publicAccess ? ipWhitelist.trim() : "",
       });
       const id = res.data?.id ?? res.data?.data?.id;
-      window.location.href = `/databases/${id}`;
+      window.location.href = id ? `/databases/${id}` : "/databases";
     } catch (err: unknown) {
-      const msg = (err as { response?: { data?: { message?: string | string[] } } })
-        ?.response?.data?.message;
-      setError(Array.isArray(msg) ? msg.join(", ") : msg || "Failed to provision database.");
+      setQuotaError(isQuotaOrSpendError(err));
+      setError(getApiErrorMessage(err, "Failed to provision database."));
     } finally {
       setSubmitting(false);
     }
@@ -128,10 +166,19 @@ export default function NewDatabase() {
           onSubmit={handleSubmit}
           className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-6"
         >
+          {spendWarning && (
+            <div role="alert" className="rounded-md border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-300 flex flex-wrap items-center gap-2">
+              <span>{spendWarning}</span>
+              <Link href="/billing" className="underline font-semibold">Review billing</Link>
+            </div>
+          )}
           {error && (
-            <div className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-400 flex items-center gap-2.5">
+            <div role="alert" className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-400 flex flex-wrap items-center gap-2.5">
               <AlertCircle className="w-4 h-4 shrink-0" />
               <span>{error}</span>
+              {quotaError && (
+                <Link href="/billing" className="underline font-semibold">Check plan &amp; Spend Guard</Link>
+              )}
             </div>
           )}
 
@@ -142,7 +189,7 @@ export default function NewDatabase() {
           )}
 
           <div className="space-y-2">
-            <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+            <label className="block font-mono text-[12px] uppercase tracking-wider text-[var(--text-muted)]">
               Select Engine
             </label>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -152,6 +199,7 @@ export default function NewDatabase() {
                   <button
                     key={eng.id}
                     type="button"
+                    aria-pressed={active}
                     onClick={() => handleEngineSelect(eng)}
                     className={`p-4 rounded-md border text-left transition-colors cursor-pointer space-y-1 ${
                       active
@@ -163,7 +211,7 @@ export default function NewDatabase() {
                       <span className="font-display font-semibold text-sm text-[var(--text-primary)]">
                         {eng.name}
                       </span>
-                      <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                      <span className="font-mono text-[12px] text-[var(--text-muted)]">
                         {eng.tag}
                       </span>
                     </div>
@@ -178,7 +226,7 @@ export default function NewDatabase() {
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="sm:col-span-1 space-y-1.5">
-              <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+              <label className="block font-mono text-[12px] uppercase tracking-wider text-[var(--text-muted)]">
                 Instance Name
               </label>
               <input
@@ -187,12 +235,16 @@ export default function NewDatabase() {
                 onChange={(e) => setName(e.target.value)}
                 placeholder="online_shop_db"
                 required
+                minLength={2}
+                maxLength={63}
+                pattern="[a-zA-Z0-9][a-zA-Z0-9_-]{1,62}"
+                title="2–63 characters: letters, numbers, hyphens, or underscores"
                 className="w-full h-10 px-3.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)]/60 focus:outline-none focus:border-[var(--border-strong)]"
               />
             </div>
 
             <div className="space-y-1.5">
-              <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+              <label className="block font-mono text-[12px] uppercase tracking-wider text-[var(--text-muted)]">
                 Version
               </label>
               <select
@@ -209,7 +261,7 @@ export default function NewDatabase() {
             </div>
 
             <div className="space-y-1.5">
-              <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+              <label className="block font-mono text-[12px] uppercase tracking-wider text-[var(--text-muted)]">
                 Region
               </label>
               <select
@@ -217,7 +269,7 @@ export default function NewDatabase() {
                 onChange={(e) => setRegion(e.target.value)}
                 className="w-full h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
               >
-                <option value="addis-ababa-1">Addis Ababa (et-addis-1)</option>
+                <option value="addis-ababa-1">Addis Ababa (et-addis-1) — only region</option>
               </select>
             </div>
           </div>
@@ -225,7 +277,7 @@ export default function NewDatabase() {
           <div className="border-t border-[var(--border-hairline)] pt-4 space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-1">
-                <label className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                <label className="block font-mono text-[12px] uppercase text-[var(--text-muted)]">
                   Compute (vCPU Limit)
                 </label>
                 <select
@@ -241,7 +293,7 @@ export default function NewDatabase() {
               </div>
 
               <div className="space-y-1">
-                <label className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                <label className="block font-mono text-[12px] uppercase text-[var(--text-muted)]">
                   RAM Allocation
                 </label>
                 <select
@@ -270,16 +322,19 @@ export default function NewDatabase() {
                     )}
                     <span>Public Network Access</span>
                   </span>
-                  <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                  <p className="text-[12px] text-[var(--text-muted)] mt-0.5">
                     {publicAccess
-                      ? "Publishes a host port and enforces your IP/CIDR whitelist on external connections."
+                      ? type === "POSTGRES"
+                        ? "Publishes a host port; PostgreSQL pg_hba.conf enforces your IP/CIDR whitelist on external connections."
+                        : `Publishes a host port. ${currentEngine.name} has no engine-level CIDR filtering: an empty whitelist binds loopback-only (127.0.0.1), while 0.0.0.0/0 means password-authenticated access from anywhere.`
                       : "Disabled (recommended). Database is only reachable privately by attached Semay apps."}
                   </p>
                 </div>
                 <button
                   type="button"
+                  aria-pressed={publicAccess}
                   onClick={() => setPublicAccess(!publicAccess)}
-                  className={`h-8 px-3 rounded-md border font-mono text-[11px] cursor-pointer shrink-0 ${
+                  className={`h-8 px-3 rounded-md border font-mono text-[12px] cursor-pointer shrink-0 ${
                     publicAccess
                       ? "border-amber-500/40 bg-amber-500/10 text-amber-400"
                       : "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]"
@@ -291,7 +346,7 @@ export default function NewDatabase() {
 
               {publicAccess && (
                 <div className="space-y-1 pt-2 border-t border-[var(--border-hairline)]">
-                  <label className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                  <label className="block font-mono text-[12px] uppercase text-[var(--text-muted)]">
                     Allowed External IPs / CIDRs
                   </label>
                   <input
@@ -301,8 +356,10 @@ export default function NewDatabase() {
                     placeholder="203.0.113.10, 198.51.100.0/24 (leave empty to deny all external IPs)"
                     className="w-full h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono text-xs text-[var(--text-primary)]"
                   />
-                  <span className="text-[10px] text-[var(--text-muted)] block">
-                    Enforced via Docker network isolation{type === "POSTGRES" ? " and PostgreSQL pg_hba.conf" : ""}. Attached Semay apps always connect privately.
+                  <span className="text-[12px] text-[var(--text-muted)] block">
+                    {type === "POSTGRES"
+                      ? "Enforced via Docker network isolation and PostgreSQL pg_hba.conf. Attached Semay apps always connect privately."
+                      : "For this engine only loopback-only (empty) or 0.0.0.0/0 (open, password-authenticated) are meaningful. Attached Semay apps always connect privately."}
                   </span>
                 </div>
               )}

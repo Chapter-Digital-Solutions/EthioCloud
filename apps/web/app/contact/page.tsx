@@ -1,15 +1,14 @@
 "use client";
 
 import { useState, FormEvent } from "react";
-import { AlertCircle, CheckCircle2, Mail, MessageSquare, User, Send } from "lucide-react";
-import { Input } from "../../components/ui/Input";
-import { Button } from "../../components/ui/Button";
-import { api } from "../../lib/api";
+import { AlertCircle, CheckCircle2, Send } from "lucide-react";
+import { api, getApiErrorMessage } from "../../lib/api";
+import { SUPPORT_EMAIL, SUPPORT_MAILTO } from "../../lib/site";
 
-const channels = [
-  { icon: "📧", label: "Email", value: "support@semay.et" },
-  { icon: "📍", label: "Location", value: "Addis Ababa, Ethiopia" },
-];
+const inputClass =
+  "w-full h-11 px-3.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)]/60 focus:outline-none focus:border-[var(--border-strong)] transition-colors disabled:opacity-50";
+const labelClass =
+  "block font-mono text-[12px] uppercase tracking-wider text-[var(--text-muted)]";
 
 export default function Contact() {
   const [name, setName] = useState("");
@@ -22,6 +21,25 @@ export default function Contact() {
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (loading) return;
+    if (name.trim().length < 2) {
+      setError("Please add your name so we know who to reply to.");
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      setError("Please add a valid email address — our reply goes there.");
+      return;
+    }
+    if (subject.trim().length < 3) {
+      setError("Please add a short subject (at least 3 characters).");
+      return;
+    }
+    if (message.trim().length < 10) {
+      setError(
+        `Your message is ${message.trim().length} characters — please write at least 10 so we can actually help.`,
+      );
+      return;
+    }
     setLoading(true);
     setError("");
     try {
@@ -35,12 +53,8 @@ export default function Contact() {
       setSubject("");
       setMessage("");
     } catch (err: unknown) {
-      const m = (err as { response?: { data?: { message?: string | string[] } } })
-        ?.response?.data?.message;
       setError(
-        Array.isArray(m)
-          ? m.join(", ")
-          : m || "Could not deliver your message right now. Please try again.",
+        `${getApiErrorMessage(err, "Could not deliver your message right now.")} You can also email ${SUPPORT_EMAIL} directly.`,
       );
     } finally {
       setLoading(false);
@@ -49,116 +63,165 @@ export default function Contact() {
 
   return (
     <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      {/* ── Hero ── */}
-      <section className="py-20 px-4 text-center">
-        <div className="max-w-2xl mx-auto space-y-4 animate-fade-in-up">
-          <span className="inline-flex items-center gap-2 bg-[#0EA5E9]/10 text-[#0EA5E9] border border-[#0EA5E9]/30 rounded-full px-4 py-1.5 text-sm font-semibold">
-            Contact
-          </span>
-          <h1 className="text-4xl font-extrabold text-[var(--text-primary)]">How can we help?</h1>
-          <p className="text-[var(--text-muted)] text-lg">
-            Send a message and we will reply by email.
+      <section className="px-4 sm:px-6 lg:px-8 pt-20 pb-24">
+        <div className="max-w-7xl mx-auto">
+          <p className="font-mono text-[12px] uppercase tracking-[0.22em] semay-accent-text">
+            ሰማይ · Contact · Addis Ababa
           </p>
-        </div>
-      </section>
+          <h1
+            className="font-display font-bold leading-[0.98] max-w-3xl mt-6"
+            style={{ fontSize: "clamp(2.4rem, 5.5vw, 4.5rem)", letterSpacing: "-0.04em" }}
+          >
+            How can we{" "}
+            <span className="font-serif italic font-normal semay-accent-text">help?</span>
+          </h1>
+          <p className="mt-5 text-base sm:text-lg text-[var(--text-muted)] max-w-2xl leading-relaxed">
+            Send a message in English or አማርኛ and we will reply by email.
+            Billing question, deploy stuck, Spend Guard confusion — include
+            your workspace name and what you expected to happen.
+          </p>
 
-      <section className="pb-24 px-4">
-        <div className="max-w-5xl mx-auto grid md:grid-cols-5 gap-8">
-          {/* Info column */}
-          <div className="md:col-span-2 space-y-6 animate-fade-in-up animate-delay-100">
-            <div className="bg-[var(--bg-surface)] rounded-2xl border border-[var(--border-hairline)] p-6 space-y-4">
-              <h2 className="font-bold text-[var(--text-primary)]">Contact Information</h2>
-              {channels.map((c) => (
-                <div key={c.label} className="flex items-start gap-3">
-                  <span className="text-xl">{c.icon}</span>
-                  <div>
-                    <p className="text-xs font-semibold text-[var(--text-muted)] uppercase tracking-wide">{c.label}</p>
-                    <p className="text-sm text-[var(--text-primary)] mt-0.5">{c.value}</p>
-                  </div>
-                </div>
-              ))}
+          <div className="grid lg:grid-cols-12 gap-12 mt-14 items-start">
+            {/* Direct channels — ruled ledger rows, email is a real link */}
+            <div className="lg:col-span-4 border-t border-[var(--border-hairline)] font-mono text-xs">
+              <div className="border-b border-[var(--border-hairline)] py-5 space-y-1.5">
+                <p className="uppercase tracking-wider text-[var(--text-muted)]">Email support</p>
+                <a
+                  href={SUPPORT_MAILTO}
+                  className="inline-flex min-h-10 items-center text-sm text-[var(--text-primary)] underline underline-offset-4 semay-focusable break-all"
+                >
+                  {SUPPORT_EMAIL}
+                </a>
+                <p className="text-[var(--text-muted)] leading-relaxed">
+                  The fastest route for account and billing questions.
+                </p>
+              </div>
+              <div className="border-b border-[var(--border-hairline)] py-5 space-y-1.5">
+                <p className="uppercase tracking-wider text-[var(--text-muted)]">Location</p>
+                <p className="text-sm text-[var(--text-primary)]">Addis Ababa, Ethiopia</p>
+                <p className="text-[var(--text-muted)] leading-relaxed">
+                  Same time zone as you — no waiting on another continent.
+                </p>
+              </div>
+              <div className="border-b border-[var(--border-hairline)] py-5 space-y-1.5">
+                <p className="uppercase tracking-wider text-[var(--text-muted)]">Languages</p>
+                <p className="text-sm text-[var(--text-primary)]">English · አማርኛ</p>
+                <p className="text-[var(--text-muted)] leading-relaxed">
+                  Write in whichever is easier; we reply in the same language.
+                </p>
+              </div>
             </div>
 
-            <div className="bg-[#0EA5E9]/10 rounded-2xl border border-[#0EA5E9]/25 p-6">
-              <h3 className="font-bold text-[var(--text-primary)] mb-2">Support</h3>
-              <p className="text-sm text-[var(--text-muted)] leading-relaxed">
-                Have a question about the platform or your workspace? Use the form to send a message. We reply by email.
-              </p>
-              <a
-                href="mailto:support@semay.et"
-                className="inline-block mt-4 text-sm font-semibold text-[#0EA5E9] hover:underline"
-              >
-                Email support →
-              </a>
-            </div>
-          </div>
-
-          {/* Form column */}
-          <div className="md:col-span-3 animate-fade-in-up animate-delay-200">
-            <div className="bg-[var(--bg-surface)] rounded-2xl border border-[var(--border-hairline)] p-8">
+            {/* Form */}
+            <div className="lg:col-span-8 lg:border-l lg:border-[var(--border-hairline)] lg:pl-12">
               {sent ? (
-                <div className="text-center py-12 space-y-4">
-                  <CheckCircle2 className="w-12 h-12 text-[#10B981] mx-auto" />
-                  <h2 className="text-xl font-bold text-[var(--text-primary)]">Message sent</h2>
-                  <p className="text-[var(--text-muted)] text-sm">We will get back to you by email.</p>
-                  <Button variant="secondary" onClick={() => setSent(false)}>Send another</Button>
+                <div role="status" className="space-y-4 py-6">
+                  <CheckCircle2 className="w-10 h-10 semay-accent-text" />
+                  <h2 className="font-display text-2xl font-bold">Message sent.</h2>
+                  <p className="text-sm text-[var(--text-muted)] leading-relaxed max-w-md">
+                    We will reply to{" "}
+                    <span className="font-mono text-[var(--text-primary)]">{email}</span>.
+                    If it is urgent, email {SUPPORT_EMAIL} directly as well.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setSent(false)}
+                    className="h-11 px-6 rounded-md semay-btn-secondary inline-flex items-center text-sm font-semibold cursor-pointer"
+                  >
+                    Send another message
+                  </button>
                 </div>
               ) : (
-                <form onSubmit={handleSubmit} className="space-y-5">
-                  <h2 className="font-bold text-[var(--text-primary)] text-lg mb-1">Send us a message</h2>
+                <form onSubmit={handleSubmit} noValidate className="space-y-5">
+                  <h2 className="font-display text-xl font-bold">Send us a message</h2>
 
                   {error && (
-                    <div className="flex items-center gap-2 rounded-md border border-[#EF4444]/30 bg-[#EF4444]/10 px-3.5 py-2.5 text-xs text-[#EF4444]">
-                      <AlertCircle className="w-4 h-4 shrink-0" />
+                    <div
+                      role="alert"
+                      className="flex items-start gap-2.5 rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs semay-error-text"
+                    >
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                       <span>{error}</span>
                     </div>
                   )}
 
                   <div className="grid sm:grid-cols-2 gap-4">
-                    <Input
-                      label="Your Name"
-                      placeholder="Abebe Bekele"
-                      value={name}
-                      onChange={(e) => setName(e.target.value)}
-                      icon={<User size={15} />}
-                      required
-                    />
-                    <Input
-                      label="Email"
-                      type="email"
-                      placeholder="you@example.com"
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      icon={<Mail size={15} />}
-                      required
-                    />
+                    <div className="space-y-1.5">
+                      <label htmlFor="contact-name" className={labelClass}>
+                        Your name
+                      </label>
+                      <input
+                        id="contact-name"
+                        type="text"
+                        autoComplete="name"
+                        placeholder="Abebe Bekele"
+                        value={name}
+                        onChange={(e) => setName(e.target.value)}
+                        disabled={loading}
+                        className={inputClass}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <label htmlFor="contact-email" className={labelClass}>
+                        Email
+                      </label>
+                      <input
+                        id="contact-email"
+                        type="email"
+                        autoComplete="email"
+                        inputMode="email"
+                        placeholder="you@example.com"
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        disabled={loading}
+                        className={inputClass}
+                      />
+                    </div>
                   </div>
-
-                  <Input
-                    label="Subject"
-                    placeholder="How can we help?"
-                    value={subject}
-                    onChange={(e) => setSubject(e.target.value)}
-                    icon={<MessageSquare size={15} />}
-                    required
-                  />
 
                   <div className="space-y-1.5">
-                    <label className="block text-sm font-medium text-[var(--text-primary)]">Message</label>
-                    <textarea
-                      rows={5}
-                      placeholder="Describe your question or issue in detail..."
-                      value={message}
-                      onChange={(e) => setMessage(e.target.value)}
-                      required
-                      className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[#0EA5E9] transition-all"
+                    <label htmlFor="contact-subject" className={labelClass}>
+                      Subject
+                    </label>
+                    <input
+                      id="contact-subject"
+                      type="text"
+                      placeholder="e.g. Starter payment via Telebirr did not activate"
+                      value={subject}
+                      onChange={(e) => setSubject(e.target.value)}
+                      disabled={loading}
+                      className={inputClass}
                     />
                   </div>
 
-                  <Button type="submit" size="lg" loading={loading} className="w-full sm:w-auto">
-                    <Send size={16} />
-                    Send Message
-                  </Button>
+                  <div className="space-y-1.5">
+                    <div className="flex items-baseline justify-between">
+                      <label htmlFor="contact-message" className={labelClass}>
+                        Message
+                      </label>
+                      <span className="font-mono text-[12px] text-[var(--text-muted)]" aria-live="polite">
+                        {message.trim().length} / 10 min
+                      </span>
+                    </div>
+                    <textarea
+                      id="contact-message"
+                      rows={6}
+                      placeholder="What happened, what you expected, and your workspace name if you have one…"
+                      value={message}
+                      onChange={(e) => setMessage(e.target.value)}
+                      disabled={loading}
+                      className={`${inputClass} h-auto py-3 leading-relaxed`}
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={loading}
+                    className="w-full sm:w-auto h-12 px-7 rounded-md semay-btn-primary inline-flex items-center justify-center gap-2 text-sm font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-wait"
+                  >
+                    <Send className="w-4 h-4" />
+                    <span>{loading ? "Sending…" : "Send message"}</span>
+                  </button>
                 </form>
               )}
             </div>

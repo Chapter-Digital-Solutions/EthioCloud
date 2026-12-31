@@ -71,26 +71,26 @@ export function HorizontalTourSection() {
             <div className="space-y-2">
               <ScrambleLabel
                 text="SECTION 03 · HOW THE 3 CLOUD LAYERS WORK TOGETHER"
-                className="text-xs uppercase tracking-[0.22em] text-[#10B981] block"
+                className="text-xs uppercase tracking-[0.22em] semay-accent-text block"
               />
               <h2
                 className="text-[var(--text-primary)] leading-[0.98]"
                 style={{ fontSize: "clamp(1.85rem, 4.2vw, 3.5rem)", letterSpacing: "-0.04em" }}
               >
                 <KineticHeadline
-                  words={["Three", "layers,", "one", "live", "system."]}
-                  italicWord="live"
+                  words={["Three", "layers,", "one", "system."]}
+                  italicWord="one"
                 />
               </h2>
             </div>
 
             {/* Visual 3-Plane Sync Legend */}
-            <div className="inline-flex items-center gap-2 font-mono text-[11px] text-[var(--text-muted)]">
-              <span className={activeLayer === 0 ? "text-[#10B981] font-semibold" : ""}>Top: Web</span>
+            <div className="inline-flex items-center gap-2 font-mono text-[12px] text-[var(--text-muted)]">
+              <span className={activeLayer === 0 ? "semay-accent-text font-semibold" : ""}>Top: Web</span>
               <span>/</span>
-              <span className={activeLayer === 1 ? "text-[#10B981] font-semibold" : ""}>Mid: Server</span>
+              <span className={activeLayer === 1 ? "semay-accent-text font-semibold" : ""}>Mid: Server</span>
               <span>/</span>
-              <span className={activeLayer === 2 ? "text-[#10B981] font-semibold" : ""}>Base: Data</span>
+              <span className={activeLayer === 2 ? "semay-accent-text font-semibold" : ""}>Base: Data</span>
             </div>
           </div>
 
@@ -102,22 +102,22 @@ export function HorizontalTourSection() {
               className="pointer-events-none absolute inset-x-0 max-w-4xl mx-auto grid grid-cols-12 gap-4 sm:gap-8 items-end border-b border-[var(--border-hairline)] pb-6 sm:pb-10 bg-[var(--bg-canvas)]/55 sm:bg-transparent backdrop-blur-[2px] sm:backdrop-blur-none p-4 sm:p-0 rounded-md"
             >
               <div className="col-span-12 md:col-span-4">
-                <span className="font-display font-bold text-4xl sm:text-7xl text-[#10B981] tracking-tighter">
+                <span className="font-display font-bold text-4xl sm:text-7xl semay-accent-text tracking-tighter">
                   01
                 </span>
-                <p className="font-mono text-[11px] sm:text-xs text-[var(--text-muted)] mt-1 sm:mt-2">
+                <p className="font-mono text-[12px] sm:text-xs text-[var(--text-muted)] mt-1 sm:mt-2">
                   TOP 3D LAYER · WHAT USERS SEE
                 </p>
               </div>
               <div className="col-span-12 md:col-span-8 space-y-2.5 sm:space-y-3">
                 <h3 className="font-display text-2xl sm:text-4xl font-bold text-[var(--text-primary)]">
-                  Your website &amp; app interface, loaded fast everywhere.
+                  Your website &amp; app interface.
                 </h3>
                 <p className="text-sm sm:text-base text-[var(--text-muted)] leading-relaxed">
-                  Whenever you push an update, Semay automatically builds your website and delivers it from Addis Ababa and global edge servers so visitors never wait.
+                  Whenever you push an update, Semay builds your website and serves it through Caddy with automatic HTTPS. Semay runs on a single server today — there is no global edge network, and we will say so plainly until there is.
                 </p>
-                <div className="font-mono text-[11px] sm:text-xs text-[#10B981] pt-1">
-                  Next.js Edge · 14ms First Load · Automatic HTTPS
+                <div className="font-mono text-[12px] sm:text-xs semay-accent-text pt-1">
+                  Next.js · Caddy · Automatic HTTPS
                 </div>
               </div>
             </motion.div>
@@ -128,22 +128,22 @@ export function HorizontalTourSection() {
               className="pointer-events-none absolute inset-x-0 max-w-4xl mx-auto grid grid-cols-12 gap-4 sm:gap-8 items-end border-b border-[var(--border-hairline)] pb-6 sm:pb-10 bg-[var(--bg-canvas)]/55 sm:bg-transparent backdrop-blur-[2px] sm:backdrop-blur-none p-4 sm:p-0 rounded-md"
             >
               <div className="col-span-12 md:col-span-4">
-                <span className="font-display font-bold text-4xl sm:text-7xl text-[#10B981] tracking-tighter">
+                <span className="font-display font-bold text-4xl sm:text-7xl semay-accent-text tracking-tighter">
                   02
                 </span>
-                <p className="font-mono text-[11px] sm:text-xs text-[var(--text-muted)] mt-1 sm:mt-2">
+                <p className="font-mono text-[12px] sm:text-xs text-[var(--text-muted)] mt-1 sm:mt-2">
                   MIDDLE 3D LAYER · THE ENGINE
                 </p>
               </div>
               <div className="col-span-12 md:col-span-8 space-y-2.5 sm:space-y-3">
                 <h3 className="font-display text-2xl sm:text-4xl font-bold text-[var(--text-primary)]">
-                  Your backend server, running 24/7 with zero downtime.
+                  Your backend server, in an isolated container.
                 </h3>
                 <p className="text-sm sm:text-base text-[var(--text-muted)] leading-relaxed">
                   Your app&apos;s logic, APIs, and payments run in isolated containers. When you publish changes, Semay verifies the new version is healthy before switching users over.
                 </p>
-                <div className="font-mono text-[11px] sm:text-xs text-[#10B981] pt-1">
-                  Docker Runtime · Zero Dropped Users · Real-Time WebSockets
+                <div className="font-mono text-[12px] sm:text-xs semay-accent-text pt-1">
+                  Docker Runtime · Health-checked deploys · WebSockets
                 </div>
               </div>
             </motion.div>
@@ -154,21 +154,21 @@ export function HorizontalTourSection() {
               className="pointer-events-none absolute inset-x-0 max-w-4xl mx-auto grid grid-cols-12 gap-4 sm:gap-8 items-end border-b border-[var(--border-hairline)] pb-6 sm:pb-10 bg-[var(--bg-canvas)]/55 sm:bg-transparent backdrop-blur-[2px] sm:backdrop-blur-none p-4 sm:p-0 rounded-md"
             >
               <div className="col-span-12 md:col-span-4">
-                <span className="font-display font-bold text-4xl sm:text-7xl text-[#10B981] tracking-tighter">
+                <span className="font-display font-bold text-4xl sm:text-7xl semay-accent-text tracking-tighter">
                   03
                 </span>
-                <p className="font-mono text-[11px] sm:text-xs text-[var(--text-muted)] mt-1 sm:mt-2">
+                <p className="font-mono text-[12px] sm:text-xs text-[var(--text-muted)] mt-1 sm:mt-2">
                   BOTTOM 3D LAYER · THE MEMORY
                 </p>
               </div>
               <div className="col-span-12 md:col-span-8 space-y-2.5 sm:space-y-3">
                 <h3 className="font-display text-2xl sm:text-4xl font-bold text-[var(--text-primary)]">
-                  Your database &amp; file vault, backed up every day.
+                  Your database &amp; file vault.
                 </h3>
                 <p className="text-sm sm:text-base text-[var(--text-muted)] leading-relaxed">
-                  Customer accounts, orders, and uploaded files live in a private, encrypted vault right next to your server, with automatic daily backups.
+                  Customer accounts, orders, and uploaded files live next to your server, with backup and restore available from the console. Keep your own off-host copies too — no single server is a backup strategy.
                 </p>
-                <div className="font-mono text-[11px] sm:text-xs text-[#10B981] pt-1">
+                <div className="font-mono text-[12px] sm:text-xs semay-accent-text pt-1">
                   PostgreSQL 16 &amp; MongoDB 7 · MinIO S3 Storage · Backup &amp; Restore
                 </div>
               </div>
@@ -202,30 +202,30 @@ export function HorizontalTourSection() {
 
               <div className="grid grid-cols-12 gap-4 sm:gap-6 font-mono text-xs border-t border-[var(--border-hairline)] pt-5 sm:pt-6">
                 <div className="col-span-12 md:col-span-4 space-y-1">
-                  <span className="text-[#10B981]">01 · TOP LAYER</span>
+                  <span className="semay-accent-text">01 · TOP LAYER</span>
                   <p className="text-[var(--text-primary)] font-sans font-semibold text-sm sm:text-base">
-                    Fast Website &amp; App UI
+                    Website &amp; App UI
                   </p>
                 </div>
                 <div className="col-span-12 md:col-span-4 space-y-1">
-                  <span className="text-[#10B981]">02 · MIDDLE LAYER</span>
+                  <span className="semay-accent-text">02 · MIDDLE LAYER</span>
                   <p className="text-[var(--text-primary)] font-sans font-semibold text-sm sm:text-base">
-                    24/7 Backend &amp; APIs
+                    Backend &amp; APIs
                   </p>
                 </div>
                 <div className="col-span-12 md:col-span-4 space-y-1">
-                  <span className="text-[#10B981]">03 · BOTTOM LAYER</span>
+                  <span className="semay-accent-text">03 · BOTTOM LAYER</span>
                   <p className="text-[var(--text-primary)] font-sans font-semibold text-sm sm:text-base">
-                    Encrypted Data &amp; Files
+                    Data &amp; Files
                   </p>
                 </div>
               </div>
             </motion.div>
           </div>
 
-          <div className="font-mono text-[10px] sm:text-[11px] text-[var(--text-muted)] flex justify-between border-t border-[var(--border-hairline)] pt-3 sm:pt-4">
+          <div className="font-mono text-[12px] sm:text-[12px] text-[var(--text-muted)] flex justify-between border-t border-[var(--border-hairline)] pt-3 sm:pt-4">
             <span>SCROLL TO STEP THROUGH ALL 3 LAYERS</span>
-            <span className="text-[#10B981]">
+            <span className="semay-accent-text">
               {activeLayer === 0
                 ? "HIGHLIGHTING TOP LAYER"
                 : activeLayer === 1

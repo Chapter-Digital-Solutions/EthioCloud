@@ -1,5 +1,5 @@
 import { Module } from '@nestjs/common';
-import { PlatformController } from './platform.controller';
+import { PlatformController, PublicMediaController } from './platform.controller';
 import { PublicTogglesController } from './public-toggles.controller';
 import { PlatformService } from './platform.service';
 import { QualityCheckService } from './quality-check.service';
@@ -12,7 +12,7 @@ import { DeploymentsService } from '../deployments/deployments.service';
 
 @Module({
   imports: [EncryptionModule, DatabasesModule, DeploymentsModule],
-  controllers: [PlatformController, PublicTogglesController],
+  controllers: [PlatformController, PublicTogglesController, PublicMediaController],
   providers: [
     PlatformService,
     QualityCheckService,
@@ -23,5 +23,8 @@ import { DeploymentsService } from '../deployments/deployments.service';
       useExisting: DeploymentsService,
     },
   ],
+  // Shared single instance: ProjectsModule imports this for the
+  // per-project edge-cache purge endpoint.
+  exports: [EdgeCacheService],
 })
 export class PlatformModule {}

@@ -9,7 +9,7 @@ import {
   ShieldCheck,
   Users,
 } from "lucide-react";
-import { api } from "../../lib/api";
+import { api, getApiErrorMessage } from "../../lib/api";
 import { ConsoleShell } from "../../components/console/ConsoleShell";
 import { PageContainer } from "../../components/console/PageContainer";
 import { PageHeader } from "../../components/console/PageHeader";
@@ -23,8 +23,11 @@ import { SettingsIntegrationsTab } from "../../components/settings/SettingsInteg
 import { SettingsTeamTab } from "../../components/settings/SettingsTeamTab";
 import { SettingsApiKeysTab } from "../../components/settings/SettingsApiKeysTab";
 import { SettingsAuditLogsTab } from "../../components/settings/SettingsAuditLogsTab";
+import { SettingsAccountTab } from "./settings-account-tab";
+import { useLanguage, type StringKey } from "../../lib/i18n";
 
 type SettingsTabKey =
+  | "account"
   | "general"
   | "security"
   | "integrations"
@@ -34,18 +37,21 @@ type SettingsTabKey =
 
 const TABS: Array<{
   key: SettingsTabKey;
-  label: string;
+  labelKey?: StringKey;
+  label?: { en: string; am: string };
   icon: typeof SettingsIcon;
 }> = [
-  { key: "general", label: "General", icon: SettingsIcon },
-  { key: "security", label: "Authentication & Security", icon: ShieldCheck },
-  { key: "integrations", label: "Git & Integrations", icon: GitBranch },
-  { key: "team", label: "Team Members", icon: Users },
-  { key: "api-keys", label: "API Keys", icon: KeyRound },
-  { key: "audit-logs", label: "Audit Logs", icon: FileText },
+  { key: "account", label: { en: "Account", am: "መለያ" }, icon: SettingsIcon },
+  { key: "general", labelKey: "settings.tabGeneral", icon: SettingsIcon },
+  { key: "security", labelKey: "settings.tabSecurity", icon: ShieldCheck },
+  { key: "integrations", labelKey: "settings.tabIntegrations", icon: GitBranch },
+  { key: "team", labelKey: "settings.tabTeam", icon: Users },
+  { key: "api-keys", labelKey: "settings.tabApiKeys", icon: KeyRound },
+  { key: "audit-logs", labelKey: "settings.tabAudit", icon: FileText },
 ];
 
 export default function SettingsPage() {
+  const { t, lang } = useLanguage();
   const [activeTab, setActiveTab] = useState<SettingsTabKey>("general");
   const [profile, setProfile] = useState<SettingsProfile | null>(null);
   const [orgs, setOrgs] = useState<SettingsOrg[]>([]);
@@ -67,12 +73,14 @@ export default function SettingsPage() {
     }>
   >([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [oauthFeedback, setOauthFeedback] = useState<{
     kind: "success" | "error";
     text: string;
   } | null>(null);
 
   const loadAll = useCallback(async () => {
+    setLoadError("");
     try {
       const [profRes, orgsRes] = await Promise.all([
         api.get<{ data?: SettingsProfile }>("/auth/profile"),
@@ -94,6 +102,7 @@ export default function SettingsPage() {
       if (current) {
         localStorage.setItem("semay_org_id", current.id);
         localStorage.setItem("semay_org_role", current.role);
+        window.dispatchEvent(new Event("semay-org-change"));
         const membersRes = await api.get(`/organizations/${current.id}/members`);
         setMembers(membersRes.data?.members || []);
         setInvitations(membersRes.data?.invitations || []);
@@ -101,8 +110,10 @@ export default function SettingsPage() {
         setMembers([]);
         setInvitations([]);
       }
-    } catch {
-      // handled by axios interceptor if 401
+    } catch (err) {
+      setLoadError(
+        getApiErrorMessage(err, "Settings could not be loaded from the API."),
+      );
     } finally {
       setLoading(false);
     }
@@ -143,10 +154,7 @@ export default function SettingsPage() {
   return (
     <ConsoleShell breadcrumb="Settings">
       <PageContainer>
-        <PageHeader
-          title="Settings"
-          description="Manage your profile, workspace identity, 2FA & active sessions, Git integrations, team RBAC, API keys, and audit logs."
-        />
+        <PageHeader title={t("settings.title")} description={t("settings.sub")} />
 
         {oauthFeedback && (
           <div
@@ -160,43 +168,62 @@ export default function SettingsPage() {
             <button
               type="button"
               onClick={() => setOauthFeedback(null)}
-              className="text-current/80 hover:text-current font-mono text-[11px] cursor-pointer"
+              className="text-current/80 hover:text-current font-mono text-[12px] cursor-pointer"
             >
-              Dismiss
+              {t("common.dismiss")}
             </button>
           </div>
         )}
 
         {/* Tab Bar */}
-        <div className="flex items-center gap-1 overflow-x-auto border-b border-[var(--border-hairline)]">
-          {TABS.map((t) => {
-            const Icon = t.icon;
-            const active = activeTab === t.key;
+        <div role="tablist" aria-label="Settings sections" className="flex items-center gap-1 overflow-x-auto border-b border-[var(--border-hairline)]">
+          {TABS.map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.key;
             return (
               <button
-                key={t.key}
+                key={tab.key}
                 type="button"
+                role="tab"
+                aria-selected={active}
                 onClick={() => {
-                  setActiveTab(t.key);
-                  window.history.replaceState(null, "", `/settings?tab=${t.key}`);
+                  setActiveTab(tab.key);
+                  window.history.replaceState(null, "", `/settings?tab=${tab.key}`);
                 }}
                 className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-medium border-b-2 whitespace-nowrap transition-colors cursor-pointer ${
                   active
-                    ? "border-[#0EA5E9] text-[var(--text-primary)]"
+                    ? "border-[#10B981] text-[var(--text-primary)]"
                     : "border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                 }`}
               >
                 <Icon className="w-3.5 h-3.5" />
-                <span>{t.label}</span>
+                <span>{tab.label ? tab.label[lang] : t(tab.labelKey!)}</span>
               </button>
             );
           })}
         </div>
 
-        {loading || !profile ? (
-          <div className="h-64 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] animate-pulse" />
+        {loading ? (
+          <div className="h-64 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] animate-pulse" aria-label="Loading settings" />
+        ) : !profile ? (
+          <div role="alert" className="rounded-md border border-rose-500/35 bg-rose-500/10 px-5 py-6 text-xs text-rose-400 space-y-3">
+            <p>{loadError || "Settings could not be loaded."}</p>
+            <button
+              type="button"
+              onClick={() => {
+                setLoading(true);
+                void loadAll();
+              }}
+              className="h-10 px-4 rounded-md semay-btn-primary text-xs font-semibold cursor-pointer"
+            >
+              {t("common.retry")}
+            </button>
+          </div>
         ) : (
           <div className="pt-2">
+            {activeTab === "account" && (
+              <SettingsAccountTab profile={profile} onRefresh={loadAll} />
+            )}
             {activeTab === "general" && (
               <SettingsGeneralTab
                 profile={profile}

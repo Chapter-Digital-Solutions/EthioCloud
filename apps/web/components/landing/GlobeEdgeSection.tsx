@@ -24,9 +24,9 @@ const CITIES: { id: OriginCityId; name: string; rtt: string; hop: string; highli
 ];
 
 const ETB_PLANS = [
-  { id: "free", label: "Free", etb: 0, compute: 0, data: 0, note: "2 Services · 512MB RAM · 1GB S3" },
-  { id: "starter", label: "Starter", etb: 450, compute: 270, data: 180, note: "10 Services · 5 DBs · 20GB S3" },
-  { id: "pro", label: "Pro", etb: 1800, compute: 1100, data: 700, note: "50 Services · 20 DBs · 100GB S3" },
+  { id: "free", label: "Free", etb: 0, note: "2 Services · 512MB RAM · 1GB S3" },
+  { id: "starter", label: "Starter", etb: 450, note: "10 Services · 5 DBs · 20GB S3" },
+  { id: "pro", label: "Pro", etb: 1800, note: "50 Services · 20 DBs · 100GB S3" },
 ];
 
 export function GlobeEdgeSection() {
@@ -51,7 +51,7 @@ export function GlobeEdgeSection() {
           <div className="col-span-12 lg:col-span-7 space-y-3">
             <ScrambleLabel
               text="SECTION 06 · LOCAL ETB BILLING & REGION MAP"
-              className="text-xs uppercase tracking-[0.22em] text-[#10B981] block"
+              className="text-xs uppercase tracking-[0.22em] semay-accent-text block"
             />
             <h2
               className="text-[var(--text-primary)] leading-[0.98]"
@@ -66,12 +66,12 @@ export function GlobeEdgeSection() {
 
           <div className="col-span-12 lg:col-span-5 space-y-2 text-sm">
             <div className="flex items-center gap-2 text-[var(--text-muted)]">
-              <X className="w-4 h-4 text-rose-400 shrink-0" />
-              <span>Foreign USD stacks: card rejections and currency fees</span>
+              <X className="w-4 h-4 semay-error-text shrink-0" />
+              <span>Dollar-billed platforms: a USD card and currency conversion</span>
             </div>
             <div className="flex items-center gap-2 text-[var(--text-primary)]">
-              <Check className="w-4 h-4 text-[#10B981] shrink-0" />
-              <span>Semay: Chapa &amp; Telebirr ETB + local support</span>
+              <Check className="w-4 h-4 semay-accent-text shrink-0" />
+              <span>Semay: Chapa &amp; Telebirr ETB, Birr spend cap, አማርኛ</span>
             </div>
           </div>
         </div>
@@ -84,10 +84,11 @@ export function GlobeEdgeSection() {
                 <button
                   key={city.id}
                   type="button"
+                  aria-pressed={city.id === selected}
                   onClick={() => setSelected(city.id)}
-                  className={`pb-1 cursor-pointer transition-colors ${
+                  className={`min-h-10 px-1 cursor-pointer transition-colors semay-focusable ${
                     city.id === selected
-                      ? "text-[#10B981] font-semibold border-b-2 border-[#10B981]"
+                      ? "semay-accent-text font-semibold border-b-2 border-[#10B981]"
                       : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                   }`}
                 >
@@ -98,7 +99,7 @@ export function GlobeEdgeSection() {
 
             <div className="flex flex-wrap items-baseline justify-between gap-4">
               <div>
-                <span className="text-[11px] uppercase text-[var(--text-muted)] block">
+                <span className="text-[12px] uppercase text-[var(--text-muted)] block">
                   {activeCity.hop}
                 </span>
                 <span className="text-sm text-[var(--text-primary)] mt-1 block">
@@ -107,7 +108,7 @@ export function GlobeEdgeSection() {
               </div>
               <span
                 className={`font-display text-5xl sm:text-6xl font-bold tracking-tighter ${
-                  activeCity.highlight ? "text-[#10B981]" : "text-[var(--text-primary)]"
+                  activeCity.highlight ? "semay-accent-text" : "text-[var(--text-primary)]"
                 }`}
               >
                 {activeCity.rtt}
@@ -122,10 +123,11 @@ export function GlobeEdgeSection() {
                   <button
                     key={r}
                     type="button"
+                    aria-pressed={rail === r}
                     onClick={() => setRail(r)}
-                    className={`uppercase cursor-pointer pb-1 ${
+                    className={`uppercase cursor-pointer min-h-10 px-1 semay-focusable ${
                       rail === r
-                        ? "text-[#10B981] font-semibold border-b-2 border-[#10B981]"
+                        ? "semay-accent-text font-semibold border-b-2 border-[#10B981]"
                         : "text-[var(--text-muted)]"
                     }`}
                   >
@@ -138,8 +140,9 @@ export function GlobeEdgeSection() {
                   <button
                     key={p.id}
                     type="button"
+                    aria-pressed={planIdx === idx}
                     onClick={() => setPlanIdx(idx)}
-                    className={`cursor-pointer ${
+                    className={`cursor-pointer min-h-10 px-1 semay-focusable ${
                       planIdx === idx ? "text-[var(--text-primary)] font-semibold" : "text-[var(--text-muted)]"
                     }`}
                   >
@@ -149,12 +152,22 @@ export function GlobeEdgeSection() {
               </div>
             </div>
 
-            <div className="flex items-baseline justify-between">
+            <p className="text-[var(--text-muted)] leading-relaxed" aria-live="polite">
+              {rail === "chapa"
+                ? "Chapa checkout: pay by card or mobile money on Chapa's hosted page, then Semay confirms the payment and activates the plan."
+                : "Telebirr Direct: enter your Telebirr phone number in Billing and approve the payment prompt — no card involved."}
+            </p>
+            <div className="flex items-baseline justify-between gap-4">
               <span className="text-[var(--text-muted)]">{activePlan.note}</span>
-              <span className="font-display text-4xl font-bold text-[#10B981]">
+              <span className="font-display text-4xl font-bold semay-accent-text">
                 <SpringNumber value={activePlan.etb} /> <span className="text-xs font-mono">ETB</span>
               </span>
             </div>
+            <p className="text-[var(--text-muted)] leading-relaxed">
+              Whichever rail you pick, the Birr Spend Guard can cap the month
+              at a number you choose — auto-pausing paid resources at the cap
+              instead of billing past it.
+            </p>
           </div>
         </div>
       </div>

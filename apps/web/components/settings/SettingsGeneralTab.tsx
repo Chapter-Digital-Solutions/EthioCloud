@@ -7,11 +7,11 @@ import {
   Copy,
   LogOut,
   Trash2,
-  Upload,
   User,
   Building2,
 } from "lucide-react";
-import { api, clearClientSessionStorage } from "../../lib/api";
+import { api, clearClientSessionStorage, getApiErrorMessage } from "../../lib/api";
+import { useLanguage } from "../../lib/i18n";
 
 export interface SettingsProfile {
   id: string;
@@ -24,6 +24,7 @@ export interface SettingsProfile {
   linkedProviders: string[];
   githubAccountId?: string | null;
   twoFactorEnabled?: boolean;
+  emailVerified?: boolean;
 }
 
 export interface SettingsOrg {
@@ -52,7 +53,7 @@ export function SettingsGeneralTab({
 }) {
   const [firstName, setFirstName] = useState(profile.firstName || "");
   const [lastName, setLastName] = useState(profile.lastName || "");
-  const [avatarUrl, setAvatarUrl] = useState(profile.avatarUrl || "");
+  const [avatarUrl] = useState(profile.avatarUrl || "");
   const [defaultOrgId, setDefaultOrgId] = useState(
     profile.defaultOrganizationId || activeOrg?.id || "",
   );
@@ -71,30 +72,21 @@ export function SettingsGeneralTab({
   const [deleteOrgConfirm, setDeleteOrgConfirm] = useState("");
   const [deletingOrg, setDeletingOrg] = useState(false);
   const [deleteAccountConfirm, setDeleteAccountConfirm] = useState("");
+  const [deleteAccountPassword, setDeleteAccountPassword] = useState("");
+  const [deleteAccountCode, setDeleteAccountCode] = useState("");
   const [deletingAccount, setDeletingAccount] = useState(false);
   const [dangerErr, setDangerErr] = useState("");
   const [dangerMsg, setDangerMsg] = useState("");
 
+  const { t } = useLanguage();
   const isOwner = activeOrg?.role === "OWNER";
-
-  const handleAvatarFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (file.size > 512 * 1024) {
-      setProfileErr("Avatar image must be smaller than 512 KB.");
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === "string") {
-        setAvatarUrl(reader.result);
-      }
-    };
-    reader.readAsDataURL(file);
-  };
 
   const handleSaveProfile = async (e: FormEvent) => {
     e.preventDefault();
+    if (!firstName.trim() || !lastName.trim()) {
+      setProfileErr("First and last name are required.");
+      return;
+    }
     setSavingProfile(true);
     setProfileMsg("");
     setProfileErr("");
@@ -102,14 +94,13 @@ export function SettingsGeneralTab({
       await api.patch("/auth/profile", {
         firstName: firstName.trim(),
         lastName: lastName.trim(),
-        avatarUrl: avatarUrl || undefined,
         defaultOrganizationId: defaultOrgId || undefined,
       });
-      setProfileMsg("Personal profile updated.");
+      setProfileMsg(t("settings.profileUpdated"));
       await onRefresh();
     } catch (err: any) {
       setProfileErr(
-        err?.response?.data?.message || "Failed to update profile.",
+        getApiErrorMessage(err, "Failed to update profile."),
       );
     } finally {
       setSavingProfile(false);
@@ -119,6 +110,14 @@ export function SettingsGeneralTab({
   const handleSaveWorkspace = async (e: FormEvent) => {
     e.preventDefault();
     if (!activeOrg) return;
+    if (!orgName.trim()) {
+      setOrgErr("Workspace name is required.");
+      return;
+    }
+    if (!/^[a-z0-9][a-z0-9-]{1,62}$/.test(orgSlug.trim())) {
+      setOrgErr("Slug must be 2–63 lowercase letters, numbers, or hyphens, starting with a letter or number.");
+      return;
+    }
     setSavingOrg(true);
     setOrgMsg("");
     setOrgErr("");
@@ -131,18 +130,22 @@ export function SettingsGeneralTab({
       await onRefresh();
     } catch (err: any) {
       setOrgErr(
-        err?.response?.data?.message || "Failed to update workspace.",
+        getApiErrorMessage(err, "Failed to update workspace."),
       );
     } finally {
       setSavingOrg(false);
     }
   };
 
-  const handleCopyWorkspaceId = () => {
+  const handleCopyWorkspaceId = async () => {
     if (!activeOrg) return;
-    navigator.clipboard.writeText(activeOrg.id);
-    setCopiedId(true);
-    setTimeout(() => setCopiedId(false), 1800);
+    try {
+      await navigator.clipboard.writeText(activeOrg.id);
+      setCopiedId(true);
+      setTimeout(() => setCopiedId(false), 1800);
+    } catch {
+      setOrgErr(`Could not copy automatically. Workspace ID: ${activeOrg.id}`);
+    }
   };
 
   const handleLeaveWorkspace = async () => {
@@ -157,7 +160,7 @@ export function SettingsGeneralTab({
       await onRefresh();
     } catch (err: any) {
       setDangerErr(
-        err?.response?.data?.message || "Failed to leave workspace.",
+        getApiErrorMessage(err, "Failed to leave workspace."),
       );
     } finally {
       setLeaving(false);
@@ -182,7 +185,7 @@ export function SettingsGeneralTab({
       await onRefresh();
     } catch (err: any) {
       setDangerErr(
-        err?.response?.data?.message || "Failed to delete workspace.",
+        getApiErrorMessage(err, "Failed to delete workspace."),
       );
     } finally {
       setDeletingOrg(false);
@@ -197,7 +200,13 @@ export function SettingsGeneralTab({
     setDeletingAccount(true);
     setDangerErr("");
     try {
-      await api.delete("/auth/account");
+      await api.delete("/auth/account", {
+        data: {
+          confirm: "DELETE",
+          ...(deleteAccountPassword ? { password: deleteAccountPassword } : {}),
+          ...(deleteAccountCode.trim() ? { code: deleteAccountCode.trim() } : {}),
+        },
+      });
       clearClientSessionStorage();
       localStorage.removeItem("semay_token");
       localStorage.removeItem("semay_user");
@@ -205,7 +214,7 @@ export function SettingsGeneralTab({
       window.location.assign("/register");
     } catch (err: any) {
       setDangerErr(
-        err?.response?.data?.message || "Failed to delete account.",
+        getApiErrorMessage(err, "Failed to delete account."),
       );
       setDeletingAccount(false);
     }
@@ -216,9 +225,9 @@ export function SettingsGeneralTab({
       {/* Personal Profile */}
       <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-5">
         <div className="flex items-center gap-2">
-          <User className="w-4 h-4 text-[#0EA5E9]" />
+          <User className="w-4 h-4 text-[#10B981]" />
           <h2 className="font-display text-base font-semibold text-[var(--text-primary)]">
-            Personal Profile
+            {t("settings.profile")}
           </h2>
         </div>
 
@@ -236,50 +245,63 @@ export function SettingsGeneralTab({
                 `${firstName?.[0] || "U"}${lastName?.[0] || ""}`.toUpperCase()
               )}
             </div>
-            <label className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] cursor-pointer hover:border-[#0EA5E9]/60">
-              <Upload className="w-3.5 h-3.5" />
-              <span>Upload Avatar</span>
-              <input
-                type="file"
-                accept="image/*"
-                onChange={handleAvatarFile}
-                className="hidden"
-              />
-            </label>
-            {avatarUrl && (
-              <button
-                type="button"
-                onClick={() => setAvatarUrl("")}
-                className="text-xs text-[var(--text-muted)] hover:text-red-400"
-              >
-                Remove
-              </button>
-            )}
+            <div className="min-w-0 space-y-1">
+              {/* The signed-in email, stated plainly — not buried in a form. */}
+              <p className="text-sm font-semibold text-[var(--text-primary)]">
+                {profile.firstName} {profile.lastName}
+              </p>
+              <p className="flex flex-wrap items-center gap-2 font-mono text-xs text-[var(--text-primary)] break-all">
+                <span>{profile.email}</span>
+                <span
+                  className={`rounded border px-1.5 py-0.5 font-sans text-[12px] font-medium ${
+                    profile.emailVerified
+                      ? "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]"
+                      : "border-amber-500/35 bg-amber-500/10 text-amber-400"
+                  }`}
+                >
+                  {profile.emailVerified
+                    ? t("settings.emailVerified")
+                    : t("settings.emailUnverified")}
+                </span>
+              </p>
+              {activeOrg && (
+                <p className="text-xs text-[var(--text-muted)]">
+                  {t("settings.yourRole")}:{" "}
+                  <span className="font-mono text-[var(--text-primary)]">
+                    {activeOrg.role}
+                  </span>{" "}
+                  · {activeOrg.name}
+                </p>
+              )}
+              <p className="text-xs text-[var(--text-muted)] max-w-sm">
+                {avatarUrl ? t("settings.avatarFrom") : t("settings.noAvatar")}
+              </p>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                First name
+                {t("settings.firstName")}
               </label>
               <input
                 type="text"
                 required
                 value={firstName}
                 onChange={(e) => setFirstName(e.target.value)}
-                className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-sm text-[var(--text-primary)] outline-none focus:border-[#0EA5E9]"
+                className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-sm text-[var(--text-primary)] outline-none focus:border-[#10B981]"
               />
             </div>
             <div>
               <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                Last name
+                {t("settings.lastName")}
               </label>
               <input
                 type="text"
                 required
                 value={lastName}
                 onChange={(e) => setLastName(e.target.value)}
-                className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-sm text-[var(--text-primary)] outline-none focus:border-[#0EA5E9]"
+                className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-sm text-[var(--text-primary)] outline-none focus:border-[#10B981]"
               />
             </div>
           </div>
@@ -287,23 +309,27 @@ export function SettingsGeneralTab({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                Primary email address
+                {t("settings.email")}
               </label>
               <input
                 type="email"
-                disabled
+                readOnly
+                aria-readonly="true"
                 value={profile.email}
-                className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/50 text-sm text-[var(--text-muted)]"
+                className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/50 font-mono text-sm text-[var(--text-primary)]"
               />
+              <p className="mt-1 text-[12px] text-[var(--text-muted)]">
+                {t("settings.emailNote")}
+              </p>
             </div>
             <div>
               <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                Default landing workspace
+                {t("settings.defaultWorkspace")}
               </label>
               <select
                 value={defaultOrgId}
                 onChange={(e) => setDefaultOrgId(e.target.value)}
-                className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-sm text-[var(--text-primary)] outline-none focus:border-[#0EA5E9]"
+                className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-sm text-[var(--text-primary)] outline-none focus:border-[#10B981]"
               >
                 {orgs.map((o) => (
                   <option key={o.id} value={o.id}>
@@ -324,7 +350,7 @@ export function SettingsGeneralTab({
             disabled={savingProfile}
             className="h-9 px-4 rounded-md semay-btn-primary text-xs font-semibold disabled:opacity-50"
           >
-            {savingProfile ? "Saving..." : "Save Profile"}
+            {savingProfile ? t("common.saving") : t("settings.saveProfile")}
           </button>
         </form>
       </section>
@@ -334,9 +360,9 @@ export function SettingsGeneralTab({
         <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-5">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2">
-              <Building2 className="w-4 h-4 text-[#0EA5E9]" />
+              <Building2 className="w-4 h-4 text-[#10B981]" />
               <h2 className="font-display text-base font-semibold text-[var(--text-primary)]">
-                Workspace Identity
+                {t("settings.workspaceIdentity")}
               </h2>
             </div>
             <button
@@ -349,7 +375,7 @@ export function SettingsGeneralTab({
               ) : (
                 <Copy className="w-3.5 h-3.5" />
               )}
-              <span>{copiedId ? "Copied Workspace ID" : "Copy Workspace ID"}</span>
+              <span>{copiedId ? t("settings.copiedWorkspaceId") : t("settings.copyWorkspaceId")}</span>
             </button>
           </div>
 
@@ -357,7 +383,7 @@ export function SettingsGeneralTab({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                  Workspace name
+                  {t("settings.workspaceName")}
                 </label>
                 <input
                   type="text"
@@ -369,7 +395,7 @@ export function SettingsGeneralTab({
               </div>
               <div>
                 <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                  URL slug (semay.cloud/...)
+                  {t("settings.slug")}
                 </label>
                 <input
                   type="text"
@@ -390,7 +416,7 @@ export function SettingsGeneralTab({
                 disabled={savingOrg}
                 className="h-9 px-4 rounded-md semay-btn-primary text-xs font-semibold disabled:opacity-50"
               >
-                {savingOrg ? "Saving..." : "Save Workspace"}
+                {savingOrg ? t("common.saving") : t("settings.saveWorkspace")}
               </button>
             )}
           </form>
@@ -401,7 +427,7 @@ export function SettingsGeneralTab({
       <section className="rounded-md border border-red-500/30 bg-red-500/5 p-6 space-y-5">
         <div className="flex items-center gap-2 text-red-400">
           <AlertTriangle className="w-4 h-4" />
-          <h2 className="font-display text-base font-semibold">Danger Zone</h2>
+          <h2 className="font-display text-base font-semibold">{t("settings.danger")}</h2>
         </div>
 
         {dangerErr && <p className="text-xs text-red-400">{dangerErr}</p>}
@@ -411,7 +437,7 @@ export function SettingsGeneralTab({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-red-500/20 pb-4">
             <div>
               <p className="text-sm font-medium text-[var(--text-primary)]">
-                Leave Workspace
+                {t("settings.leaveWorkspace")}
               </p>
               <p className="text-xs text-[var(--text-muted)]">
                 {isSoleOwner
@@ -426,7 +452,7 @@ export function SettingsGeneralTab({
               className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md border border-red-500/40 text-xs font-medium text-red-400 hover:bg-red-500/10 disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
             >
               <LogOut className="w-3.5 h-3.5" />
-              <span>{leaving ? "Leaving..." : "Leave Workspace"}</span>
+              <span>{leaving ? t("teams.leaving") : t("settings.leaveWorkspace")}</span>
             </button>
           </div>
         )}
@@ -435,7 +461,7 @@ export function SettingsGeneralTab({
           <div className="space-y-3 border-b border-red-500/20 pb-4">
             <div>
               <p className="text-sm font-medium text-[var(--text-primary)]">
-                Delete Workspace
+                {t("settings.deleteWorkspace")}
               </p>
               <p className="text-xs text-[var(--text-muted)]">
                 All projects, custom domains, and databases must be deleted or
@@ -456,12 +482,12 @@ export function SettingsGeneralTab({
               />
               <button
                 type="button"
-                disabled={deletingOrg}
+                disabled={deletingOrg || deleteOrgConfirm.trim() !== activeOrg.name}
                 onClick={handleDeleteWorkspace}
                 className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-red-600 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                <span>{deletingOrg ? "Deleting..." : "Delete Workspace"}</span>
+                <span>{deletingOrg ? "Deleting..." : t("settings.deleteWorkspace")}</span>
               </button>
             </div>
           </div>
@@ -470,13 +496,28 @@ export function SettingsGeneralTab({
         <div className="space-y-3">
           <div>
             <p className="text-sm font-medium text-[var(--text-primary)]">
-              Delete Personal Account
+              {t("settings.deleteAccount")}
             </p>
             <p className="text-xs text-[var(--text-muted)]">
               Permanently delete your account and revoke all active sessions.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="password"
+              value={deleteAccountPassword}
+              onChange={(e) => setDeleteAccountPassword(e.target.value)}
+              placeholder="Current password"
+              autoComplete="current-password"
+              className="h-8 px-3 rounded-md border border-red-500/30 bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)]"
+            />
+            <input
+              type="text"
+              value={deleteAccountCode}
+              onChange={(e) => setDeleteAccountCode(e.target.value)}
+              placeholder="2FA / backup code (if enabled)"
+              className="h-8 px-3 rounded-md border border-red-500/30 bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)]"
+            />
             <input
               type="text"
               value={deleteAccountConfirm}
@@ -486,7 +527,7 @@ export function SettingsGeneralTab({
             />
             <button
               type="button"
-              disabled={deletingAccount}
+              disabled={deletingAccount || deleteAccountConfirm !== "DELETE"}
               onClick={handleDeleteAccount}
               className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-red-600 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
             >

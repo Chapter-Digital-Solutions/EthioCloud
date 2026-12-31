@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   Post,
@@ -15,10 +16,35 @@ import {
   IsOptional,
   IsString,
   IsArray,
+  ArrayMaxSize,
+  Max,
+  MaxLength,
+  Min,
 } from 'class-validator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { OrgRoleGuard, RequireRole } from '../auth/guards/org-role.guard';
 import { ProjectInsightsService } from './project-insights.service';
+
+class PurgeEdgeCacheDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  path?: string;
+}
+
+class UpsertLogDrainDto {
+  @IsString()
+  @MaxLength(500)
+  url: string;
+
+  @IsOptional()
+  @IsBoolean()
+  enabled?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  rotateSecret?: boolean;
+}
 
 class AttachBucketDto {
   @IsString()
@@ -40,15 +66,19 @@ class UpdateFirewallDto {
 
   @IsOptional()
   @IsArray()
+  @ArrayMaxSize(500)
   @IsString({ each: true })
   blockedIps?: string[];
 
   @IsOptional()
   @IsInt()
+  @Min(10)
+  @Max(10000)
   rateLimitRpm?: number;
 
   @IsOptional()
   @IsString()
+  @MaxLength(255)
   rateLimitPath?: string;
 }
 
@@ -72,46 +102,6 @@ export class ProjectInsightsController {
     );
   }
 
-  @Post('analytics/test-event')
-  @RequireRole('OWNER', 'DEVELOPER')
-  async recordTestEvent(
-    @Request() req: any,
-    @Param('id') id: string,
-    @Body()
-    body?: {
-      path?: string;
-      referrer?: string;
-      country?: string;
-      lcp?: number;
-      cls?: number;
-      inp?: number;
-      fcp?: number;
-      ttfb?: number;
-      device?: string;
-    },
-  ) {
-    const path = (body?.path || '/').trim() || '/';
-    await this.insights.recordPageView({
-      projectId: id,
-      path,
-      referrer: body?.referrer || 'Direct',
-      country: body?.country || 'ET',
-      ip: req.ip || '127.0.0.1',
-      userAgent: req.headers?.['user-agent'] || 'SemayTelemetryProbe/1.0',
-    });
-    await this.insights.recordWebVital({
-      projectId: id,
-      path,
-      lcp: typeof body?.lcp === 'number' ? body.lcp : 1200,
-      cls: typeof body?.cls === 'number' ? body.cls : 0.02,
-      inp: typeof body?.inp === 'number' ? body.inp : 65,
-      fcp: typeof body?.fcp === 'number' ? body.fcp : 620,
-      ttfb: typeof body?.ttfb === 'number' ? body.ttfb : 110,
-      device: body?.device || 'desktop',
-    });
-    return { recorded: true, path };
-  }
-
   @Get('speed-insights')
   @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
   getSpeedInsights(
@@ -127,8 +117,72 @@ export class ProjectInsightsController {
     );
   }
 
-  @Get('runtime-logs')
+  @Get('alerts')
   @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  getAlerts(@Request() req: any, @Param('id') id: string) {
+    return this.insights.getProjectAlerts(req.user.id, id, req.organizationId);
+  }
+
+  @Post('edge-cache/purge')
+  @RequireRole('OWNER', 'DEVELOPER')
+  purgeEdgeCache(
+    @Request() req: any,
+    @Param('id') id: string,
+    @Body() dto: PurgeEdgeCacheDto,
+  ) {
+    return this.insights.purgeProjectEdgeCache(
+      req.user.id,
+      id,
+      dto?.path,
+      req.organizationId,
+    );
+  }
+
+  @Get('log-drain')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  getLogDrain(@Request() req: any, @Param('id') id: string) {
+    return this.insights.getLogDrain(req.user.id, id, req.organizationId);
+  }
+
+  @Put('log-drain')
+  @RequireRole('OWNER', 'DEVELOPER')
+  upsertLogDrain(
+    @Request() req: any,
+    @Param('id') id: string,
+    @Body() dto: UpsertLogDrainDto,
+  ) {
+    return this.insights.upsertLogDrain(
+      req.user.id,
+      id,
+      dto,
+      req.organizationId,
+    );
+  }
+
+  @Delete('log-drain')
+  @RequireRole('OWNER', 'DEVELOPER')
+  deleteLogDrain(@Request() req: any, @Param('id') id: string) {
+    return this.insights.deleteLogDrain(req.user.id, id, req.organizationId);
+  }
+
+  @Post('log-drain/test')
+  @RequireRole('OWNER', 'DEVELOPER')
+  testLogDrain(@Request() req: any, @Param('id') id: string) {
+    return this.insights.testLogDrain(req.user.id, id, req.organizationId);
+  }
+
+  @Post('log-drain/deliver')
+  @RequireRole('OWNER', 'DEVELOPER')
+  deliverLogDrain(@Request() req: any, @Param('id') id: string) {
+    return this.insights.deliverLogDrainBatch(
+      req.user.id,
+      id,
+      req.organizationId,
+    );
+  }
+
+  @Get('runtime-logs')
+  @RequireRole('OWNER', 'DEVELOPER')
   getRuntimeLogs(
     @Request() req: any,
     @Param('id') id: string,

@@ -114,6 +114,40 @@ export function execGit(
   });
 }
 
+/**
+ * Only https repository URLs may be cloned. This blocks git argument
+ * injection (a URL starting with '-' parsed as a flag such as
+ * --upload-pack) and dangerous transports (ext::, file://).
+ */
+export function assertSafeRepositoryUrl(raw: unknown): string {
+  const url = String(raw || '').trim();
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error('Repository URL must be a valid https:// URL.');
+  }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+    throw new Error(
+      'Repository URL must be an https:// URL without embedded credentials.',
+    );
+  }
+  return url;
+}
+
+export function assertSafeBranchName(raw: unknown): string {
+  const branch = String(raw || 'main').trim();
+  if (
+    !/^[A-Za-z0-9][A-Za-z0-9._\/-]{0,120}$/.test(branch) ||
+    branch.includes('..') ||
+    branch.endsWith('/') ||
+    branch.endsWith('.lock')
+  ) {
+    throw new Error(`Invalid branch name '${branch}'.`);
+  }
+  return branch;
+}
+
 export async function cloneProjectRepository(
   encryption: EncryptionService,
   project: any,
@@ -122,6 +156,8 @@ export async function cloneProjectRepository(
   cwdDir: string,
   timeoutMs = DEFAULT_CLONE_TIMEOUT_MS,
 ): Promise<void> {
+  const repositoryUrl = assertSafeRepositoryUrl(project.repositoryUrl);
+  const safeBranch = assertSafeBranchName(branch);
   const token = decryptGitHubToken(encryption, project);
   const baseEnv: NodeJS.ProcessEnv = {
     ...process.env,
@@ -151,8 +187,8 @@ export async function cloneProjectRepository(
 
   for (const attempt of attempts) {
     const argSets = [
-      ['clone', '--depth', '1', '-b', branch, project.repositoryUrl, workDir],
-      ['clone', '--depth', '1', project.repositoryUrl, workDir],
+      ['clone', '--depth', '1', '-b', safeBranch, '--', repositoryUrl, workDir],
+      ['clone', '--depth', '1', '--', repositoryUrl, workDir],
     ];
     for (const args of argSets) {
       safeRemoveDir(workDir);
@@ -174,8 +210,8 @@ export async function cloneProjectRepository(
       detail,
     )
       ? tokenError
-        ? `git clone failed on '${project.repositoryUrl}': the repository is private, missing, or the connected GitHub account token has expired. Reconnect the GitHub account that owns it, then run again.`
-        : `git clone failed on '${project.repositoryUrl}': the repository is private or missing. Connect the GitHub account that owns it, then run again.`
-      : `git clone failed on branch '${branch}': ${detail}`,
+        ? `git clone failed on '${repositoryUrl}': the repository is private, missing, or the connected GitHub account token has expired. Reconnect the GitHub account that owns it, then run again.`
+        : `git clone failed on '${repositoryUrl}': the repository is private or missing. Connect the GitHub account that owns it, then run again.`
+      : `git clone failed on branch '${safeBranch}': ${detail}`,
   );
 }

@@ -29,14 +29,15 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
     const matchesPrefix = (prefix: string) =>
       routePath === prefix || routePath.startsWith(`${prefix}/`);
 
+    const isRead = upperMethod === 'GET' || upperMethod === 'HEAD';
     if (matchesPrefix('/projects') || matchesPrefix('/deployments')) {
-      return upperMethod === 'GET' ? 'projects:read' : 'projects:deploy';
+      return isRead ? 'projects:read' : 'projects:deploy';
     }
     if (matchesPrefix('/databases')) {
-      return upperMethod === 'GET' ? 'databases:read' : 'databases:write';
+      return isRead ? 'databases:read' : 'databases:write';
     }
     if (matchesPrefix('/storage')) {
-      return upperMethod === 'GET' ? 'storage:read' : 'storage:write';
+      return isRead ? 'storage:read' : 'storage:write';
     }
     return null;
   }
@@ -78,13 +79,52 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
           'API keys are not permitted to access this endpoint.',
         );
       }
+      // API keys are automation credentials: they may deploy/write within
+      // scope but may never delete resources. Deletion requires an
+      // interactive session.
+      if ((req.method || '').toUpperCase() === 'DELETE') {
+        throw new ForbiddenException(
+          'API keys are not permitted to delete resources. Use an interactive session.',
+        );
+      }
+      const writeImpliesRead: Record<string, string> = {
+        'projects:read': 'projects:deploy',
+        'databases:read': 'databases:write',
+        'storage:read': 'storage:write',
+      };
       const hasRequiredScope =
         apiKey.scopes.includes(requiredScope) ||
-        (requiredScope === 'storage:read' &&
-          apiKey.scopes.includes('storage:write'));
+        (writeImpliesRead[requiredScope]
+          ? apiKey.scopes.includes(writeImpliesRead[requiredScope])
+          : false);
       if (!hasRequiredScope) {
         throw new ForbiddenException(
           `API key lacks required scope '${requiredScope}'.`,
+        );
+      }
+
+      // The creator must still belong to the key's organization; removing a
+      // member immediately neuters keys they created even before revocation
+      // cleanup runs. (OrgRoleGuard re-checks role for the route as well.)
+      const membership = await this.prisma.organizationMember
+        ?.findUnique?.({
+          where: {
+            organizationId_userId: {
+              organizationId: apiKey.organizationId,
+              userId: apiKey.createdByUserId,
+            },
+          },
+          select: { role: true },
+        })
+        .catch(() => null);
+      if (membership === null && this.prisma.organizationMember) {
+        throw new UnauthorizedException(
+          'API key creator is no longer a member of this organization.',
+        );
+      }
+      if (membership?.role === 'VIEWER') {
+        throw new UnauthorizedException(
+          'API key creator no longer has write access in this organization.',
         );
       }
 

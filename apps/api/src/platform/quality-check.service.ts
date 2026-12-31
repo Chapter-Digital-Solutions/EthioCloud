@@ -4,7 +4,9 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { EncryptionService } from '../common/crypto/encryption.service';
 import { redactSecrets } from '../common/util/redact.util';
+import { semayBuildsDir } from './data-roots.util';
 import {
+  assertSafeBranchName,
   cloneProjectRepository,
   decryptGitHubToken,
   execGit,
@@ -41,9 +43,14 @@ export class QualityCheckService {
   private readonly workersRoot: string;
 
   constructor(private readonly encryption: EncryptionService) {
-    this.rootDir = path.resolve(process.cwd(), 'builds', 'quality-checks');
+    // Honor SEMAY_BUILDS_DIR (same root AppRunnerService uses): worker
+    // workspaces are bind-mounted into containers, so the path must be
+    // identical inside the API container and on the Docker host.
+    const buildsDir = semayBuildsDir();
+    this.rootDir = path.join(buildsDir, 'quality-checks');
     fs.mkdirSync(this.rootDir, { recursive: true });
-    this.workersRoot = path.resolve(process.cwd(), 'builds', 'workers');
+    this.workersRoot = path.join(buildsDir, 'workers');
+    fs.mkdirSync(this.workersRoot, { recursive: true });
   }
 
   /**
@@ -109,14 +116,15 @@ export class QualityCheckService {
       env.GIT_CONFIG_KEY_0 = 'http.https://github.com/.extraheader';
       env.GIT_CONFIG_VALUE_0 = `AUTHORIZATION: basic ${basic}`;
     }
+    const safeBranch = assertSafeBranchName(branch);
     await execGit(
-      ['-C', workDir, 'fetch', '--depth', '1', 'origin', branch],
+      ['-C', workDir, 'fetch', '--depth', '1', 'origin', safeBranch],
       this.workersRoot,
       env,
       CLONE_TIMEOUT_MS,
     );
     await execGit(
-      ['-C', workDir, 'reset', '--hard', `origin/${branch}`],
+      ['-C', workDir, 'reset', '--hard', `origin/${safeBranch}`],
       this.workersRoot,
       env,
       CLONE_TIMEOUT_MS,
@@ -231,10 +239,15 @@ export class QualityCheckService {
         install = `${install.trim()} --no-audit --no-fund`;
       }
 
-      const image = project.runtimeVersion?.includes('node')
-        ? project.runtimeVersion.includes('alpine')
-          ? project.runtimeVersion
-          : `${project.runtimeVersion}-alpine`
+      // Only official node images; a runtimeVersion starting with '-'
+      // would otherwise be parsed by docker as a flag (e.g. -v /:/host).
+      const rawRuntime = String(project.runtimeVersion || '').trim();
+      const image = /^node(:[a-zA-Z0-9][a-zA-Z0-9._-]{0,40})?$/.test(rawRuntime)
+        ? rawRuntime.includes('alpine') || !rawRuntime.includes(':')
+          ? rawRuntime === 'node'
+            ? 'node:20-alpine'
+            : rawRuntime
+          : `${rawRuntime}-alpine`
         : 'node:20-alpine';
 
       if (checkType === 'TYPECHECK') {

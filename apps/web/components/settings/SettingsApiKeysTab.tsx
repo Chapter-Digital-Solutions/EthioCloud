@@ -1,8 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useState, FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, FormEvent } from "react";
 import { Check, Copy, KeyRound, Plus, Trash2, AlertTriangle } from "lucide-react";
-import { api } from "../../lib/api";
+import { api, getApiErrorMessage } from "../../lib/api";
 import { formatRelativeTime } from "../../lib/format";
 import { useOrgRole } from "../../hooks/useOrgRole";
 
@@ -25,6 +25,7 @@ const FULL_ACCESS_SCOPES = [
   "storage:write",
 ];
 const READ_ONLY_SCOPES = ["projects:read", "databases:read", "storage:read"];
+const ALL_SCOPES = [...FULL_ACCESS_SCOPES];
 
 export function SettingsApiKeysTab() {
   const { canMutate } = useOrgRole();
@@ -32,22 +33,35 @@ export function SettingsApiKeysTab() {
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
   const [name, setName] = useState("");
-  const [permissionMode, setPermissionMode] = useState<"full" | "readonly">(
-    "full",
-  );
+  const [permissionMode, setPermissionMode] = useState<
+    "full" | "readonly" | "custom"
+  >("full");
+  const [customScopes, setCustomScopes] = useState<string[]>([...READ_ONLY_SCOPES]);
+  const [search, setSearch] = useState("");
+  const [sort, setSort] = useState<"newest" | "oldest" | "expiry">("newest");
+  const [forbidden, setForbidden] = useState(false);
   const [expiresInDays, setExpiresInDays] = useState<string>("90");
   const [creating, setCreating] = useState(false);
   const [revealedKey, setRevealedKey] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [err, setErr] = useState("");
+  const [loadError, setLoadError] = useState("");
+  const [revokingId, setRevokingId] = useState<string | null>(null);
 
   const loadKeys = useCallback(async () => {
     setLoading(true);
+    setLoadError("");
     try {
       const res = await api.get<ApiKeyItem[]>("/api-keys");
       setKeys(Array.isArray(res.data) ? res.data : []);
-    } catch {
-      setKeys([]);
+      setForbidden(false);
+    } catch (e) {
+      if ((e as { response?: { status?: number } })?.response?.status === 403) {
+        setForbidden(true);
+      }
+      setLoadError(
+        getApiErrorMessage(e, "API keys could not be loaded."),
+      );
     } finally {
       setLoading(false);
     }
@@ -64,8 +78,17 @@ export function SettingsApiKeysTab() {
     setErr("");
     try {
       const scopes =
-        permissionMode === "full" ? FULL_ACCESS_SCOPES : READ_ONLY_SCOPES;
-      const exp = expiresInDays === "never" ? null : Number(expiresInDays);
+        permissionMode === "full"
+          ? FULL_ACCESS_SCOPES
+          : permissionMode === "readonly"
+            ? READ_ONLY_SCOPES
+            : customScopes;
+      if (scopes.length === 0) {
+        setErr("Pick at least one scope for this key.");
+        setCreating(false);
+        return;
+      }
+      const exp = Number(expiresInDays);
       const res = await api.post<ApiKeyItem & { rawKey: string }>("/api-keys", {
         name: name.trim(),
         scopes,
@@ -76,19 +99,60 @@ export function SettingsApiKeysTab() {
       setShowModal(false);
       await loadKeys();
     } catch (e: any) {
-      setErr(e?.response?.data?.message || "Failed to create API key.");
+      setErr(getApiErrorMessage(e, "Failed to create API key."));
     } finally {
       setCreating(false);
     }
   };
 
-  const handleRevoke = async (id: string) => {
-    if (!confirm("Revoke this API key immediately? CI scripts using it will fail.")) {
+  const handleRevoke = async (id: string, name: string) => {
+    if (revokingId) return;
+    if (!confirm(`Revoke API key "${name}" immediately? CI scripts using it will fail.`)) {
       return;
     }
-    await api.delete(`/api-keys/${id}`);
-    setKeys((prev) => prev.filter((k) => k.id !== id));
+    setRevokingId(id);
+    setErr("");
+    try {
+      await api.delete(`/api-keys/${id}`);
+      setKeys((prev) => prev.filter((k) => k.id !== id));
+    } catch (e) {
+      setErr(getApiErrorMessage(e, "Failed to revoke API key."));
+    } finally {
+      setRevokingId(null);
+    }
   };
+
+  const visibleKeys = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const rows = keys.filter(
+      (k) =>
+        !q ||
+        `${k.name} ${k.keyPrefix} ${k.scopes.join(" ")}`.toLowerCase().includes(q),
+    );
+    return [...rows].sort((a, b) =>
+      sort === "oldest"
+        ? +new Date(a.createdAt) - +new Date(b.createdAt)
+        : sort === "expiry"
+          ? +new Date(a.expiresAt || "2999-01-01") -
+            +new Date(b.expiresAt || "2999-01-01")
+          : +new Date(b.createdAt) - +new Date(a.createdAt),
+    );
+  }, [keys, search, sort]);
+
+  if (forbidden) {
+    return (
+      <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-8 text-center space-y-2">
+        <KeyRound className="w-6 h-6 mx-auto text-[var(--text-muted)]" />
+        <p className="text-sm font-medium text-[var(--text-primary)]">
+          API keys are owner/developer only
+        </p>
+        <p className="text-xs text-[var(--text-muted)]">
+          Read-only viewers cannot see or create API keys in this workspace.
+          Ask a workspace Owner or Developer if you need a key for CI/CD.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -114,7 +178,15 @@ export function SettingsApiKeysTab() {
         )}
       </div>
 
-      {err && <p className="text-xs text-red-400">{err}</p>}
+      {err && <p role="alert" className="text-xs text-red-400">{err}</p>}
+      {loadError && (
+        <div role="alert" className="rounded-md border border-red-500/35 bg-red-500/10 px-4 py-3 text-xs text-red-400 flex flex-wrap items-center gap-3">
+          <span>{loadError} Existing keys may still be active.</span>
+          <button type="button" onClick={() => void loadKeys()} className="underline font-medium cursor-pointer min-h-8">
+            Retry
+          </button>
+        </div>
+      )}
 
       {/* One-Time Reveal Box */}
       {revealedKey && (
@@ -131,10 +203,14 @@ export function SettingsApiKeysTab() {
             </code>
             <button
               type="button"
-              onClick={() => {
-                navigator.clipboard.writeText(revealedKey);
-                setCopied(true);
-                setTimeout(() => setCopied(false), 1800);
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(revealedKey);
+                  setCopied(true);
+                  setTimeout(() => setCopied(false), 1800);
+                } catch {
+                  setErr("Could not copy automatically — select the key above and copy it manually before dismissing.");
+                }
               }}
               className="inline-flex items-center gap-1 h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-primary)] shrink-0"
             >
@@ -144,6 +220,18 @@ export function SettingsApiKeysTab() {
                 <Copy className="w-3.5 h-3.5" />
               )}
               <span>{copied ? "Copied" : "Copy"}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (window.confirm("Dismiss this key? It cannot be shown again — make sure you saved it.")) {
+                  setRevealedKey(null);
+                  setCopied(false);
+                }
+              }}
+              className="h-9 px-3 rounded-md border border-[var(--border-hairline)] text-xs text-[var(--text-muted)] shrink-0 cursor-pointer"
+            >
+              Dismiss
             </button>
           </div>
         </div>
@@ -163,6 +251,7 @@ export function SettingsApiKeysTab() {
               <input
                 type="text"
                 required
+                maxLength={120}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="GitHub Actions CI"
@@ -182,6 +271,7 @@ export function SettingsApiKeysTab() {
               >
                 <option value="full">Full Access (Deploy &amp; Storage)</option>
                 <option value="readonly">Read-Only (Projects &amp; DBs)</option>
+                <option value="custom">Custom scopes…</option>
               </select>
             </div>
             <div>
@@ -195,11 +285,39 @@ export function SettingsApiKeysTab() {
               >
                 <option value="30">30 days</option>
                 <option value="90">90 days</option>
-                <option value="365">1 year</option>
-                <option value="never">Never</option>
+                <option value="365">1 year (maximum)</option>
               </select>
             </div>
           </div>
+          {permissionMode === "custom" && (
+            <fieldset className="space-y-2">
+              <legend className="text-xs font-medium text-[var(--text-secondary)]">
+                Scopes for this key (least privilege wins)
+              </legend>
+              <div className="flex flex-wrap gap-2">
+                {ALL_SCOPES.map((scope) => (
+                  <label
+                    key={scope}
+                    className="inline-flex min-h-9 cursor-pointer items-center gap-2 rounded-md border border-[var(--border-hairline)] px-2.5 text-xs font-mono text-[var(--text-secondary)]"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={customScopes.includes(scope)}
+                      onChange={(e) =>
+                        setCustomScopes((prev) =>
+                          e.target.checked
+                            ? [...prev, scope]
+                            : prev.filter((x) => x !== scope),
+                        )
+                      }
+                      className="h-3.5 w-3.5 accent-[#10B981]"
+                    />
+                    {scope}
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+          )}
           <div className="flex items-center gap-2">
             <button
               type="submit"
@@ -219,25 +337,65 @@ export function SettingsApiKeysTab() {
         </form>
       )}
 
+      <div className="flex flex-wrap items-center gap-2">
+        <input
+          type="search"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Search keys by name, prefix or scope…"
+          aria-label="Search API keys"
+          className="h-9 min-w-[200px] flex-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-xs text-[var(--text-primary)]"
+        />
+        <select
+          value={sort}
+          onChange={(e) => setSort(e.target.value as typeof sort)}
+          aria-label="Sort API keys"
+          className="h-9 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)]"
+        >
+          <option value="newest">Newest first</option>
+          <option value="oldest">Oldest first</option>
+          <option value="expiry">Expiring soonest</option>
+        </select>
+        <button
+          type="button"
+          onClick={() => void loadKeys()}
+          className="semay-btn-secondary inline-flex h-9 items-center rounded-md px-3 text-xs font-medium cursor-pointer"
+        >
+          Refresh
+        </button>
+      </div>
+
       {/* Active Keys List */}
       <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden">
         {loading ? (
           <p className="p-6 text-xs text-[var(--text-muted)]">
             Loading API keys...
           </p>
-        ) : keys.length === 0 ? (
+        ) : keys.length === 0 && loadError ? (
           <div className="p-10 text-center space-y-2">
             <KeyRound className="w-6 h-6 mx-auto text-[var(--text-muted)]" />
             <p className="text-sm font-medium text-[var(--text-primary)]">
-              No active API keys
+              Couldn&apos;t load API keys
             </p>
             <p className="text-xs text-[var(--text-muted)]">
-              Create a scoped token to deploy from CI/CD pipelines.
+              Use Retry above — do not assume no keys exist.
+            </p>
+          </div>
+        ) : visibleKeys.length === 0 ? (
+          <div className="p-10 text-center space-y-2">
+            <KeyRound className="w-6 h-6 mx-auto text-[var(--text-muted)]" />
+            <p className="text-sm font-medium text-[var(--text-primary)]">
+              {keys.length === 0 ? "No active API keys" : "No keys match your search"}
+            </p>
+            <p className="text-xs text-[var(--text-muted)]">
+              {keys.length === 0
+                ? "Create a scoped token to deploy from CI/CD pipelines."
+                : "Try a different name, prefix or scope."}
             </p>
           </div>
         ) : (
           <div className="divide-y divide-[var(--border-hairline)]">
-            {keys.map((k) => (
+            {visibleKeys.map((k) => (
               <div
                 key={k.id}
                 className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-5 py-3.5 text-xs"
@@ -247,9 +405,20 @@ export function SettingsApiKeysTab() {
                     <span className="font-semibold text-[var(--text-primary)]">
                       {k.name}
                     </span>
-                    <code className="rounded bg-[var(--bg-canvas)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
+                    <code className="rounded bg-[var(--bg-canvas)] px-1.5 py-0.5 font-mono text-[12px] text-[var(--text-secondary)]">
                       {k.keyPrefix}••••
                     </code>
+                    {k.expiresAt &&
+                      (new Date(k.expiresAt).getTime() < Date.now() ? (
+                        <span className="rounded border border-red-500/35 bg-red-500/10 px-1.5 py-0.5 text-[12px] font-medium text-red-400">
+                          Expired
+                        </span>
+                      ) : new Date(k.expiresAt).getTime() - Date.now() <
+                        7 * 24 * 60 * 60 * 1000 ? (
+                        <span className="rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[12px] font-medium text-amber-400">
+                          Expires soon
+                        </span>
+                      ) : null)}
                   </div>
                   <p className="text-[var(--text-muted)]">
                     Scopes: {k.scopes.join(", ")} · Created{" "}
@@ -266,11 +435,12 @@ export function SettingsApiKeysTab() {
                 {canMutate && (
                   <button
                     type="button"
-                    onClick={() => handleRevoke(k.id)}
+                    disabled={revokingId === k.id}
+                    onClick={() => void handleRevoke(k.id, k.name)}
                     className="inline-flex items-center gap-1 rounded border border-red-500/30 px-2.5 py-1 text-xs text-red-400 hover:bg-red-500/10 shrink-0"
                   >
                     <Trash2 className="w-3 h-3" />
-                    <span>Revoke</span>
+                    <span>{revokingId === k.id ? "Revoking…" : "Revoke"}</span>
                   </button>
                 )}
               </div>

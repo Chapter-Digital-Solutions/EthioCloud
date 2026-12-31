@@ -8,7 +8,6 @@ import {
   CheckCircle2,
   ChevronRight,
   Clock,
-  Copy,
   Cpu,
   FileText,
   FolderOpen,
@@ -27,6 +26,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import Link from "next/link";
 import { ConsoleShell } from "../../components/console/ConsoleShell";
 import { PageContainer } from "../../components/console/PageContainer";
 import { PageHeader } from "../../components/console/PageHeader";
@@ -53,7 +53,6 @@ interface Volume {
   name: string;
   sizeGb: number;
   mountPath: string;
-  hostPath?: string | null;
   attachedTo?: string | null;
   createdAt: string;
   exists?: boolean;
@@ -69,6 +68,9 @@ interface Worker {
   command: string;
   status: string;
   restarts?: number;
+  restartCount?: number | null;
+  containerStatus?: string | null;
+  crashLooping?: boolean;
   createdAt: string;
   pid?: number | null;
 }
@@ -114,9 +116,9 @@ const TTL_PRESETS = [
 ];
 
 const inputCls =
-  "w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[#0EA5E9]/70 transition-colors";
+  "w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[#10B981]/70 transition-colors";
 const labelCls =
-  "block text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)] mb-1.5";
+  "block text-xs font-medium uppercase tracking-wider text-[var(--text-muted)] mb-1.5";
 const btnPrimary =
   "h-8 px-3 rounded-md semay-btn-primary text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed";
 const btnSecondary =
@@ -179,7 +181,7 @@ function StatusPill({ status }: { status: string }) {
       : status.charAt(0) + status.slice(1).toLowerCase();
   return (
     <span
-      className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-[11px] font-medium ${statusTone(status)}`}
+      className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-xs font-medium ${statusTone(status)}`}
     >
       {live ? (
         <span className="relative flex h-1.5 w-1.5">
@@ -207,6 +209,13 @@ function Modal({
   children: React.ReactNode;
   maxWidth?: string;
 }) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onClose]);
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div
@@ -231,7 +240,7 @@ function Modal({
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-white/5"
+            className="p-2.5 min-w-10 min-h-10 inline-flex items-center justify-center rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-white/5"
           >
             <X className="w-4 h-4" />
           </button>
@@ -254,6 +263,7 @@ export default function CloudComputePage() {
   const [statusFilter, setStatusFilter] = useState<"all" | "running" | "stopped">(
     "all",
   );
+  const [sort, setSort] = useState<"name" | "status">("name");
   const [page, setPage] = useState(1);
   const PAGE_SIZE = 10;
   const [createKind, setCreateKind] = useState<Tab | null>(null);
@@ -398,12 +408,21 @@ export default function CloudComputePage() {
     });
   }, [data.workers, searchQuery, statusFilter]);
 
-  const filteredItems =
-    tab === "pods"
-      ? filteredPods
-      : tab === "volumes"
-        ? filteredVolumes
-        : filteredWorkers;
+  const filteredItems = useMemo(() => {
+    const rows =
+      tab === "pods"
+        ? filteredPods
+        : tab === "volumes"
+          ? filteredVolumes
+          : filteredWorkers;
+    return [...rows].sort((a, b) =>
+      sort === "status"
+        ? String((a as { status?: string }).status || "").localeCompare(
+            String((b as { status?: string }).status || ""),
+          ) || a.name.localeCompare(b.name)
+        : a.name.localeCompare(b.name),
+    );
+  }, [tab, filteredPods, filteredVolumes, filteredWorkers, sort]);
 
   const totalPages = Math.max(1, Math.ceil(filteredItems.length / PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
@@ -414,7 +433,7 @@ export default function CloudComputePage() {
 
   useEffect(() => {
     setPage(1);
-  }, [tab, searchQuery, statusFilter]);
+  }, [tab, searchQuery, statusFilter, sort]);
 
   const counts: Record<Tab, string> = {
     pods: `${runningPods.length}/${data.pods.length}`,
@@ -450,13 +469,14 @@ export default function CloudComputePage() {
           <div className="flex items-start gap-2 rounded-lg border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-400">
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
             <span>{error}</span>
+            <button type="button" onClick={() => void load()} className="underline font-semibold cursor-pointer min-h-10 px-2">Retry</button>
           </div>
         )}
 
         {/* Overview stats */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           <StatTile
-            icon={<Box className="w-4 h-4 text-[#0EA5E9]" />}
+            icon={<Box className="w-4 h-4 text-[#10B981]" />}
             label="Running pods"
             value={`${runningPods.length}`}
             hint={`${data.pods.length} total`}
@@ -501,6 +521,7 @@ export default function CloudComputePage() {
                     key={t.key}
                     type="button"
                     onClick={() => setTab(t.key)}
+                    aria-pressed={active}
                     className={`inline-flex items-center gap-1.5 rounded-md px-3 h-8 text-xs font-medium transition-colors ${
                       active
                         ? "bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--border-hairline)]"
@@ -510,9 +531,9 @@ export default function CloudComputePage() {
                     <Icon className="w-3.5 h-3.5" />
                     <span>{t.label}</span>
                     <span
-                      className={`ml-0.5 rounded-full px-1.5 py-px text-[10px] font-mono ${
+                      className={`ml-0.5 rounded-full px-1.5 py-px text-xs font-mono ${
                         active
-                          ? "bg-[#0EA5E9]/15 text-[#0EA5E9]"
+                          ? "bg-[#10B981]/15 text-[#10B981]"
                           : "bg-white/5 text-[var(--text-muted)]"
                       }`}
                     >
@@ -543,7 +564,7 @@ export default function CloudComputePage() {
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search by name..."
                 aria-label="Search compute items"
-                className="h-8 w-full pl-8 pr-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[#0EA5E9]"
+                className="h-8 w-full pl-8 pr-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[#10B981]"
               />
             </div>
             <select
@@ -552,7 +573,7 @@ export default function CloudComputePage() {
                 setStatusFilter(e.target.value as "all" | "running" | "stopped")
               }
               aria-label="Filter by status"
-              className="h-8 px-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[#0EA5E9]"
+              className="h-8 px-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[#10B981]"
             >
               <option value="all">All</option>
               <option value="running">
@@ -562,12 +583,21 @@ export default function CloudComputePage() {
                 {tab === "volumes" ? "Free" : "Stopped / expired"}
               </option>
             </select>
-            <span className="text-[11px] text-[var(--text-muted)] ml-auto">
+            <select
+              value={sort}
+              onChange={(e) => setSort(e.target.value as typeof sort)}
+              aria-label="Sort compute items"
+              className="h-8 px-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[#10B981]"
+            >
+              <option value="name">Name A–Z</option>
+              <option value="status">Status</option>
+            </select>
+            <span className="text-xs text-[var(--text-muted)] ml-auto">
               {filteredItems.length} shown
             </span>
           </div>
           <div className="px-4 sm:px-5 py-2.5 border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)]/40">
-            <p className="flex items-start gap-2 text-[11px] text-[var(--text-muted)]">
+            <p className="flex items-start gap-2 text-xs text-[var(--text-muted)]">
               <Info className="w-3.5 h-3.5 shrink-0 mt-px" />
               {tab === "pods" && (
                 <span>
@@ -584,9 +614,12 @@ export default function CloudComputePage() {
               )}
               {tab === "workers" && (
                 <span>
-                  Always-on containers. Each worker checks out your project code
-                  into <code className="font-mono">/app</code> and runs your
-                  command. It keeps running with no visitors.
+                  Always-on containers (not scheduled jobs — for cron, use
+                  Pipelines). Each worker checks out your project code into{" "}
+                  <code className="font-mono">/app</code>, receives the
+                  project&apos;s environment variables, joins the
+                  project&apos;s private network, and runs your command as a
+                  non-root user. It keeps running with no visitors.
                 </span>
               )}
             </p>
@@ -629,7 +662,7 @@ export default function CloudComputePage() {
                   <ItemRow
                     key={pod.id}
                     icon={
-                      <div className="w-9 h-9 rounded-lg border border-[#0EA5E9]/25 bg-[#0EA5E9]/10 flex items-center justify-center text-[#0EA5E9]">
+                      <div className="w-9 h-9 rounded-lg border border-[#10B981]/25 bg-[#10B981]/10 flex items-center justify-center text-[#10B981]">
                         <Box className="w-4 h-4" />
                       </div>
                     }
@@ -646,7 +679,7 @@ export default function CloudComputePage() {
                         <span
                           className={
                             status === "RUNNING"
-                              ? "text-[#0EA5E9]"
+                              ? "text-[#10B981]"
                               : "text-[var(--text-muted)]"
                           }
                         >
@@ -701,7 +734,7 @@ export default function CloudComputePage() {
                     }
                     title={volume.name}
                     status={
-                      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[11px] text-[var(--text-muted)]">
+                      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-xs text-[var(--text-muted)]">
                         <span
                           className={`h-1.5 w-1.5 rounded-full ${volume.exists ? "bg-[#10B981]" : "bg-rose-400"}`}
                         />
@@ -725,7 +758,7 @@ export default function CloudComputePage() {
                               style={{ width: `${Math.max(percent, percent > 0 ? 3 : 0)}%` }}
                             />
                           </span>
-                          <span className="text-[10px] font-mono text-[var(--text-muted)]">
+                          <span className="text-xs font-mono text-[var(--text-muted)]">
                             {volume.sizeGb} GB
                           </span>
                         </span>
@@ -743,7 +776,7 @@ export default function CloudComputePage() {
               emptyTitle={data.workers.length === 0 ? "No workers yet" : "No workers match"}
               emptyText={
                 data.workers.length === 0
-                  ? "Start a background worker to run code from a project non-stop, like email queues or scheduled jobs."
+                  ? "Start a background worker to run code from a project non-stop, like email queues. For scheduled jobs, use Pipelines."
                   : "Try a different search or filter."
               }
               emptyAction={
@@ -779,6 +812,23 @@ export default function CloudComputePage() {
                       </span>
                       <Dot />
                       <span>Started {formatRelativeTime(worker.createdAt)}</span>
+                      {typeof worker.restartCount === "number" &&
+                        worker.restartCount > 0 && (
+                          <>
+                            <Dot />
+                            <span
+                              className={
+                                worker.crashLooping
+                                  ? "text-rose-400 font-semibold"
+                                  : undefined
+                              }
+                            >
+                              {worker.crashLooping
+                                ? `Crash-looping (${worker.restartCount} restarts) — check logs`
+                                : `${worker.restartCount} restart${worker.restartCount === 1 ? "" : "s"}`}
+                            </span>
+                          </>
+                        )}
                     </>
                   }
                   onOpen={() => setDrawer({ kind: "workers", id: worker.id })}
@@ -788,7 +838,7 @@ export default function CloudComputePage() {
           )}
           {filteredItems.length > PAGE_SIZE && (
             <div className="flex items-center justify-between gap-3 px-4 sm:px-5 py-3 border-t border-[var(--border-hairline)] bg-[var(--bg-canvas)]/40">
-              <span className="text-[11px] text-[var(--text-muted)]">
+              <span className="text-xs text-[var(--text-muted)]">
                 Page {currentPage} of {totalPages} · {filteredItems.length} items
               </span>
               <div className="flex items-center gap-2">
@@ -813,7 +863,7 @@ export default function CloudComputePage() {
           )}
         </div>
 
-        <p className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+        <p className="flex items-center gap-1.5 text-xs text-[var(--text-muted)]">
           <Activity className="w-3.5 h-3.5" />
           Status refreshes every few seconds.
         </p>
@@ -907,6 +957,7 @@ export default function CloudComputePage() {
 
       {toast && (
         <div
+          role={toast.ok ? "status" : "alert"}
           className={`fixed bottom-5 right-5 z-[60] flex items-start gap-2 rounded-lg border px-4 py-3 text-xs shadow-2xl max-w-sm ${
             toast.ok
               ? "border-[#10B981]/35 bg-[#0B1F19] text-[#A7F3D0]"
@@ -946,7 +997,7 @@ function StatTile({
         <span className="w-7 h-7 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] flex items-center justify-center">
           {icon}
         </span>
-        <span className="text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+        <span className="text-xs uppercase tracking-wider text-[var(--text-muted)]">
           {label}
         </span>
       </div>
@@ -956,12 +1007,12 @@ function StatTile({
       {typeof bar === "number" && (
         <div className="h-1 rounded-full bg-white/8 overflow-hidden">
           <div
-            className={`h-full rounded-full ${barClass || "bg-[#0EA5E9]"}`}
+            className={`h-full rounded-full ${barClass || "bg-[#10B981]"}`}
             style={{ width: `${Math.max(bar, bar > 0 ? 3 : 0)}%` }}
           />
         </div>
       )}
-      <p className="text-[11px] text-[var(--text-muted)]">{hint}</p>
+      <p className="text-xs text-[var(--text-muted)]">{hint}</p>
     </div>
   );
 }
@@ -1021,7 +1072,7 @@ function ItemRow({
     <button
       type="button"
       onClick={onOpen}
-      className="group w-full text-left flex items-center gap-3.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/60 hover:bg-[var(--bg-canvas)] hover:border-[#0EA5E9]/45 transition-colors px-3.5 py-3"
+      className="group w-full text-left flex items-center gap-3.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/60 hover:bg-[var(--bg-canvas)] hover:border-[#10B981]/45 transition-colors px-3.5 py-3"
     >
       {icon}
       <div className="min-w-0 flex-1">
@@ -1031,11 +1082,11 @@ function ItemRow({
           </span>
           {status}
         </div>
-        <div className="flex items-center gap-2 flex-wrap text-[11px] text-[var(--text-muted)] mt-1.5">
+        <div className="flex items-center gap-2 flex-wrap text-xs text-[var(--text-muted)] mt-1.5">
           {meta}
         </div>
       </div>
-      <ChevronRight className="w-4 h-4 shrink-0 text-[var(--text-muted)] group-hover:text-[#0EA5E9] group-hover:translate-x-0.5 transition-all" />
+      <ChevronRight className="w-4 h-4 shrink-0 text-[var(--text-muted)] group-hover:text-[#10B981] group-hover:translate-x-0.5 transition-all" />
     </button>
   );
 }
@@ -1104,13 +1155,29 @@ function CreateModal({
         });
         onCreated("pods", podName.trim());
       } else if (kind === "volumes") {
+        const size = Number(sizeGb);
+        if (!Number.isFinite(size) || size < 1 || size > 500) {
+          setLocalError("Volume size must be between 1 and 500 GB.");
+          setBusy(false);
+          return;
+        }
+        if (!mountPath.trim().startsWith("/")) {
+          setLocalError("Mount path must be an absolute path like /data.");
+          setBusy(false);
+          return;
+        }
         await api.post("/platform/compute/volumes", {
           name: volName.trim(),
-          sizeGb: Number(sizeGb) || 10,
-          mountPath: mountPath.trim() || "/data",
+          sizeGb: size,
+          mountPath: mountPath.trim(),
         });
         onCreated("volumes", volName.trim());
       } else {
+        if (!projectId) {
+          setLocalError("Create a project first — a worker runs one project's code.");
+          setBusy(false);
+          return;
+        }
         await api.post("/platform/compute/workers", {
           projectId,
           name: workerName.trim(),
@@ -1199,17 +1266,18 @@ function CreateModal({
                   placeholder="node:20-alpine"
                   className={`${inputCls} font-mono`}
                 />
-                <p className="text-[11px] text-[var(--text-muted)] mt-1.5">
-                  Must be a valid Docker image name. Docker pulls it if it is not
-                  on the machine.
+                <p className="text-xs text-[var(--text-muted)] mt-1.5">
+                  Official runtime images only (node, python, php, golang,
+                  ruby, rust, alpine, ubuntu, debian, busybox, bun, deno,
+                  temurin, dotnet). Arbitrary registry images are rejected.
                 </p>
               </div>
             )}
-            <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-3 text-[11px] text-[var(--text-muted)] leading-relaxed">
+            <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-3 text-xs text-[var(--text-muted)] leading-relaxed">
               Fixed size: <span className="text-[var(--text-primary)]">0.5 CPU</span>{" "}
-              and <span className="text-[var(--text-primary)]">512 MB RAM</span>.
-              When the time ends, the container is removed and the pod shows as
-              expired.
+              and <span className="text-[var(--text-primary)]">512 MB RAM</span>,
+              no outbound network. When the time ends, the container is
+              removed and the pod shows as expired.
             </div>
           </>
         )}
@@ -1263,9 +1331,10 @@ function CreateModal({
                 />
               </div>
             </div>
-            <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
-              The folder is created on the host disk right away. Size is 1–500 GB
-              (shown as the volume quota).
+            <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+              The folder is created on the server disk right away. Size
+              (1–500 GB) is the declared quota used for usage reporting; it
+              is not a hard disk cap, so keep an eye on actual usage.
             </p>
           </>
         )}
@@ -1283,6 +1352,7 @@ function CreateModal({
                 className={inputCls}
                 required
               >
+                {projects.length === 0 && <option value="">No projects yet</option>}
                 {projects.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name}
@@ -1291,8 +1361,15 @@ function CreateModal({
                   </option>
                 ))}
               </select>
+              {projects.length === 0 && (
+                <p className="text-xs text-amber-400 mt-1.5">
+                  No projects in this workspace.{" "}
+                  <Link href="/new" className="underline font-semibold">Create one first</Link>{" "}
+                  — a worker runs that project&apos;s code.
+                </p>
+              )}
               {selectedProject && !selectedProject.repositoryUrl && (
-                <p className="flex items-start gap-1.5 text-[11px] text-amber-400 mt-1.5">
+                <p className="flex items-start gap-1.5 text-xs text-amber-400 mt-1.5">
                   <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-px" />
                   This project has no Git repository. The worker will run in an
                   empty /app folder.
@@ -1351,7 +1428,7 @@ function CreateModal({
                 placeholder="npm start"
                 className={`${inputCls} font-mono`}
               />
-              <p className="text-[11px] text-[var(--text-muted)] mt-1.5">
+              <p className="text-xs text-[var(--text-muted)] mt-1.5">
                 Runs with <code className="font-mono">sh -c</code> inside the
                 container, in the project folder <code className="font-mono">/app</code>.
                 The file you name must exist in your project (for example
@@ -1360,7 +1437,7 @@ function CreateModal({
                 <code className="font-mono"> python main.py</code>).
               </p>
             </div>
-            <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-3 text-[11px] text-[var(--text-muted)] leading-relaxed">
+            <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-3 text-xs text-[var(--text-muted)] leading-relaxed">
               Fixed size: <span className="text-[var(--text-primary)]">0.5 CPU</span>{" "}
               and <span className="text-[var(--text-primary)]">512 MB RAM</span>.
               Restart rule is <code className="font-mono">unless-stopped</code>, so
@@ -1443,8 +1520,8 @@ function DetailDrawer({
     if (selected.kind === "pods") {
       const status = effectiveStatus(selected.pod, now);
       return {
-        icon: <Box className="w-4 h-4 text-[#0EA5E9]" />,
-        iconClass: "border-[#0EA5E9]/25 bg-[#0EA5E9]/10",
+        icon: <Box className="w-4 h-4 text-[#10B981]" />,
+        iconClass: "border-[#10B981]/25 bg-[#10B981]/10",
         kindLabel: "Cloud Pod",
         name: selected.pod.name,
         status: <StatusPill status={status} />,
@@ -1457,7 +1534,7 @@ function DetailDrawer({
         kindLabel: "Persistent Volume",
         name: selected.volume.name,
         status: (
-          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[11px] text-[var(--text-muted)]">
+          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-xs text-[var(--text-muted)]">
             <span
               className={`h-1.5 w-1.5 rounded-full ${selected.volume.exists ? "bg-[#10B981]" : "bg-rose-400"}`}
             />
@@ -1490,7 +1567,7 @@ function DetailDrawer({
               {header.icon}
             </div>
             <div className="min-w-0">
-              <p className="text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+              <p className="text-xs uppercase tracking-wider text-[var(--text-muted)]">
                 {header.kindLabel}
               </p>
               <div className="flex items-center gap-2 flex-wrap">
@@ -1563,7 +1640,7 @@ function Fact({
 }) {
   return (
     <div className="min-w-0">
-      <p className="text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+      <p className="text-xs uppercase tracking-wider text-[var(--text-muted)]">
         {label}
       </p>
       <p
@@ -1585,7 +1662,7 @@ function LogBlock({
   placeholder: string;
 }) {
   return (
-    <pre className="rounded-lg border border-[var(--border-hairline)] bg-black/45 px-3.5 py-3 text-[11px] leading-relaxed font-mono text-[var(--text-secondary)] whitespace-pre-wrap break-words max-h-64 overflow-y-auto min-h-[76px]">
+    <pre className="rounded-lg border border-[var(--border-hairline)] bg-black/45 px-3.5 py-3 text-xs leading-relaxed font-mono text-[var(--text-secondary)] whitespace-pre-wrap break-words max-h-64 overflow-y-auto min-h-[76px]">
       {loading ? "Loading…" : text || placeholder}
     </pre>
   );
@@ -1692,17 +1769,17 @@ function PodDetail({
       <section className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 space-y-3">
         <div className="flex items-center justify-between gap-2">
           <h3 className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
-            <Timer className="w-3.5 h-3.5 text-[#0EA5E9]" />
+            <Timer className="w-3.5 h-3.5 text-[#10B981]" />
             Time left
           </h3>
           <span
-            className={`text-xs font-mono ${running ? "text-[#0EA5E9]" : "text-[var(--text-muted)]"}`}
+            className={`text-xs font-mono ${running ? "text-[#10B981]" : "text-[var(--text-muted)]"}`}
           >
             {formatCountdown(pod.expiresAt, now)}
           </span>
         </div>
         <p
-          className="text-[11px] text-[var(--text-muted)]"
+          className="text-xs text-[var(--text-muted)]"
           title={formatFullDate(pod.expiresAt)}
         >
           Expires {formatFullDate(pod.expiresAt)}. Docker removes the container
@@ -1729,7 +1806,7 @@ function PodDetail({
           </div>
         )}
         {!running && (
-          <p className="text-[11px] text-amber-400/90">
+          <p className="text-xs text-amber-400/90">
             This pod is no longer running. Launch a new pod to run commands again.
           </p>
         )}
@@ -1738,10 +1815,10 @@ function PodDetail({
       <section className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 space-y-3">
         <div className="flex items-center justify-between gap-2">
           <h3 className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
-            <SquareTerminal className="w-3.5 h-3.5 text-[#0EA5E9]" />
+            <SquareTerminal className="w-3.5 h-3.5 text-[#10B981]" />
             Run a command
           </h3>
-          <span className="text-[10px] font-mono text-[var(--text-muted)]">
+          <span className="text-xs font-mono text-[var(--text-muted)]">
             sh -c · 20s limit
           </span>
         </div>
@@ -1770,7 +1847,7 @@ function PodDetail({
             </button>
           </form>
         ) : (
-          <p className="text-[11px] text-[var(--text-muted)]">
+          <p className="text-xs text-[var(--text-muted)]">
             Your role cannot run commands in this workspace.
           </p>
         )}
@@ -1782,23 +1859,23 @@ function PodDetail({
                 className="rounded-lg border border-[var(--border-hairline)] bg-black/45 overflow-hidden"
               >
                 <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-b border-[var(--border-hairline)] bg-white/[0.02]">
-                  <span className="font-mono text-[11px] text-[var(--text-secondary)] truncate">
+                  <span className="font-mono text-xs text-[var(--text-secondary)] truncate">
                     $ {h.command}
                   </span>
                   <span
-                    className={`text-[10px] font-mono shrink-0 ${h.exitCode === 0 ? "text-[#10B981]" : "text-rose-400"}`}
+                    className={`text-xs font-mono shrink-0 ${h.exitCode === 0 ? "text-[#10B981]" : "text-rose-400"}`}
                   >
                     exit {h.exitCode}
                   </span>
                 </div>
-                <pre className="px-3.5 py-2.5 text-[11px] leading-relaxed font-mono text-[var(--text-secondary)] whitespace-pre-wrap break-words max-h-52 overflow-y-auto">
+                <pre className="px-3.5 py-2.5 text-xs leading-relaxed font-mono text-[var(--text-secondary)] whitespace-pre-wrap break-words max-h-52 overflow-y-auto">
                   {h.output}
                 </pre>
               </div>
             ))}
           </div>
         ) : (
-          <p className="text-[11px] text-[var(--text-muted)]">
+          <p className="text-xs text-[var(--text-muted)]">
             Output appears here. Try <code className="font-mono">ls -la</code>,{" "}
             <code className="font-mono">node -v</code>, or{" "}
             <code className="font-mono">echo hello</code>.
@@ -1809,7 +1886,7 @@ function PodDetail({
       <section className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 space-y-3">
         <div className="flex items-center justify-between gap-2">
           <h3 className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
-            <ScrollText className="w-3.5 h-3.5 text-[#0EA5E9]" />
+            <ScrollText className="w-3.5 h-3.5 text-[#10B981]" />
             Container logs
           </h3>
           <button
@@ -1841,7 +1918,7 @@ function PodDetail({
             <p className="text-xs font-medium text-[var(--text-primary)]">
               Remove this pod record
             </p>
-            <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+            <p className="text-xs text-[var(--text-muted)] mt-0.5">
               Stops the container if it still runs, then deletes the record.
             </p>
           </div>
@@ -1883,7 +1960,6 @@ function VolumeDetail({
   const [filesError, setFilesError] = useState("");
   const [exists, setExists] = useState(volume.exists !== false);
   const [usageBytes, setUsageBytes] = useState(volume.usageBytes || 0);
-  const [copied, setCopied] = useState(false);
   const [attachTarget, setAttachTarget] = useState("");
   const [attaching, setAttaching] = useState(false);
   const [detaching, setDetaching] = useState(false);
@@ -1963,17 +2039,6 @@ function VolumeDetail({
       ? Math.min(100, (usageBytes / (volume.sizeGb * 1024 ** 3)) * 100)
       : 0;
 
-  const copyPath = async () => {
-    if (!volume.hostPath) return;
-    try {
-      await navigator.clipboard.writeText(volume.hostPath);
-      setCopied(true);
-      onToast("Host path copied.");
-      setTimeout(() => setCopied(false), 1800);
-    } catch {
-      onError("Could not copy the path.");
-    }
-  };
 
   return (
     <>
@@ -1993,7 +2058,7 @@ function VolumeDetail({
           <h3 className="text-xs font-semibold text-[var(--text-primary)]">
             Disk usage
           </h3>
-          <span className="text-[11px] font-mono text-[var(--text-muted)]">
+          <span className="text-xs font-mono text-[var(--text-muted)]">
             {formatBytes(usageBytes)} / {volume.sizeGb} GB
           </span>
         </div>
@@ -2003,37 +2068,13 @@ function VolumeDetail({
             style={{ width: `${Math.max(percent, percent > 0 ? 2 : 0)}%` }}
           />
         </div>
-        <p className="text-[11px] text-[var(--text-muted)]">
+        <p className="text-xs text-[var(--text-muted)]">
           {percent < 0.1 && usageBytes > 0
             ? "Less than 0.1% of the quota is used."
             : `${percent.toFixed(1)}% of the quota is used on the host disk.`}
         </p>
       </section>
 
-      <section className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <h3 className="text-xs font-semibold text-[var(--text-primary)]">
-            Host folder
-          </h3>
-          {volume.hostPath && (
-            <button
-              type="button"
-              className={btnSecondary}
-              onClick={copyPath}
-            >
-              {copied ? (
-                <CheckCircle2 className="w-3 h-3 text-[#10B981]" />
-              ) : (
-                <Copy className="w-3 h-3" />
-              )}
-              <span>{copied ? "Copied" : "Copy path"}</span>
-            </button>
-          )}
-        </div>
-        <p className="font-mono text-[11px] text-[var(--text-secondary)] break-all bg-black/35 rounded-md border border-[var(--border-hairline)] px-3 py-2.5">
-          {volume.hostPath || "Not created on disk yet"}
-        </p>
-      </section>
 
       <section className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 space-y-3">
         <div className="flex items-center justify-between gap-2">
@@ -2062,12 +2103,12 @@ function VolumeDetail({
             <div className="h-8 rounded-md bg-white/5 animate-pulse" />
           </div>
         ) : !exists ? (
-          <p className="text-[11px] text-amber-400/90">
+          <p className="text-xs text-amber-400/90">
             The folder is missing on the host disk. It may have been removed
             manually.
           </p>
         ) : files.length === 0 ? (
-          <p className="text-[11px] text-[var(--text-muted)]">
+          <p className="text-xs text-[var(--text-muted)]">
             This folder is empty. Files placed in the host folder or written by a
             container mounted here appear in this list.
           </p>
@@ -2084,12 +2125,12 @@ function VolumeDetail({
                   <FileText className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
                 )}
                 <span
-                  className="font-mono text-[11px] text-[var(--text-secondary)] truncate flex-1"
+                  className="font-mono text-xs text-[var(--text-secondary)] truncate flex-1"
                   title={f.path}
                 >
                   {f.path}
                 </span>
-                <span className="text-[10px] font-mono text-[var(--text-muted)] shrink-0">
+                <span className="text-xs font-mono text-[var(--text-muted)] shrink-0">
                   {f.isDir ? "folder" : formatBytes(f.size)}
                 </span>
               </li>
@@ -2105,7 +2146,7 @@ function VolumeDetail({
           </h3>
           {volume.attachedTo ? (
             <div className="flex items-center justify-between gap-3">
-              <p className="font-mono text-[11px] text-emerald-400 truncate">
+              <p className="font-mono text-xs text-emerald-400 truncate">
                 Mounted to {volume.attachedTo}
               </p>
               <button
@@ -2160,7 +2201,7 @@ function VolumeDetail({
               </button>
             </div>
           ) : (
-            <p className="text-[11px] text-[var(--text-muted)]">
+            <p className="text-xs text-[var(--text-muted)]">
               Launch a pod or worker, or create a project, to attach this volume.
             </p>
           )}
@@ -2173,7 +2214,7 @@ function VolumeDetail({
             <p className="text-xs font-medium text-[var(--text-primary)]">
               Delete volume and files
             </p>
-            <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+            <p className="text-xs text-[var(--text-muted)] mt-0.5">
               This removes the folder from the host disk forever.
             </p>
           </div>
@@ -2296,14 +2337,14 @@ function WorkerDetail({
           loading={logsBusy}
           placeholder="No logs yet. Start the worker, then refresh."
         />
-        <p className="text-[11px] text-[var(--text-muted)]">
+        <p className="text-xs text-[var(--text-muted)]">
           Shows the last 200 lines from{" "}
           <code className="font-mono">docker logs semay-worker-{worker.id.slice(0, 8)}…</code>.
           Restart works only if the container still exists on this machine.
         </p>
       </section>
 
-      <div className="flex items-start gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-4 py-3 text-[11px] text-[var(--text-muted)] leading-relaxed">
+      <div className="flex items-start gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-4 py-3 text-xs text-[var(--text-muted)] leading-relaxed">
         <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
         <span>
           Commands run inside <code className="font-mono">/app</code> with your
@@ -2317,7 +2358,7 @@ function WorkerDetail({
             <p className="text-xs font-medium text-[var(--text-primary)]">
               Stop and delete this worker
             </p>
-            <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+            <p className="text-xs text-[var(--text-muted)] mt-0.5">
               Stops the container and removes its copied code.
             </p>
           </div>

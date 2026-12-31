@@ -224,14 +224,14 @@ describe('DomainsService & ProxyService (Domains, SSL Modes, Redirects)', () => 
       customDomain: {
         findUnique: jest
           .fn()
-          .mockResolvedValue({ id: 'existing', domain: 'api.semay.et' }),
+          .mockResolvedValue({ id: 'existing', domain: 'api.myshop.com' }),
       },
     } as any;
 
     const svc = new DomainsService(mockPrisma, new ProxyService());
-    await expect(svc.addDomain('u1', 'proj-1', 'api.semay.et')).rejects.toThrow(
-      ConflictException,
-    );
+    await expect(
+      svc.addDomain('u1', 'proj-1', 'api.myshop.com'),
+    ).rejects.toThrow(ConflictException);
   });
 
   it('sets sslStatus to PROVISIONING when public domain TLS cert is not yet active, and SECURED only when active', async () => {

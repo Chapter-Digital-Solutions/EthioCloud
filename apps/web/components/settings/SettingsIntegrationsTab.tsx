@@ -2,7 +2,8 @@
 
 import { useState, FormEvent } from "react";
 import { Bell, GitBranch, ExternalLink, Unlink } from "lucide-react";
-import { api } from "../../lib/api";
+import { api, getApiErrorMessage } from "../../lib/api";
+import { useLanguage } from "../../lib/i18n";
 import type { SettingsOrg, SettingsProfile } from "./SettingsGeneralTab";
 
 const API_URL =
@@ -23,6 +24,7 @@ export function SettingsIntegrationsTab({
   activeOrg: SettingsOrg | null;
   onRefresh: () => Promise<void>;
 }) {
+  const { t } = useLanguage();
   const githubConnected = profile.linkedProviders.includes("GITHUB");
   const [disconnecting, setDisconnecting] = useState(false);
 
@@ -37,6 +39,14 @@ export function SettingsIntegrationsTab({
   const isOwner = activeOrg?.role === "OWNER";
 
   const handleDisconnectGitHub = async () => {
+    if (disconnecting) return;
+    if (
+      !window.confirm(
+        "Disconnect GitHub? Semay will no longer list your repositories or receive push webhooks until you reconnect.",
+      )
+    ) {
+      return;
+    }
     setDisconnecting(true);
     setErr("");
     setMsg("");
@@ -45,7 +55,7 @@ export function SettingsIntegrationsTab({
       setMsg("GitHub account disconnected.");
       await onRefresh();
     } catch (e: any) {
-      setErr(e?.response?.data?.message || "Failed to disconnect GitHub.");
+      setErr(getApiErrorMessage(e, "Failed to disconnect GitHub."));
     } finally {
       setDisconnecting(false);
     }
@@ -62,18 +72,42 @@ export function SettingsIntegrationsTab({
   const handleSaveWebhook = async (e: FormEvent) => {
     e.preventDefault();
     if (!activeOrg) return;
+    const url = webhookUrl.trim();
+    if (url) {
+      let parsed: URL;
+      try {
+        parsed = new URL(url);
+      } catch {
+        setErr("Webhook URL is not a valid URL.");
+        return;
+      }
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+        setErr("Webhook URL must start with https:// (or http://).");
+        return;
+      }
+      if (webhookEvents.length === 0) {
+        setErr(
+          "Pick at least one trigger event — with none selected the server would send every event.",
+        );
+        return;
+      }
+    }
     setSavingWebhook(true);
     setMsg("");
     setErr("");
     try {
       await api.patch(`/organizations/${activeOrg.id}`, {
-        webhookUrl: webhookUrl.trim() || null,
+        webhookUrl: url || null,
         webhookEvents,
       });
-      setMsg("Notification webhook settings saved.");
+      setMsg(
+        url
+          ? "Notification webhook settings saved."
+          : "Webhook cleared — no notifications will be sent.",
+      );
       await onRefresh();
     } catch (e: any) {
-      setErr(e?.response?.data?.message || "Failed to save webhook settings.");
+      setErr(getApiErrorMessage(e, "Failed to save webhook settings."));
     } finally {
       setSavingWebhook(false);
     }
@@ -81,16 +115,16 @@ export function SettingsIntegrationsTab({
 
   return (
     <div className="space-y-6">
-      {err && <p className="text-xs text-red-400">{err}</p>}
+      {err && <p role="alert" className="text-xs text-red-400">{err}</p>}
       {msg && <p className="text-xs text-emerald-400">{msg}</p>}
 
       {/* GitHub Connection Card */}
       <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
-            <GitBranch className="w-4 h-4 text-[#0EA5E9]" />
+            <GitBranch className="w-4 h-4 text-[#10B981]" />
             <h2 className="font-display text-base font-semibold text-[var(--text-primary)]">
-              GitHub Integration
+              {t("settings.githubIntegration")}
             </h2>
           </div>
           <span
@@ -109,6 +143,8 @@ export function SettingsIntegrationsTab({
         <p className="text-xs text-[var(--text-secondary)]">
           Authorize Semay to list repositories, detect frameworks, and
           listen for Git push / PR preview webhooks.
+          {githubConnected &&
+            " Reconnecting re-runs GitHub authorization (e.g. after revoking access on GitHub)."}
         </p>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -118,9 +154,7 @@ export function SettingsIntegrationsTab({
           >
             <ExternalLink className="w-3.5 h-3.5" />
             <span>
-              {githubConnected
-                ? "Install / Configure GitHub App"
-                : "Connect GitHub"}
+              {githubConnected ? "Reconnect GitHub" : "Connect GitHub"}
             </span>
           </a>
 
@@ -142,9 +176,9 @@ export function SettingsIntegrationsTab({
       {activeOrg && (
         <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-4">
           <div className="flex items-center gap-2">
-            <Bell className="w-4 h-4 text-[#0EA5E9]" />
+            <Bell className="w-4 h-4 text-[#10B981]" />
             <h2 className="font-display text-base font-semibold text-[var(--text-primary)]">
-              Webhooks &amp; Notifications
+              {t("settings.webhooks")}
             </h2>
           </div>
           <p className="text-xs text-[var(--text-secondary)]">
@@ -162,7 +196,8 @@ export function SettingsIntegrationsTab({
                 disabled={!isOwner}
                 value={webhookUrl}
                 onChange={(e) => setWebhookUrl(e.target.value)}
-                placeholder="https://hooks.slack.com/services/..."
+                maxLength={2048}
+                placeholder="https://hooks.slack.com/services/... (leave empty to disable)"
                 className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-sm text-[var(--text-primary)] disabled:opacity-60"
               />
             </div>
@@ -189,6 +224,11 @@ export function SettingsIntegrationsTab({
               </div>
             </div>
 
+            {!isOwner && (
+              <p className="text-[12px] text-[var(--text-muted)]">
+                Only the workspace owner can change webhook settings.
+              </p>
+            )}
             {isOwner && (
               <button
                 type="submit"

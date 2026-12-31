@@ -40,7 +40,7 @@ export function buildInvoicePdfBuffer(data: InvoiceDocumentData): Buffer {
       font: 'F1',
       size: 10,
       y: 727,
-      text: 'Official Payment Receipt & Tax Invoice (Addis Ababa, Ethiopia)',
+      text: 'Payment Receipt (Addis Ababa, Ethiopia) - not a tax invoice',
     },
     { font: 'F2', size: 13, y: 690, text: `Invoice #${data.invoiceNumber}` },
     { font: 'F1', size: 10, y: 672, text: `Issued At: ${issuedStr}` },

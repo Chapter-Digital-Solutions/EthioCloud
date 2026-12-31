@@ -25,6 +25,7 @@ import {
   IsString,
   Matches,
   MinLength,
+  MaxLength,
 } from 'class-validator';
 import * as crypto from 'crypto';
 import { AuthService } from './auth.service';
@@ -113,6 +114,14 @@ class EnableTwoFactorDto {
   @IsNotEmpty()
   code: string;
 
+  @IsString()
+  @IsOptional()
+  password?: string;
+
+  @IsString()
+  @IsOptional()
+  currentCode?: string;
+
   @IsBoolean()
   @IsOptional()
   remember?: boolean;
@@ -125,12 +134,45 @@ class ChangePasswordDto {
 
   @IsString()
   @MinLength(8)
+  @MaxLength(128)
   @Matches(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/, {
     message:
       'Password must be at least 8 characters and include uppercase, lowercase, number, and special character',
   })
   @IsNotEmpty()
   newPassword: string;
+}
+
+class DeleteAccountDto {
+  @IsString()
+  @IsOptional()
+  confirm?: string;
+
+  @IsString()
+  @IsOptional()
+  password?: string;
+
+  @IsString()
+  @IsOptional()
+  code?: string;
+}
+
+class EmailChangeRequestDto {
+  @IsEmail() @IsNotEmpty() newEmail: string;
+  @IsString() @IsOptional() password?: string;
+  @IsString() @IsOptional() code?: string;
+}
+
+class EmailChangeConfirmDto {
+  @IsEmail() @IsNotEmpty() newEmail: string;
+  @IsString() @IsNotEmpty() @MaxLength(10) otp: string;
+}
+
+class NotificationPrefsDto {
+  @IsBoolean() @IsOptional() emailBilling?: boolean;
+  @IsBoolean() @IsOptional() emailSupport?: boolean;
+  @IsBoolean() @IsOptional() emailSecurity?: boolean;
+  @IsBoolean() @IsOptional() emailProduct?: boolean;
 }
 
 class DisableTwoFactorDto {
@@ -176,8 +218,11 @@ export class AuthController implements OnModuleDestroy {
 
   @UseGuards(AuthRateLimitGuard)
   @Get('verify')
-  async verify(@Query('token') token: string) {
-    const data = await this.authService.verifyEmail(token);
+  async verify(
+    @Query('token') token: string,
+    @Query('email') email?: string,
+  ) {
+    const data = await this.authService.verifyEmail(token, email);
     return {
       success: true,
       message: 'Email verified successfully',
@@ -189,12 +234,29 @@ export class AuthController implements OnModuleDestroy {
   @UseGuards(AuthRateLimitGuard)
   @HttpCode(HttpStatus.OK)
   @Post('verify-otp')
-  async verifyOtp(@Body() dto: VerifyOtpDto) {
-    const data = await this.authService.verifyOtp(dto.email, dto.otp);
+  async verifyOtp(
+    @Body() dto: VerifyOtpDto,
+    @Res({ passthrough: true }) res: any,
+  ) {
+    const data: any = await this.authService.verifyOtp(dto.email, dto.otp);
+    if (data?.requiresTwoFactor) {
+      return {
+        success: true,
+        message: 'Two-factor authentication required',
+        data: {
+          requiresTwoFactor: true,
+          twoFactorToken: data.twoFactorToken,
+        },
+        timestamp: new Date().toISOString(),
+      };
+    }
+    if (data?.access_token && data?.refresh_token) {
+      this.setAuthCookies(res, data.access_token, data.refresh_token);
+    }
     return {
       success: true,
       message: 'Email verified successfully',
-      data,
+      data: { user: data.user },
       timestamp: new Date().toISOString(),
     };
   }
@@ -388,19 +450,22 @@ export class AuthController implements OnModuleDestroy {
     };
   }
 
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, AuthRateLimitGuard)
   @Post('2fa/setup')
   async setupTwoFactor(@Request() req: any) {
     return this.authService.setupTwoFactor(req.user.id);
   }
 
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, AuthRateLimitGuard)
   @Post('2fa/enable')
   async enableTwoFactor(@Request() req: any, @Body() dto: EnableTwoFactorDto) {
-    return this.authService.enableTwoFactor(req.user.id, dto.secret, dto.code);
+    return this.authService.enableTwoFactor(req.user.id, dto.secret, dto.code, {
+      password: dto.password,
+      currentCode: dto.currentCode,
+    });
   }
 
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, AuthRateLimitGuard)
   @Post('2fa/disable')
   async disableTwoFactor(
     @Request() req: any,
@@ -412,7 +477,67 @@ export class AuthController implements OnModuleDestroy {
   @UseGuards(JwtAuthGuard)
   @Get('sessions')
   async listSessions(@Request() req: any) {
-    return this.authService.listSessions(req.user.id);
+    return this.authService.listSessions(req.user.id, req.user.sid);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('sessions/revoke-others')
+  async revokeOtherSessions(@Request() req: any) {
+    return this.authService.revokeOtherSessions(req.user.id, req.user.sid);
+  }
+
+  @UseGuards(JwtAuthGuard, AuthRateLimitGuard)
+  @HttpCode(HttpStatus.OK)
+  @Post('email/change')
+  async requestEmailChange(@Request() req: any, @Body() dto: EmailChangeRequestDto) {
+    return this.authService.requestEmailChange(req.user.id, dto.newEmail, {
+      password: dto.password,
+      code: dto.code,
+    });
+  }
+
+  @UseGuards(JwtAuthGuard, AuthRateLimitGuard)
+  @HttpCode(HttpStatus.OK)
+  @Post('email/change/confirm')
+  async confirmEmailChange(
+    @Request() req: any,
+    @Body() dto: EmailChangeConfirmDto,
+    @Res({ passthrough: true }) res: any,
+  ) {
+    const result = await this.authService.confirmEmailChange(req.user.id, dto.newEmail, dto.otp);
+    this.clearAuthCookies(res);
+    return result;
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Get('notification-preferences')
+  async getNotificationPreferences(@Request() req: any) {
+    return this.authService.getNotificationPreferences(req.user.id);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Patch('notification-preferences')
+  async updateNotificationPreferences(@Request() req: any, @Body() dto: NotificationPrefsDto) {
+    return this.authService.updateNotificationPreferences(req.user.id, dto as any);
+  }
+
+  @UseGuards(JwtAuthGuard, AuthRateLimitGuard)
+  @Get('account/export')
+  async exportAccountData(@Request() req: any, @Res() res: any) {
+    const data = await this.authService.exportAccountData(req.user.id);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      'attachment; filename="semay-account-export.json"',
+    );
+    res.send(JSON.stringify(data, null, 2));
+  }
+
+  @UseGuards(JwtAuthGuard, AuthRateLimitGuard)
+  @HttpCode(HttpStatus.OK)
+  @Post('2fa/backup-codes/regenerate')
+  async regenerateBackupCodes(@Request() req: any, @Body() dto?: DisableTwoFactorDto) {
+    return this.authService.regenerateBackupCodes(req.user.id, dto);
   }
 
   @UseGuards(JwtAuthGuard)
@@ -424,7 +549,7 @@ export class AuthController implements OnModuleDestroy {
     return this.authService.revokeSession(req.user.id, sessionId);
   }
 
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, AuthRateLimitGuard)
   @HttpCode(HttpStatus.OK)
   @Post('change-password')
   async changePassword(@Request() req: any, @Body() dto: ChangePasswordDto) {
@@ -455,13 +580,14 @@ export class AuthController implements OnModuleDestroy {
     };
   }
 
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, AuthRateLimitGuard)
   @Delete('account')
   async deleteAccount(
     @Request() req: any,
+    @Body() dto: DeleteAccountDto,
     @Res({ passthrough: true }) res: any,
   ) {
-    const result = await this.authService.deleteAccount(req.user.id);
+    const result = await this.authService.deleteAccount(req.user.id, dto);
     res.clearCookie('access_token', { path: '/' });
     res.clearCookie('refresh_token', { path: '/' });
     return {
@@ -506,7 +632,12 @@ export class AuthController implements OnModuleDestroy {
     res: any,
     provider: 'GOOGLE' | 'GITHUB',
   ) {
-    const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
+    const frontendUrl = (
+      process.env.FRONTEND_URL || 'http://localhost:3000'
+    )
+      .split(',')[0]
+      .trim()
+      .replace(/\/+$/, '');
     const linkToken = req?.cookies?.[OAUTH_LINK_COOKIE];
     res.clearCookie(OAUTH_LINK_COOKIE, { path: '/' });
 
@@ -596,7 +727,12 @@ export class AuthController implements OnModuleDestroy {
         timestamp: new Date().toISOString(),
       };
     }
-    this.setAuthCookies(res, data.access_token, data.refresh_token);
+    this.setAuthCookies(
+      res,
+      data.access_token,
+      data.refresh_token,
+      dto.remember !== false,
+    );
     return {
       success: true,
       message: 'OAuth login successful',

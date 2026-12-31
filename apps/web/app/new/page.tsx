@@ -26,6 +26,13 @@ import { api, clearClientSessionStorage } from "../../lib/api";
 import { ConsoleShell } from "../../components/console/ConsoleShell";
 import { PageContainer } from "../../components/console/PageContainer";
 import { PageHeader } from "../../components/console/PageHeader";
+import { useOrgRole } from "../../hooks/useOrgRole";
+import { getApiErrorMessage } from "../../lib/api";
+import {
+  PROJECT_NAME_RE,
+  slugifyProjectName,
+  isQuotaOrSpendError,
+} from "../../components/dashboard/shared";
 
 interface Repository {
   id: string;
@@ -119,6 +126,7 @@ const STARTER_TEMPLATES = [
 ] as const;
 
 export default function NewProject() {
+  const { canMutate } = useOrgRole();
   const [repos, setRepos] = useState<Repository[]>([]);
   const [isConnected, setIsConnected] = useState(false);
   const [needsReconnect, setNeedsReconnect] = useState(false);
@@ -168,6 +176,12 @@ export default function NewProject() {
   const [submitting, setSubmitting] = useState(false);
   const [deployingTemplate, setDeployingTemplate] = useState<string | null>(null);
   const [error, setError] = useState("");
+  const [quotaError, setQuotaError] = useState(false);
+  const [spendWarning, setSpendWarning] = useState("");
+  const [createdDbId, setCreatedDbId] = useState("");
+  const [templateName, setTemplateName] = useState("");
+  const [dbLoadError, setDbLoadError] = useState("");
+  const [detectNote, setDetectNote] = useState("");
 
   const loadRepos = async () => {
     const token = localStorage.getItem("user");
@@ -246,6 +260,23 @@ export default function NewProject() {
           }
         }
       })
+      .catch((err) => {
+        setDbLoadError(getApiErrorMessage(err, "Could not load existing databases."));
+      });
+    api
+      .get("/billing/spend-guard")
+      .then((res) => {
+        const g = res.data;
+        if (g?.status === "exceeded") {
+          setSpendWarning(
+            `Birr Spend Guard cap reached (${g.spentEtb?.toLocaleString()} / ${g.monthlyCapEtb?.toLocaleString()} ETB) — creating a new project will be blocked until the cap is raised or the period resets.`,
+          );
+        } else if (g?.status === "warning") {
+          setSpendWarning(
+            `Birr Spend Guard warning: ${g.spentEtb?.toLocaleString()} / ${g.monthlyCapEtb?.toLocaleString()} ETB spent this period.`,
+          );
+        }
+      })
       .catch(() => {});
   }, []);
 
@@ -273,6 +304,7 @@ export default function NewProject() {
       }
     } catch {
       setBranches([repo.defaultBranch || "main"]);
+      setDetectNote("Could not load branches — using the default branch. You can edit it below.");
     } finally {
       setLoadingBranches(false);
     }
@@ -291,7 +323,7 @@ export default function NewProject() {
         if (res.data.runtimeVersion) setRuntimeVersion(res.data.runtimeVersion);
       }
     } catch {
-      // fallback to manual framework selector
+      setDetectNote("Framework auto-detect failed for this repo — check the preset and build commands below before deploying.");
     } finally {
       setDetecting(false);
     }
@@ -307,8 +339,18 @@ export default function NewProject() {
       .replace(/\.git$/, "");
 
   const handleManualDetect = async () => {
-    if (!manualRepoUrl.trim()) return;
+    if (!manualRepoUrl.trim()) {
+      setError("Paste a repository URL first, e.g. owner/repository.");
+      return;
+    }
+    const cleanCheck = cleanRepoPath(manualRepoUrl);
+    if (!/^[^/\s]+\/[^/\s]+$/.test(cleanCheck)) {
+      setError("Framework auto-detect only works for GitHub repositories (owner/repository). For other public Git URLs, pick the framework preset and build commands manually below — deployment still works.");
+      return;
+    }
     setDetecting(true);
+    setError("");
+    setDetectNote("");
     try {
       const clean = cleanRepoPath(manualRepoUrl);
       const branchRes = await api.get(`/github/branches?repo=${encodeURIComponent(clean)}`);
@@ -325,9 +367,13 @@ export default function NewProject() {
         if (res.data.startCommand !== undefined) setStartCommand(res.data.startCommand);
         if (res.data.outputDirectory !== undefined) setOutputDir(res.data.outputDirectory);
         if (res.data.runtimeVersion) setRuntimeVersion(res.data.runtimeVersion);
+        setDetectNote(`Detected ${res.data.framework} — build settings filled in below. Check them before deploying.`);
+        if (!projectName.trim()) setProjectName(clean.split("/")[1] || "");
+      } else {
+        setDetectNote("Could not detect a framework automatically — pick the preset manually below.");
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      setError(getApiErrorMessage(err, "Could not inspect that repository. Check the URL is public and correct, or pick the framework manually."));
     } finally {
       setDetecting(false);
     }
@@ -348,6 +394,14 @@ export default function NewProject() {
   };
 
   const handleArchiveSelected = async (file: File | null) => {
+    if (file && !/\.zip$/i.test(file.name)) {
+      setError("Only .zip archives can be deployed this way.");
+      return;
+    }
+    if (file && file.size > 100 * 1024 * 1024) {
+      setError("That archive is larger than 100 MB.");
+      return;
+    }
     setArchiveFile(file);
     setArchiveDetectNote("");
     if (!file) return;
@@ -391,8 +445,20 @@ export default function NewProject() {
   };
 
   const addEnvVar = () => {
-    if (!newKey.trim() || !newValue.trim()) return;
-    setEnvVars([...envVars, { key: newKey.trim(), value: newValue.trim() }]);
+    if (!newKey.trim()) {
+      setError("Enter an env var key, then click Add. The value may be empty.");
+      return;
+    }
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(newKey.trim())) {
+      setError("Env var keys must start with a letter or underscore and contain only letters, numbers and underscores.");
+      return;
+    }
+    if (envVars.some((v) => v.key === newKey.trim())) {
+      setError(`${newKey.trim()} is already in the list — remove it first to change its value.`);
+      return;
+    }
+    setError("");
+    setEnvVars([...envVars, { key: newKey.trim(), value: newValue }]);
     setNewKey("");
     setNewValue("");
   };
@@ -401,25 +467,78 @@ export default function NewProject() {
     setEnvVars(envVars.filter((_, i) => i !== index));
   };
 
+  /** Resolve the manual source to a clone URL the backend accepts (public https). */
+  const manualGitUrl = (): string | null => {
+    const raw = manualRepoUrl.trim();
+    if (!raw) return null;
+    if (/^https:\/\//i.test(raw)) {
+      try {
+        const parsed = new URL(raw);
+        if (parsed.username || parsed.password) return null;
+        return raw.replace(/\/$/, "");
+      } catch {
+        return null;
+      }
+    }
+    const clean = cleanRepoPath(raw);
+    if (/^[^/\s]+\/[^/\s]+$/.test(clean)) return `https://github.com/${clean}`;
+    return null;
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!projectName.trim()) {
       setError("Project name is required.");
       return;
     }
+    if (!PROJECT_NAME_RE.test(projectName.trim())) {
+      const suggestion = slugifyProjectName(projectName);
+      setError(
+        `Project name becomes your subdomain, so it must be 2–63 lowercase letters, numbers, or hyphens.${suggestion && suggestion !== projectName.trim() ? ` Try "${suggestion}".` : ""}`,
+      );
+      return;
+    }
+    if (rootDir.trim().split("/").includes("..")) {
+      setError("Root directory cannot contain .. — use a subfolder inside the repo, e.g. apps/web.");
+      setShowBuildOverrides(true);
+      return;
+    }
     if (sourceMode === "archive" && !archiveFile) {
       setError("Please select a .zip archive file to deploy.");
+      return;
+    }
+    if (!canMutate) {
+      setError("Read-only viewers cannot create projects.");
+      return;
+    }
+    if (sourceMode === "github" && !selectedRepo) {
+      setError("Pick a GitHub repository on the left, switch to Git URL / ZIP, or deploy a starter template above. Deploying with no source would create an empty template project.");
+      return;
+    }
+    if (sourceMode === "manual" && !manualGitUrl()) {
+      setError("Enter a public Git repository: owner/repository, https://github.com/owner/repository, or any public https:// git URL. Private non-GitHub repos cannot be cloned.");
+      return;
+    }
+    const portNum = Number(port);
+    if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+      setError("App listening port must be a whole number between 1 and 65535 (open Build overrides to fix it).");
+      setShowBuildOverrides(true);
+      return;
+    }
+    if (dbMode === "existing" && !selectedDbId) {
+      setError("Choose an existing database, or switch the database option to None / Create New DB.");
+      return;
+    }
+    if (newKey.trim() || newValue.trim()) {
+      setError("You typed an env var but did not click Add — click Add to include it, or clear the fields.");
       return;
     }
     setSubmitting(true);
     setError("");
 
-    const manualClean = cleanRepoPath(manualRepoUrl);
     const repositoryUrl =
       sourceMode === "manual"
-        ? manualClean
-          ? `https://github.com/${manualClean}`
-          : undefined
+        ? manualGitUrl() || undefined
         : sourceMode === "github"
           ? selectedRepo?.url
           : undefined;
@@ -429,9 +548,10 @@ export default function NewProject() {
       .map((t) => t.trim().toLowerCase())
       .filter(Boolean);
 
+    setQuotaError(false);
+    let attachDbId = dbMode === "existing" ? selectedDbId : createdDbId;
     try {
-      let attachDbId = dbMode === "existing" ? selectedDbId : "";
-      if (dbMode === "new") {
+      if (dbMode === "new" && !createdDbId) {
         const dbRes = await api.post("/databases", {
           name: (newDbName.trim() || `${projectName.trim()}-db`).replace(/[^a-zA-Z0-9_-]/g, "_"),
           type: newDbType,
@@ -440,6 +560,9 @@ export default function NewProject() {
           ipWhitelist: "",
         });
         attachDbId = dbRes.data?.id ?? dbRes.data?.data?.id ?? "";
+        // Remember it: if project creation fails, a retry reuses this database
+        // instead of provisioning another orphan.
+        if (attachDbId) setCreatedDbId(attachDbId);
       }
 
       let res;
@@ -490,20 +613,41 @@ export default function NewProject() {
         });
       }
       const projectId = res.data?.id ?? res.data?.data?.id;
+      if (!projectId) {
+        setError("The API did not return a project id — check the Projects list before retrying, to avoid creating a duplicate.");
+        return;
+      }
       window.location.href = `/projects/${projectId}`;
     } catch (err: unknown) {
-      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
-        ?.message;
-      setError(msg || "Failed to create project.");
+      setQuotaError(isQuotaOrSpendError(err));
+      const base = getApiErrorMessage(err, "Failed to create project.");
+      setError(
+        attachDbId && dbMode === "new"
+          ? `${base} Note: the new database was already provisioned and will be reused if you retry — it is also listed under Databases.`
+          : base,
+      );
     } finally {
       setSubmitting(false);
     }
   };
 
   const handleDeployTemplate = async (tpl: (typeof STARTER_TEMPLATES)[number]) => {
+    const chosen = templateName.trim() || `${tpl.slug}-${Math.random().toString(36).slice(2, 6)}`;
+    if (!PROJECT_NAME_RE.test(chosen)) {
+      setError(`Template project name "${chosen}" must be 2–63 lowercase letters, numbers, or hyphens (it becomes your subdomain).`);
+      return;
+    }
+    if (
+      !window.confirm(
+        `Deploy the ${tpl.title} starter as "${chosen}"? This creates a real project (0.5 vCPU / 512 MB) and queues its first deployment — it counts against your plan quota and Birr Spend Guard.`,
+      )
+    ) {
+      return;
+    }
     setDeployingTemplate(tpl.id);
     setError("");
-    const uniqueName = `${tpl.slug}-${Math.random().toString(36).slice(2, 6)}`;
+    setQuotaError(false);
+    const uniqueName = chosen;
     try {
       const res = await api.post("/projects", {
         name: uniqueName,
@@ -519,11 +663,14 @@ export default function NewProject() {
         memoryLimitMb: 512,
       });
       const projectId = res.data?.id ?? res.data?.data?.id;
+      if (!projectId) {
+        setError("The API did not return a project id — check the Projects list before retrying.");
+        return;
+      }
       window.location.href = `/projects/${projectId}`;
     } catch (err: unknown) {
-      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
-        ?.message;
-      setError(msg || `Failed to deploy ${tpl.title} template.`);
+      setQuotaError(isQuotaOrSpendError(err));
+      setError(getApiErrorMessage(err, `Failed to deploy ${tpl.title} template.`));
     } finally {
       setDeployingTemplate(null);
     }
@@ -542,6 +689,32 @@ export default function NewProject() {
             description="Import a GitHub repository or specify a Git URL to build and deploy."
           />
 
+          {!canMutate && (
+            <div role="alert" className="rounded-md border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-sm text-amber-300">
+              Read-only viewer: you can look around, but creating a project needs an Owner or Developer.
+            </div>
+          )}
+
+          {spendWarning && (
+            <div role="alert" className="rounded-md border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-300 flex flex-wrap items-center gap-2">
+              <span>{spendWarning}</span>
+              <Link href="/billing" className="underline font-semibold">Review billing</Link>
+            </div>
+          )}
+          {error && (
+            <div role="alert" className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-400 flex flex-wrap items-center gap-2.5">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{error}</span>
+              {quotaError && (
+                <Link href="/billing" className="underline font-semibold">Check plan &amp; Spend Guard</Link>
+              )}
+            </div>
+          )}
+
+          {detectNote && (
+            <p role="status" className="font-mono text-xs text-[#10B981]">{detectNote}</p>
+          )}
+
           {/* One-Click Starter Templates */}
           <section className="space-y-3">
             <div className="flex items-center justify-between">
@@ -549,6 +722,20 @@ export default function NewProject() {
                 Starter templates
               </p>
             </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <label htmlFor="template-name" className="text-xs text-[var(--text-muted)]">
+              Template project name (optional):
+            </label>
+            <input
+              id="template-name"
+              type="text"
+              value={templateName}
+              onChange={(e) => setTemplateName(e.target.value)}
+              placeholder="my-starter-app"
+              className="h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+            />
+            <span className="text-xs text-[var(--text-muted)]">Leave empty for an auto-generated name. Templates scaffold real starter code server-side.</span>
+          </div>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             {STARTER_TEMPLATES.map((tpl) => (
               <div
@@ -560,7 +747,7 @@ export default function NewProject() {
                     <h3 className="font-display text-sm font-bold text-[var(--text-primary)]">
                       {tpl.title}
                     </h3>
-                    <span className="font-mono text-[9px] px-1.5 py-0.5 rounded border border-[#10B981]/30 bg-[#10B981]/10 text-[#10B981]">
+                    <span className="font-mono text-xs px-1.5 py-0.5 rounded border border-[#10B981]/30 bg-[#10B981]/10 text-[#10B981]">
                       {tpl.badge}
                     </span>
                   </div>
@@ -568,9 +755,9 @@ export default function NewProject() {
                 </div>
                 <button
                   type="button"
-                  disabled={deployingTemplate !== null}
+                  disabled={deployingTemplate !== null || !canMutate}
                   onClick={() => handleDeployTemplate(tpl)}
-                  className="w-full h-9 rounded-md semay-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  className="w-full min-h-10 rounded-md semay-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-50"
                 >
                   {deployingTemplate === tpl.id
                     ? "Provisioning..."
@@ -588,7 +775,7 @@ export default function NewProject() {
               <h2 className="font-display text-sm font-semibold text-[var(--text-primary)] inline-flex items-center gap-2">
                 <span>Source Repository</span>
                 {detecting && (
-                  <span className="inline-flex items-center gap-1 text-[10px] font-mono text-[#10B981] animate-pulse">
+                  <span className="inline-flex items-center gap-1 text-xs font-mono text-[#10B981] animate-pulse">
                     <Sparkles className="w-3 h-3" /> Detecting...
                   </span>
                 )}
@@ -600,7 +787,8 @@ export default function NewProject() {
               <button
                 type="button"
                 onClick={() => setSourceMode("github")}
-                className={`h-9 rounded font-mono text-[11px] inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                aria-pressed={sourceMode === "github"}
+                className={`min-h-10 rounded font-mono text-xs inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                   sourceMode === "github"
                     ? "bg-[#10B981]/15 text-[#10B981] border border-[#10B981]/50"
                     : "text-[var(--text-muted)] border border-transparent hover:text-[var(--text-primary)]"
@@ -612,7 +800,8 @@ export default function NewProject() {
               <button
                 type="button"
                 onClick={() => setSourceMode("manual")}
-                className={`h-9 rounded font-mono text-[11px] inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                aria-pressed={sourceMode === "manual"}
+                className={`min-h-10 rounded font-mono text-xs inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                   sourceMode === "manual"
                     ? "bg-[#10B981]/15 text-[#10B981] border border-[#10B981]/50"
                     : "text-[var(--text-muted)] border border-transparent hover:text-[var(--text-primary)]"
@@ -624,7 +813,8 @@ export default function NewProject() {
               <button
                 type="button"
                 onClick={() => setSourceMode("archive")}
-                className={`h-9 rounded font-mono text-[11px] inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                aria-pressed={sourceMode === "archive"}
+                className={`min-h-10 rounded font-mono text-xs inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                   sourceMode === "archive"
                     ? "bg-[#10B981]/15 text-[#10B981] border border-[#10B981]/50"
                     : "text-[var(--text-muted)] border border-transparent hover:text-[var(--text-primary)]"
@@ -648,14 +838,14 @@ export default function NewProject() {
                   <p className="font-mono text-xs font-semibold text-[var(--text-primary)]">
                     {archiveFile ? archiveFile.name : "Choose a .zip project archive"}
                   </p>
-                  <p className="text-[11px] text-[var(--text-muted)] mt-1">
+                  <p className="text-xs text-[var(--text-muted)] mt-1">
                     {archiveFile
                       ? `${(archiveFile.size / (1024 * 1024)).toFixed(2)} MB selected`
                       : "Max 100 MB · Validates entries, blocks path traversal & symlinks"}
                   </p>
                 </label>
                 {archiveDetectNote && (
-                  <p className="font-mono text-[11px] text-[#10B981]">
+                  <p className="font-mono text-xs text-[#10B981]">
                     {archiveDetectNote}
                   </p>
                 )}
@@ -663,7 +853,7 @@ export default function NewProject() {
             ) : sourceMode === "manual" ? (
               <div className="space-y-3">
                 <div className="space-y-1.5">
-                  <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                  <label className="block font-mono text-xs uppercase tracking-wider text-[var(--text-muted)]">
                     Git Repository URL
                   </label>
                   <div className="flex gap-2">
@@ -673,7 +863,7 @@ export default function NewProject() {
                       spellCheck={false}
                       value={manualRepoUrl}
                       onChange={(e) => setManualRepoUrl(e.target.value)}
-                      placeholder="owner/repository or https://github.com/owner/repository"
+                      placeholder="owner/repository or https://git.example.com/owner/repo.git"
                       className="flex-1 h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)]/60 focus:outline-none focus:border-[var(--border-strong)]"
                     />
                     <button
@@ -723,7 +913,7 @@ export default function NewProject() {
               </div>
             ) : !isConnected && repos.length === 0 ? (
               <div className="py-6 space-y-4">
-                <p className="font-mono text-[11px] uppercase tracking-wider text-amber-400">
+                <p className="font-mono text-xs uppercase tracking-wider text-amber-400">
                   GitHub is not connected for this account
                 </p>
                 <p className="text-xs text-[var(--text-muted)] leading-relaxed">
@@ -758,7 +948,8 @@ export default function NewProject() {
                     value={repoSearch}
                     onChange={(e) => setRepoSearch(e.target.value)}
                     placeholder="Filter repositories..."
-                    className="w-full h-9 pl-8 pr-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)]/60 focus:outline-none focus:border-[var(--border-strong)]"
+                    aria-label="Filter repositories"
+                    className="w-full min-h-10 pl-8 pr-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)]/60 focus:outline-none focus:border-[var(--border-strong)]"
                   />
                 </div>
 
@@ -794,13 +985,13 @@ export default function NewProject() {
                             <p className="font-mono text-xs font-medium text-[var(--text-primary)] truncate">
                               {repo.fullName}
                             </p>
-                            <p className="font-mono text-[10px] text-[var(--text-muted)] inline-flex items-center gap-1 mt-0.5">
+                            <p className="font-mono text-xs text-[var(--text-muted)] inline-flex items-center gap-1 mt-0.5">
                               <GitBranch className="w-3 h-3" />
                               <span>{repo.defaultBranch || "main"}</span>
                             </p>
                           </div>
                           {active && (
-                            <span className="font-mono text-[10px] text-[#10B981] shrink-0">
+                            <span className="font-mono text-xs text-[#10B981] shrink-0">
                               SELECTED
                             </span>
                           )}
@@ -818,16 +1009,9 @@ export default function NewProject() {
             onSubmit={handleSubmit}
             className="lg:col-span-7 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-6"
           >
-            {error && (
-              <div className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-400 flex items-center gap-2.5">
-                <AlertCircle className="w-4 h-4 shrink-0" />
-                <span>{error}</span>
-              </div>
-            )}
-
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-1.5">
-                <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                <label className="block font-mono text-xs uppercase tracking-wider text-[var(--text-muted)]">
                   Service Name
                 </label>
                 <input
@@ -840,8 +1024,9 @@ export default function NewProject() {
                 />
               </div>
 
+              {sourceMode !== "archive" ? (
               <div className="space-y-1.5">
-                <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                <label className="block font-mono text-xs uppercase tracking-wider text-[var(--text-muted)]">
                   Deployment Branch
                 </label>
                 {branches.length > 0 ? (
@@ -866,11 +1051,17 @@ export default function NewProject() {
                   />
                 )}
               </div>
+              ) : (
+                <div className="space-y-1.5">
+                  <span className="block font-mono text-xs uppercase tracking-wider text-[var(--text-muted)]">Source</span>
+                  <p className="text-xs text-[var(--text-muted)] pt-2">ZIP archive — no branch. Re-deploy later by uploading a new archive from the project page.</p>
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-1.5">
-                <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                <label className="block font-mono text-xs uppercase tracking-wider text-[var(--text-muted)]">
                   Framework Preset
                 </label>
                 <select
@@ -887,7 +1078,7 @@ export default function NewProject() {
               </div>
 
               <div className="space-y-1.5">
-                <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                <label className="block font-mono text-xs uppercase tracking-wider text-[var(--text-muted)]">
                   Runtime Version
                 </label>
                 <select
@@ -918,7 +1109,7 @@ export default function NewProject() {
 
             {/* AppType Selector */}
             <div className="space-y-2">
-              <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+              <label className="block font-mono text-xs uppercase tracking-wider text-[var(--text-muted)]">
                 Runtime Architecture
               </label>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
@@ -929,16 +1120,17 @@ export default function NewProject() {
                       key={t.id}
                       type="button"
                       onClick={() => setAppType(t.id)}
+                      aria-pressed={active}
                       className={`p-3 rounded-md border text-left transition-colors cursor-pointer ${
                         active
                           ? "border-[#10B981] bg-[#10B981]/10"
                           : "border-[var(--border-hairline)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)]"
                       }`}
                     >
-                      <p className="font-mono text-[11px] font-semibold text-[var(--text-primary)] truncate">
+                      <p className="font-mono text-xs font-semibold text-[var(--text-primary)] truncate">
                         {t.label}
                       </p>
-                      <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                      <p className="text-xs text-[var(--text-muted)] mt-0.5">
                         {t.desc}
                       </p>
                     </button>
@@ -949,13 +1141,13 @@ export default function NewProject() {
 
             {/* Application Resources (CPU & RAM) */}
             <div className="space-y-2 pt-2 border-t border-[var(--border-hairline)]">
-              <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)] inline-flex items-center gap-1.5">
+              <label className="block font-mono text-xs uppercase tracking-wider text-[var(--text-muted)] inline-flex items-center gap-1.5">
                 <Cpu className="w-3.5 h-3.5 text-[#10B981]" />
                 <span>Compute &amp; Memory Allocation</span>
               </label>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="space-y-1">
-                  <span className="text-[11px] font-mono text-[var(--text-muted)]">vCPU Limit:</span>
+                  <span className="text-xs font-mono text-[var(--text-muted)]">vCPU Limit:</span>
                   <select
                     value={cpuLimit}
                     onChange={(e) => setCpuLimit(parseFloat(e.target.value))}
@@ -968,7 +1160,7 @@ export default function NewProject() {
                   </select>
                 </div>
                 <div className="space-y-1">
-                  <span className="text-[11px] font-mono text-[var(--text-muted)]">RAM Limit:</span>
+                  <span className="text-xs font-mono text-[var(--text-muted)]">RAM Limit:</span>
                   <select
                     value={memoryLimitMb}
                     onChange={(e) => setMemoryLimitMb(parseInt(e.target.value, 10))}
@@ -982,7 +1174,7 @@ export default function NewProject() {
                   </select>
                 </div>
                 <div className="space-y-1">
-                  <span className="text-[11px] font-mono text-[var(--text-muted)]">Replicas (Horizontal Scaling):</span>
+                  <span className="text-xs font-mono text-[var(--text-muted)]">Replicas (Horizontal Scaling):</span>
                   <select
                     value={replicas}
                     onChange={(e) => setReplicas(parseInt(e.target.value, 10))}
@@ -994,7 +1186,7 @@ export default function NewProject() {
                   </select>
                 </div>
                 <div className="space-y-1">
-                  <span className="text-[11px] font-mono text-[var(--text-muted)] inline-flex items-center gap-1">
+                  <span className="text-xs font-mono text-[var(--text-muted)] inline-flex items-center gap-1">
                     <Tag className="w-3 h-3" />
                     Project Tags (comma-separated):
                   </span>
@@ -1014,6 +1206,7 @@ export default function NewProject() {
               <button
                 type="button"
                 onClick={() => setShowBuildOverrides(!showBuildOverrides)}
+                aria-expanded={showBuildOverrides}
                 className="flex items-center justify-between w-full text-left font-mono text-xs text-[var(--text-primary)] cursor-pointer"
               >
                 <span>Build, Start &amp; Output Overrides</span>
@@ -1027,7 +1220,7 @@ export default function NewProject() {
               {showBuildOverrides && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-4">
                   <div className="space-y-1">
-                    <label className="block font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                    <label className="block font-mono text-xs uppercase tracking-wider text-[var(--text-muted)]">
                       Install Command
                     </label>
                     <input
@@ -1039,7 +1232,7 @@ export default function NewProject() {
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="block font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                    <label className="block font-mono text-xs uppercase tracking-wider text-[var(--text-muted)]">
                       Build Command
                     </label>
                     <input
@@ -1051,7 +1244,7 @@ export default function NewProject() {
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="block font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                    <label className="block font-mono text-xs uppercase tracking-wider text-[var(--text-muted)]">
                       Start Command
                     </label>
                     <input
@@ -1063,7 +1256,7 @@ export default function NewProject() {
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="block font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                    <label className="block font-mono text-xs uppercase tracking-wider text-[var(--text-muted)]">
                       Output Directory
                     </label>
                     <input
@@ -1075,7 +1268,7 @@ export default function NewProject() {
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="block font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                    <label className="block font-mono text-xs uppercase tracking-wider text-[var(--text-muted)]">
                       Root Directory (Monorepo subfolder)
                     </label>
                     <input
@@ -1087,7 +1280,7 @@ export default function NewProject() {
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="block font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                    <label className="block font-mono text-xs uppercase tracking-wider text-[var(--text-muted)]">
                       App Listening Port
                     </label>
                     <input
@@ -1106,7 +1299,7 @@ export default function NewProject() {
 
             {/* Database Connection (Optional) */}
             <div className="border-t border-[var(--border-hairline)] pt-4 space-y-3">
-              <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+              <label className="block font-mono text-xs uppercase tracking-wider text-[var(--text-muted)]">
                 Connect Database (Private Network)
               </label>
               <div className="grid grid-cols-3 gap-2 font-mono text-xs">
@@ -1121,6 +1314,7 @@ export default function NewProject() {
                     key={opt.id}
                     type="button"
                     onClick={() => setDbMode(opt.id)}
+                    aria-pressed={dbMode === opt.id}
                     className={`h-9 px-3 rounded-md border text-xs cursor-pointer transition-colors inline-flex items-center justify-center gap-1.5 ${
                       dbMode === opt.id
                         ? "border-[#10B981] bg-[#10B981]/10 text-[#10B981]"
@@ -1136,8 +1330,10 @@ export default function NewProject() {
               {dbMode === "existing" && (
                 <div>
                   {existingDatabases.length === 0 ? (
-                    <p className="font-mono text-[11px] text-[var(--text-muted)]">
-                      No databases provisioned yet. Switch to &quot;Create New DB&quot; to provision one automatically.
+                    <p className="font-mono text-xs text-[var(--text-muted)]">
+                      {dbLoadError
+                        ? `${dbLoadError} Switch to "Create New DB" or None.`
+                        : "No databases provisioned yet. Switch to Create New DB to provision one automatically."}
                     </p>
                   ) : (
                     <select
@@ -1182,7 +1378,7 @@ export default function NewProject() {
 
             {/* Environment Variables */}
             <div className="border-t border-[var(--border-hairline)] pt-4 space-y-3">
-              <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+              <label className="block font-mono text-xs uppercase tracking-wider text-[var(--text-muted)]">
                 Environment Variables
               </label>
 
@@ -1196,12 +1392,13 @@ export default function NewProject() {
                       <div className="truncate">
                         <span className="text-[#10B981]">{env.key}</span>
                         <span className="text-[var(--text-muted)]"> = </span>
-                        <span className="text-[var(--text-primary)]">{env.value}</span>
+                        <span className="text-[var(--text-primary)]">••••••••</span>
                       </div>
                       <button
                         type="button"
                         onClick={() => removeEnvVar(idx)}
-                        className="text-[var(--text-muted)] hover:text-rose-400 cursor-pointer"
+                        aria-label={`Remove env var ${env.key}`}
+                        className="text-[var(--text-muted)] hover:text-rose-400 cursor-pointer min-w-10 min-h-10 inline-flex items-center justify-center"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -1239,7 +1436,7 @@ export default function NewProject() {
             <div className="pt-2">
               <button
                 type="submit"
-                disabled={submitting}
+                disabled={submitting || !canMutate}
                 className="w-full h-11 rounded-md semay-btn-primary inline-flex items-center justify-center gap-2 text-xs font-semibold cursor-pointer disabled:opacity-50"
               >
                 <span>{submitting ? "Provisioning Service..." : "Deploy Service"}</span>

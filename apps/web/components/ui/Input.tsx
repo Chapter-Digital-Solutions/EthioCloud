@@ -1,4 +1,4 @@
-import { InputHTMLAttributes, forwardRef } from 'react';
+import { InputHTMLAttributes, forwardRef, useId } from 'react';
 import { cn } from './Button';
 
 export interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
@@ -8,16 +8,24 @@ export interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
   icon?: React.ReactNode;
 }
 
+/**
+ * Semay input primitive — theme tokens instead of hard-coded white/slate,
+ * so it is legible on the obsidian canvas. Errors are wired with
+ * aria-invalid + aria-describedby and announced via role="alert".
+ */
 export const Input = forwardRef<HTMLInputElement, InputProps>(
   ({ className, label, error, hint, icon, id, ...props }, ref) => {
-    const inputId = id || label?.toLowerCase().replace(/\s+/g, '-');
+    const generatedId = useId().replace(/[^a-zA-Z0-9]/g, '');
+    const inputId = id || (label ? `input-${generatedId}` : undefined);
+    const hintId = hint && inputId ? `${inputId}-hint` : undefined;
+    const errorId = error && inputId ? `${inputId}-error` : undefined;
 
     return (
       <div className="w-full space-y-1.5">
         {label && (
           <label
             htmlFor={inputId}
-            className="block text-sm font-medium text-slate-700"
+            className="block text-sm font-medium text-[var(--text-primary)]"
           >
             {label}
           </label>
@@ -25,7 +33,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
 
         <div className="relative">
           {icon && (
-            <span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-slate-400">
+            <span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-[var(--text-muted)]" aria-hidden="true">
               {icon}
             </span>
           )}
@@ -33,15 +41,17 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
           <input
             ref={ref}
             id={inputId}
+            aria-invalid={error ? true : undefined}
+            aria-describedby={errorId ?? hintId}
             className={cn(
-              'w-full rounded-lg border bg-white px-3 py-2.5 text-sm text-slate-900 placeholder:text-slate-400',
-              'transition-all duration-150 outline-none',
-              'focus:ring-2 focus:ring-purple-500 focus:border-purple-500',
+              'min-h-11 w-full rounded-md border bg-[var(--bg-surface)] px-3 py-2.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)]',
+              'transition-colors duration-150',
+              'focus:border-[#10B981]',
               icon ? 'pl-10' : '',
               error
-                ? 'border-red-400 focus:ring-red-400 focus:border-red-400 bg-red-50'
-                : 'border-slate-300 hover:border-slate-400',
-              'disabled:cursor-not-allowed disabled:opacity-50 disabled:bg-slate-50',
+                ? 'border-rose-500/60 focus:border-rose-500'
+                : 'border-[var(--border-hairline)] hover:border-[var(--border-strong)]',
+              'disabled:cursor-not-allowed disabled:opacity-50',
               className
             )}
             {...props}
@@ -49,11 +59,13 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
         </div>
 
         {hint && !error && (
-          <p className="text-xs text-slate-500">{hint}</p>
+          <p id={hintId} className="text-xs text-[var(--text-muted)]">
+            {hint}
+          </p>
         )}
         {error && (
-          <p className="text-xs text-red-600 flex items-center gap-1">
-            <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 20 20">
+          <p id={errorId} role="alert" className="semay-error-text flex items-center gap-1 text-xs">
+            <svg className="h-3 w-3 shrink-0" fill="currentColor" viewBox="0 0 20 20" aria-hidden="true">
               <path fillRule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7 4a1 1 0 11-2 0 1 1 0 012 0zm-1-9a1 1 0 00-1 1v4a1 1 0 102 0V6a1 1 0 00-1-1z" clipRule="evenodd"/>
             </svg>
             {error}

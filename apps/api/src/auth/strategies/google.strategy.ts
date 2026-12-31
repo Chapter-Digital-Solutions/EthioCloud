@@ -21,8 +21,13 @@ export class GoogleStrategy extends PassportStrategy(Strategy, 'google') {
     done: VerifyCallback,
   ): Promise<any> {
     const { name, emails, photos, id } = profile;
+    const email = emails?.[0]?.value;
+    if (!email) {
+      return done(new Error('Google account did not return an email address.'));
+    }
     const user = {
-      email: emails[0].value,
+      email,
+      emailVerified: profile?._json?.email_verified !== false,
       firstName: name?.givenName || '',
       lastName: name?.familyName || '',
       avatarUrl: photos?.[0]?.value || null,

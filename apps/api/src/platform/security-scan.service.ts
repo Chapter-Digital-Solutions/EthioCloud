@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { EncryptionService } from '../common/crypto/encryption.service';
 import { redactSecrets } from '../common/util/redact.util';
+import { semayBuildsDir } from './data-roots.util';
 import { cloneProjectRepository, safeRemoveDir } from './repo-workspace.util';
 
 export interface SecurityFindingInput {
@@ -15,12 +16,178 @@ export interface SecurityFindingInput {
 
 const SCAN_TIMEOUT_MS = 120_000;
 
+/** security_audit_reports.title is VarChar(200): never emit a longer title
+ *  (a long image name in a Trivy title previously overflowed the column and
+ *  failed the whole scan insert). */
+export function capFindingTitle(title: string): string {
+  const clean = redactSecrets(title).replace(/\s+/g, ' ').trim();
+  return clean.length <= 200 ? clean : `${clean.slice(0, 197)}...`;
+}
+
+function finding(f: SecurityFindingInput): SecurityFindingInput {
+  return { ...f, title: capFindingTitle(f.title) };
+}
+
+const SECRET_FILE_PATTERNS: Array<{ label: string; re: RegExp }> = [
+  { label: 'private key block', re: /-----BEGIN (?:RSA |EC |OPENSSH |PGP )?PRIVATE KEY-----/ },
+  { label: 'GitHub token', re: /\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,})\b/ },
+  { label: 'AWS access key', re: /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/ },
+  { label: 'Slack token', re: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/ },
+  { label: 'Stripe live key', re: /\b[rs]k_live_[A-Za-z0-9]{16,}\b/ },
+  { label: 'Google API key', re: /\bAIza[A-Za-z0-9_-]{30,}\b/ },
+];
+const SKIP_DIRS = new Set(['node_modules', '.git', '.next', 'dist', 'build', 'vendor', '.venv', '__pycache__']);
+const BINARY_EXT = /\.(png|jpe?g|gif|webp|ico|pdf|zip|gz|tar|woff2?|ttf|eot|mp4|mp3|wasm|so|dll|exe|class|jar)$/i;
+const ENV_EXAMPLE = /^\.env\.(example|sample|template|dist)$/i;
+
+/**
+ * Real committed-secret scan of the cloned tree (bounded walk). Reports file
+ * paths and pattern labels only — never the secret value. A PASS here means
+ * "no known token format / committed .env found in the scanned files", not
+ * "no secrets anywhere".
+ */
+export function scanRepoTreeForSecrets(rootDir: string): SecurityFindingInput[] {
+  const envFiles: string[] = [];
+  const secretHits: string[] = [];
+  let scanned = 0;
+  const stack: string[] = [rootDir];
+  while (stack.length > 0 && scanned < 2000) {
+    const dir = stack.pop() as string;
+    let entries: fs.Dirent[];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+    for (const entry of entries) {
+      if (scanned >= 2000) break;
+      const full = path.join(dir, entry.name);
+      const rel = path.relative(rootDir, full);
+      if (entry.isDirectory()) {
+        if (!SKIP_DIRS.has(entry.name)) stack.push(full);
+        continue;
+      }
+      if (!entry.isFile() || entry.isSymbolicLink()) continue;
+      if (/^\.env(\..+)?$/i.test(entry.name) && !ENV_EXAMPLE.test(entry.name)) {
+        envFiles.push(rel);
+        continue;
+      }
+      if (BINARY_EXT.test(entry.name)) continue;
+      let stat: fs.Stats;
+      try { stat = fs.statSync(full); } catch { continue; }
+      if (stat.size > 256_000) continue;
+      scanned += 1;
+      let text: string;
+      try { text = fs.readFileSync(full, 'utf8'); } catch { continue; }
+      for (const { label, re } of SECRET_FILE_PATTERNS) {
+        if (re.test(text)) { secretHits.push(`${rel} (${label})`); break; }
+      }
+    }
+  }
+  const findings: SecurityFindingInput[] = [];
+  if (envFiles.length > 0) {
+    findings.push(finding({
+      scanKind: 'SECRET_SCAN', severity: 'HIGH',
+      title: `Committed .env file(s) in repository: ${envFiles.slice(0, 3).join(', ')}`,
+      recommendation: 'Remove .env from git history, rotate every value it contained, and keep secrets in Semay environment variables. Commit only .env.example with placeholder values.',
+    }));
+  }
+  if (secretHits.length > 0) {
+    findings.push(finding({
+      scanKind: 'SECRET_SCAN', severity: 'CRITICAL',
+      title: `Possible committed secret(s): ${secretHits.slice(0, 3).join(', ')}`,
+      recommendation: 'Treat these credentials as leaked: revoke/rotate them now, purge them from git history, and move them to Semay environment variables. Semay does not store or display the matched values.',
+    }));
+  }
+  if (findings.length === 0) {
+    findings.push(finding({
+      scanKind: 'SECRET_SCAN', severity: 'PASS',
+      title: `No committed .env or known token formats found (${scanned} files scanned)`,
+      recommendation: 'Pattern scan only: it cannot prove no secret exists in history, other branches, or unrecognized formats.',
+    }));
+  }
+  return findings;
+}
+
+/** Dockerfile / lockfile hygiene from the cloned tree. */
+export function scanRepoTreeConfig(rootDir: string): SecurityFindingInput[] {
+  const findings: SecurityFindingInput[] = [];
+  const dockerfile = ['Dockerfile', 'dockerfile'].map((n) => path.join(rootDir, n)).find((f) => fs.existsSync(f));
+  if (dockerfile) {
+    let text = '';
+    try { text = fs.readFileSync(dockerfile, 'utf8'); } catch {}
+    const users = [...text.matchAll(/^\s*USER\s+(\S+)/gim)].map((m) => m[1]);
+    const lastUser = users[users.length - 1];
+    if (!lastUser || /^(root|0)(:.*)?$/i.test(lastUser)) {
+      findings.push(finding({
+        scanKind: 'CONFIG_AUDIT', severity: 'MEDIUM',
+        title: 'Dockerfile runs as root (no non-root USER)',
+        recommendation: 'Add a non-root USER in the final stage so a compromised app process does not run as container root.',
+      }));
+    } else {
+      findings.push(finding({
+        scanKind: 'CONFIG_AUDIT', severity: 'PASS',
+        title: `Dockerfile runs as non-root user (${lastUser})`,
+        recommendation: 'No action required.',
+      }));
+    }
+  }
+  if (fs.existsSync(path.join(rootDir, 'package.json')) &&
+      !['package-lock.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lockb'].some((n) => fs.existsSync(path.join(rootDir, n)))) {
+    findings.push(finding({
+      scanKind: 'CONFIG_AUDIT', severity: 'LOW',
+      title: 'No dependency lockfile committed (package.json only)',
+      recommendation: 'Commit package-lock.json (or yarn/pnpm lockfile) so deploys and CVE scans resolve the exact dependency versions you tested.',
+    }));
+  }
+  return findings;
+}
+
+/**
+ * Project-config checks from fields runSecurityScan already loads
+ * (domains + firewallConfig). Complements, not duplicates, the
+ * firewall-enabled / unverified-domain findings in platform.service.
+ */
+export function scanProjectConfig(project: any): SecurityFindingInput[] {
+  const findings: SecurityFindingInput[] = [];
+  const domains: any[] = Array.isArray(project?.domains) ? project.domains : [];
+  const tlsFailed = domains.filter((d) => d?.verified && String(d?.sslStatus || '').toUpperCase() === 'FAILED');
+  if (tlsFailed.length > 0) {
+    findings.push(finding({
+      scanKind: 'CONFIG_AUDIT', severity: 'HIGH',
+      title: `TLS provisioning failed for ${tlsFailed.map((d) => d.domain).slice(0, 3).join(', ')}`,
+      recommendation: 'Visitors may see certificate errors. Re-check DNS on the Domains page and re-verify so a certificate can be issued.',
+    }));
+  }
+  const tlsPending = domains.filter((d) => d?.verified && !['SECURED', 'LOCAL_INTERNAL', 'FAILED'].includes(String(d?.sslStatus || '').toUpperCase()));
+  if (tlsPending.length > 0) {
+    findings.push(finding({
+      scanKind: 'CONFIG_AUDIT', severity: 'LOW',
+      title: `${tlsPending.length} verified domain(s) without a secured TLS certificate yet`,
+      recommendation: 'Wait for provisioning to finish or re-verify on the Domains page; until then HTTPS may not work on those domains.',
+    }));
+  }
+  const fw = project?.firewallConfig;
+  if (fw?.enabled && fw?.ddosProtection === false) {
+    findings.push(finding({
+      scanKind: 'CONFIG_AUDIT', severity: 'LOW',
+      title: 'Edge Firewall on, but DDoS protection is off',
+      recommendation: 'Enable DDoS protection on the project Firewall tab.',
+    }));
+  }
+  if (fw?.enabled && Number(fw?.rateLimitRpm) > 2000) {
+    findings.push(finding({
+      scanKind: 'CONFIG_AUDIT', severity: 'LOW',
+      title: `Firewall rate limit is very high (${fw.rateLimitRpm} req/min)`,
+      recommendation: 'A limit this high barely slows credential stuffing or scraping. Lower it on the Firewall tab unless the traffic is expected.',
+    }));
+  }
+  return findings;
+}
+
 @Injectable()
 export class SecurityScanService {
   private readonly rootDir: string;
 
   constructor(private readonly encryption: EncryptionService) {
-    this.rootDir = path.resolve(process.cwd(), 'builds', 'security-scans');
+    // Honor SEMAY_BUILDS_DIR like AppRunnerService/QualityCheckService.
+    this.rootDir = path.join(semayBuildsDir(), 'security-scans');
     fs.mkdirSync(this.rootDir, { recursive: true });
   }
 
@@ -113,9 +280,9 @@ export class SecurityScanService {
         return {
           scanKind: 'IMAGE_CVE_SCAN',
           severity: 'PASS',
-          title: `Trivy scan verified 0 CVEs (${targetLabel})`,
+          title: `Trivy found 0 critical/high/medium CVEs (${targetLabel})`,
           recommendation:
-            'No critical, high, or medium vulnerabilities detected by Trivy.',
+            'Low-severity advisories are excluded from this scan; this is not a claim of zero vulnerabilities.',
         };
       }
       const counts = { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0 };
@@ -153,7 +320,7 @@ export class SecurityScanService {
     scanDir: string,
   ): Promise<SecurityFindingInput> {
     const hostDir = scanDir.replace(/\\/g, '/');
-    const name = `semay-audit-${Date.now()}`;
+    const name = `semay-audit-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const hasLock =
       fs.existsSync(path.join(scanDir, 'package-lock.json')) ||
       fs.existsSync(path.join(scanDir, 'npm-shrinkwrap.json'));
@@ -185,6 +352,8 @@ export class SecurityScanService {
         '--security-opt=no-new-privileges:true',
         '--pids-limit=256',
         '--memory=1024m',
+        '--memory-swap=1024m',
+        '--cpus=1',
         '-v',
         `${hostDir}:/src:ro`,
         'node:20-alpine',
@@ -286,7 +455,7 @@ export class SecurityScanService {
     project: any,
     latestImageName?: string | null,
   ): Promise<SecurityFindingInput[]> {
-    const findings: SecurityFindingInput[] = [];
+    const findings: SecurityFindingInput[] = [...scanProjectConfig(project)];
     const trivyAvailable = await this.hasLocalTrivyCli();
 
     // 1. Source lockfile / manifest CVE scan
@@ -310,6 +479,10 @@ export class SecurityScanService {
           ? path.resolve(workDir, project.rootDirectory)
           : workDir;
 
+        if (fs.existsSync(scanDir) && scanDir.startsWith(workDir)) {
+          findings.push(...scanRepoTreeForSecrets(workDir));
+          findings.push(...scanRepoTreeConfig(scanDir));
+        }
         if (!scanDir.startsWith(workDir) || !fs.existsSync(scanDir)) {
           findings.push({
             scanKind: 'CVE_SCAN',
@@ -384,7 +557,19 @@ export class SecurityScanService {
     }
 
     // 2. Built container image Trivy CVE scan
-    if (latestImageName) {
+    if (
+      latestImageName &&
+      !/^[a-z0-9][a-z0-9._\/-]{0,120}(:[a-zA-Z0-9][a-zA-Z0-9._-]{0,60})?$/.test(
+        latestImageName,
+      )
+    ) {
+      findings.push({
+        scanKind: 'IMAGE_CVE_SCAN',
+        severity: 'INFO',
+        title: 'Container image scan skipped: unrecognized image name',
+        recommendation: 'Redeploy the project so a standard image name is recorded.',
+      });
+    } else if (latestImageName) {
       if (trivyAvailable) {
         const imgScan = await this.execCmd(
           'trivy',
@@ -428,6 +613,6 @@ export class SecurityScanService {
       }
     }
 
-    return findings;
+    return findings.map(finding);
   }
 }

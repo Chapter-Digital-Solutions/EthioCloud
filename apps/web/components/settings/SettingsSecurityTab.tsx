@@ -10,7 +10,8 @@ import {
   ShieldCheck,
   Trash2,
 } from "lucide-react";
-import { api } from "../../lib/api";
+import { api, getApiErrorMessage } from "../../lib/api";
+import { useLanguage } from "../../lib/i18n";
 import { formatRelativeTime } from "../../lib/format";
 import type { SettingsOrg, SettingsProfile } from "./SettingsGeneralTab";
 
@@ -35,6 +36,7 @@ export function SettingsSecurityTab({
   activeOrg: SettingsOrg | null;
   onRefresh: () => Promise<void>;
 }) {
+  const { t } = useLanguage();
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -59,14 +61,20 @@ export function SettingsSecurityTab({
   const [sessions, setSessions] = useState<SessionRecord[]>([]);
   const [loadingSessions, setLoadingSessions] = useState(true);
   const [revokingId, setRevokingId] = useState<string | null>(null);
+  const [sessionsError, setSessionsError] = useState("");
+  const [unlinking, setUnlinking] = useState<string | null>(null);
+  const [togglingPolicy, setTogglingPolicy] = useState(false);
 
   const loadSessions = useCallback(async () => {
     setLoadingSessions(true);
+    setSessionsError("");
     try {
       const res = await api.get<SessionRecord[]>("/auth/sessions");
       setSessions(Array.isArray(res.data) ? res.data : []);
-    } catch {
-      setSessions([]);
+    } catch (err) {
+      setSessionsError(
+        getApiErrorMessage(err, "Active sessions could not be loaded."),
+      );
     } finally {
       setLoadingSessions(false);
     }
@@ -84,6 +92,16 @@ export function SettingsSecurityTab({
       setPassErr("New passwords do not match.");
       return;
     }
+    if (
+      !/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,128}$/.test(
+        newPassword,
+      )
+    ) {
+      setPassErr(
+        "Password must be 8–128 characters with uppercase, lowercase, a number, and a special character.",
+      );
+      return;
+    }
     setSavingPassword(true);
     try {
       const res = await api.post("/auth/change-password", {
@@ -97,7 +115,7 @@ export function SettingsSecurityTab({
       await onRefresh();
     } catch (err: any) {
       setPassErr(
-        err?.response?.data?.message || "Failed to update password.",
+        getApiErrorMessage(err, "Failed to update password."),
       );
     } finally {
       setSavingPassword(false);
@@ -105,11 +123,25 @@ export function SettingsSecurityTab({
   };
 
   const handleUnlinkOAuth = async (provider: string) => {
+    if (unlinking) return;
+    if (
+      !window.confirm(
+        `Unlink your ${provider === "GITHUB" ? "GitHub" : "Google"} account? You will no longer be able to sign in with it.`,
+      )
+    ) {
+      return;
+    }
+    setUnlinking(provider);
+    setPassErr("");
+    setPassMsg("");
     try {
       await api.delete(`/auth/oauth/${provider}`);
+      setPassMsg(`${provider === "GITHUB" ? "GitHub" : "Google"} account unlinked.`);
       await onRefresh();
     } catch (err: any) {
-      setPassErr(err?.response?.data?.message || `Failed to unlink ${provider}.`);
+      setPassErr(getApiErrorMessage(err, `Failed to unlink ${provider}.`));
+    } finally {
+      setUnlinking(null);
     }
   };
 
@@ -124,7 +156,7 @@ export function SettingsSecurityTab({
       setTotpSecret(res.data.secret);
       setOtpauthUrl(res.data.otpauthUrl);
     } catch (err: any) {
-      setTwoFaErr(err?.response?.data?.message || "Failed to initialize 2FA.");
+      setTwoFaErr(getApiErrorMessage(err, "Failed to initialize 2FA."));
     } finally {
       setTwoFaBusy(false);
     }
@@ -147,7 +179,7 @@ export function SettingsSecurityTab({
       await onRefresh();
     } catch (err: any) {
       setTwoFaErr(
-        err?.response?.data?.message || "Invalid 6-digit verification code.",
+        getApiErrorMessage(err, "Invalid 6-digit verification code."),
       );
     } finally {
       setTwoFaBusy(false);
@@ -174,14 +206,25 @@ export function SettingsSecurityTab({
       setTwoFaMsg("Two-Factor Authentication disabled.");
       await onRefresh();
     } catch (err: any) {
-      setTwoFaErr(err?.response?.data?.message || "Failed to disable 2FA.");
+      setTwoFaErr(getApiErrorMessage(err, "Failed to disable 2FA."));
     } finally {
       setTwoFaBusy(false);
     }
   };
 
   const handleToggleWorkspace2fa = async () => {
-    if (!activeOrg || activeOrg.role !== "OWNER") return;
+    if (!activeOrg || activeOrg.role !== "OWNER" || togglingPolicy) return;
+    if (activeOrg.require2fa) {
+      if (
+        !window.confirm(
+          `Stop requiring 2FA for ${activeOrg.name}? Members without 2FA will be able to access the workspace with only a password.`,
+        )
+      ) {
+        return;
+      }
+    }
+    setTogglingPolicy(true);
+    setTwoFaErr("");
     try {
       await api.patch(`/organizations/${activeOrg.id}`, {
         require2fa: !activeOrg.require2fa,
@@ -189,16 +232,25 @@ export function SettingsSecurityTab({
       await onRefresh();
     } catch (err: any) {
       setTwoFaErr(
-        err?.response?.data?.message || "Failed to update workspace 2FA policy.",
+        getApiErrorMessage(err, "Failed to update workspace 2FA policy."),
       );
+    } finally {
+      setTogglingPolicy(false);
     }
   };
 
   const handleRevokeSession = async (sessionId: string) => {
+    if (revokingId) return;
+    if (!window.confirm("Revoke this session? That device will be signed out.")) return;
     setRevokingId(sessionId);
+    setSessionsError("");
     try {
       await api.delete(`/auth/sessions/${sessionId}`);
       setSessions((prev) => prev.filter((s) => s.id !== sessionId));
+    } catch (err) {
+      setSessionsError(
+        getApiErrorMessage(err, "That session could not be revoked."),
+      );
     } finally {
       setRevokingId(null);
     }
@@ -209,9 +261,9 @@ export function SettingsSecurityTab({
       {/* Password & Login Methods */}
       <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-5">
         <div className="flex items-center gap-2">
-          <KeyRound className="w-4 h-4 text-[#0EA5E9]" />
+          <KeyRound className="w-4 h-4 text-[#10B981]" />
           <h2 className="font-display text-base font-semibold text-[var(--text-primary)]">
-            Password &amp; Login Methods
+            {t("settings.passwordLogin")}
           </h2>
         </div>
 
@@ -256,7 +308,10 @@ export function SettingsSecurityTab({
               />
             </div>
           </div>
-          {passErr && <p className="text-xs text-red-400">{passErr}</p>}
+          <p className="text-[12px] text-[var(--text-muted)]">
+            8–128 characters with uppercase, lowercase, a number, and a special character.
+          </p>
+          {passErr && <p role="alert" className="text-xs text-red-400">{passErr}</p>}
           {passMsg && <p className="text-xs text-emerald-400">{passMsg}</p>}
           <button
             type="submit"
@@ -287,16 +342,17 @@ export function SettingsSecurityTab({
                       <span className="text-emerald-400">Connected</span>
                       <button
                         type="button"
-                        onClick={() => handleUnlinkOAuth(provider)}
-                        className="text-red-400 hover:underline"
+                        disabled={unlinking === provider}
+                        onClick={() => void handleUnlinkOAuth(provider)}
+                        className="min-h-9 text-red-400 hover:underline cursor-pointer disabled:opacity-50"
                       >
-                        Unlink
+                        {unlinking === provider ? "Unlinking…" : "Unlink"}
                       </button>
                     </>
                   ) : (
                     <a
                       href={`${API_URL}/auth/${provider.toLowerCase()}?mode=link&next=${encodeURIComponent("/settings?tab=security")}`}
-                      className="text-[#0EA5E9] hover:underline"
+                      className="text-[#10B981] hover:underline"
                     >
                       Connect
                     </a>
@@ -312,13 +368,13 @@ export function SettingsSecurityTab({
       <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
-            <ShieldCheck className="w-4 h-4 text-[#0EA5E9]" />
+            <ShieldCheck className="w-4 h-4 text-[#10B981]" />
             <h2 className="font-display text-base font-semibold text-[var(--text-primary)]">
-              Two-Factor Authentication (TOTP)
+              {t("settings.twoFactor")}
             </h2>
           </div>
           <span
-            className={`px-2 py-0.5 rounded-full text-[11px] font-medium border ${
+            className={`px-2 py-0.5 rounded-full text-[12px] font-medium border ${
               profile.twoFactorEnabled
                 ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-400"
                 : "border-[var(--border-hairline)] text-[var(--text-muted)]"
@@ -354,12 +410,15 @@ export function SettingsSecurityTab({
             <div className="rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-2.5 font-mono text-xs text-[var(--text-primary)] break-all">
               Secret: {totpSecret}
             </div>
-            <p className="font-mono text-[11px] text-[var(--text-muted)] break-all">
+            <p className="font-mono text-[12px] text-[var(--text-muted)] break-all">
               {otpauthUrl}
             </p>
             <div className="flex items-center gap-2">
               <input
                 type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                pattern="[0-9]{6}"
                 maxLength={6}
                 required
                 value={totpCode}
@@ -386,10 +445,14 @@ export function SettingsSecurityTab({
               </p>
               <button
                 type="button"
-                onClick={() => {
-                  navigator.clipboard.writeText(backupCodes.join("\n"));
-                  setCopiedCodes(true);
-                  setTimeout(() => setCopiedCodes(false), 1500);
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(backupCodes.join("\n"));
+                    setCopiedCodes(true);
+                    setTimeout(() => setCopiedCodes(false), 1500);
+                  } catch {
+                    setTwoFaErr("Could not copy automatically — write the codes down or copy them manually.");
+                  }
                 }}
                 className="inline-flex items-center gap-1 text-xs text-amber-300 hover:underline"
               >
@@ -480,7 +543,7 @@ export function SettingsSecurityTab({
           <div className="border-t border-[var(--border-hairline)] pt-4 flex items-center justify-between gap-3">
             <div>
               <p className="text-sm font-medium text-[var(--text-primary)] flex items-center gap-1.5">
-                <Lock className="w-3.5 h-3.5 text-[#0EA5E9]" />
+                <Lock className="w-3.5 h-3.5 text-[#10B981]" />
                 <span>Require 2FA for all workspace members</span>
               </p>
               <p className="text-xs text-[var(--text-muted)]">
@@ -489,32 +552,46 @@ export function SettingsSecurityTab({
             </div>
             <button
               type="button"
-              disabled={activeOrg.role !== "OWNER"}
-              onClick={handleToggleWorkspace2fa}
+              disabled={activeOrg.role !== "OWNER" || togglingPolicy}
+              aria-pressed={Boolean(activeOrg.require2fa)}
+              title={activeOrg.role !== "OWNER" ? "Only the workspace owner can change this policy" : undefined}
+              onClick={() => void handleToggleWorkspace2fa()}
               className={`h-7 px-3 rounded-full text-xs font-semibold border transition disabled:opacity-50 ${
                 activeOrg.require2fa
                   ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-400"
                   : "border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-muted)]"
               }`}
             >
-              {activeOrg.require2fa ? "Required" : "Optional"}
+              {togglingPolicy ? "Saving…" : activeOrg.require2fa ? "Required" : "Optional"}
             </button>
           </div>
         )}
       </section>
 
-      {/* Active Sessions */}
+      {/* {t("settings.activeSessions")} */}
       <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-4">
         <div className="flex items-center gap-2">
-          <Laptop className="w-4 h-4 text-[#0EA5E9]" />
+          <Laptop className="w-4 h-4 text-[#10B981]" />
           <h2 className="font-display text-base font-semibold text-[var(--text-primary)]">
             Active Sessions
           </h2>
         </div>
 
+        {sessionsError && (
+          <div role="alert" className="rounded-md border border-red-500/35 bg-red-500/10 px-4 py-3 text-xs text-red-400 flex flex-wrap items-center gap-3">
+            <span>{sessionsError}</span>
+            <button type="button" onClick={() => void loadSessions()} className="underline font-medium cursor-pointer min-h-8">
+              Retry
+            </button>
+          </div>
+        )}
         {loadingSessions ? (
           <p className="text-xs text-[var(--text-muted)]">
             Loading active sessions...
+          </p>
+        ) : sessions.length === 0 && sessionsError ? (
+          <p className="text-xs text-[var(--text-muted)]">
+            Sessions unavailable — this does not mean you have none.
           </p>
         ) : sessions.length === 0 ? (
           <p className="text-xs text-[var(--text-muted)]">
@@ -532,7 +609,7 @@ export function SettingsSecurityTab({
                     {s.userAgent || "Web Browser Session"}
                   </p>
                   <p className="text-[var(--text-muted)]">
-                    IP: {s.ipAddress || "127.0.0.1"} · Last active{" "}
+                    IP: {s.ipAddress || "unknown"} · Last active{" "}
                     {formatRelativeTime(s.lastActiveAt)}
                   </p>
                 </div>

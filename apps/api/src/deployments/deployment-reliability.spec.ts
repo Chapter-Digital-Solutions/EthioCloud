@@ -85,7 +85,7 @@ describe('Deployment Reliability, Auto-Detection & Rollback', () => {
         'dist',
         '.nginx.semay.conf',
       );
-      expect(staticDf).toContain('FROM nginx:alpine');
+      expect(staticDf).toContain('FROM nginx:1.27-alpine');
 
       // 4. Node.js
       const nodeDir = path.join(tmpRoot, 'node-app');
@@ -122,6 +122,9 @@ describe('Deployment Reliability, Auto-Detection & Rollback', () => {
     jest
       .spyOn(runner, 'ensureProjectNetwork')
       .mockResolvedValue('semay-net-p1');
+    jest
+      .spyOn(runner, 'ensureBuildNetwork')
+      .mockResolvedValue('semay-build-net-p1');
     jest
       .spyOn(runner as any, 'execCommand')
       .mockRejectedValue(new Error('Simulated build failure'));
@@ -246,17 +249,21 @@ describe('Deployment Reliability, Auto-Detection & Rollback', () => {
     jest.spyOn(runner as any, 'checkPortHealthy').mockResolvedValue(true);
     jest.spyOn(runner, 'stopApp').mockResolvedValue();
 
-    let capturedCmd = '';
+    let capturedArgs: string[] = [];
     let envFileContentDuringRun = '';
     jest
       .spyOn(runner as any, 'execCapture')
-      .mockImplementation(async (cmd: string) => {
-        capturedCmd = cmd;
-        const match = cmd.match(/--env-file "([^"]+)"/);
-        if (match?.[1] && fs.existsSync(match[1])) {
-          envFileContentDuringRun = fs.readFileSync(match[1], 'utf8');
+      .mockImplementation(async (args: string[]) => {
+        if (args[1] === 'run') {
+          capturedArgs = args;
+          const envIdx = args.indexOf('--env-file');
+          const envPath = envIdx >= 0 ? args[envIdx + 1] : null;
+          if (envPath && fs.existsSync(envPath)) {
+            envFileContentDuringRun = fs.readFileSync(envPath, 'utf8');
+          }
+          return 'ctr-rb-1';
         }
-        return 'ctr-rb-1';
+        return '172.20.0.1'; // network gateway lookup
       });
 
     await runner.rollbackToImage(
@@ -284,7 +291,9 @@ describe('Deployment Reliability, Auto-Detection & Rollback', () => {
       'semay/shop:dep123',
     );
 
-    expect(capturedCmd).toContain('--env-file ');
+    expect(capturedArgs).toContain('--env-file');
+    expect(capturedArgs).toContain('--cap-drop=ALL');
+    expect(capturedArgs.join(' ')).toContain('172.20.0.1:4222:3000');
     expect(envFileContentDuringRun).toContain(
       'DATABASE_URL=postgresql://u:p@semay-db-shop:5432/db',
     );
@@ -342,7 +351,7 @@ describe('Deployment Reliability, Auto-Detection & Rollback', () => {
     expect(ok).toBe(true);
     expect(httpSpy).not.toHaveBeenCalled();
     expect(execCaptureSpy).toHaveBeenCalledWith(
-      'docker inspect -f "{{.State.Running}}" worker-ctr-1',
+      ['docker', 'inspect', '-f', '{{.State.Running}}', 'worker-ctr-1'],
       expect.any(String),
     );
 

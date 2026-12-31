@@ -1,6 +1,7 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { getCurrentRequestMeta } from '../common/util/request-meta.util';
+import { assertPublicHttpUrl } from '../common/config/url-safety';
 
 export type ActivityCategory =
   | 'auth'
@@ -11,7 +12,9 @@ export type ActivityCategory =
   | 'deploy'
   | 'database'
   | 'storage'
-  | 'domain';
+  | 'domain'
+  | 'project'
+  | 'security';
 
 export interface RecordAuditInput {
   organizationId?: string | null;
@@ -40,6 +43,25 @@ export class ActivityService {
 
   constructor(private readonly prisma: PrismaService) {}
 
+  private scrubMetadata(value: any, depth = 0): any {
+    if (depth > 4 || value === null || value === undefined) return value;
+    if (Array.isArray(value)) {
+      return value.slice(0, 50).map((v) => this.scrubMetadata(v, depth + 1));
+    }
+    if (typeof value === 'object') {
+      const out: Record<string, any> = {};
+      for (const [k, v] of Object.entries(value).slice(0, 50)) {
+        out[k] =
+          /secret|password|token|api[-_]?key|authorization|credential/i.test(k)
+            ? '[redacted]'
+            : this.scrubMetadata(v, depth + 1);
+      }
+      return out;
+    }
+    if (typeof value === 'string') return value.slice(0, 500);
+    return value;
+  }
+
   async recordAudit(input: RecordAuditInput): Promise<void> {
     try {
       const reqMeta = getCurrentRequestMeta();
@@ -47,14 +69,18 @@ export class ActivityService {
         data: {
           organizationId: input.organizationId ?? null,
           actorUserId: input.actorUserId ?? null,
-          actorEmail: input.actorEmail ?? null,
-          category: input.category,
-          action: input.action,
-          title: input.title,
-          subtitle: input.subtitle,
-          ipAddress: input.ipAddress ?? reqMeta.ipAddress ?? null,
-          userAgent: input.userAgent ?? reqMeta.userAgent ?? null,
-          metadata: input.metadata ?? undefined,
+          actorEmail: input.actorEmail?.slice(0, 255) ?? null,
+          category: input.category.slice(0, 50),
+          action: input.action.slice(0, 100),
+          title: input.title.slice(0, 255),
+          subtitle: input.subtitle.slice(0, 2000),
+          ipAddress:
+            (input.ipAddress ?? reqMeta.ipAddress)?.slice(0, 64) ?? null,
+          userAgent:
+            (input.userAgent ?? reqMeta.userAgent)?.slice(0, 255) ?? null,
+          metadata: input.metadata
+            ? this.scrubMetadata(input.metadata)
+            : undefined,
         },
       });
     } catch (err: any) {
@@ -69,8 +95,8 @@ export class ActivityService {
           userId: input.userId,
           organizationId: input.organizationId ?? null,
           category: input.category,
-          title: input.title,
-          subtitle: input.subtitle,
+          title: input.title.slice(0, 255),
+          subtitle: input.subtitle.slice(0, 2000),
         },
       });
     } catch (err: any) {
@@ -96,8 +122,8 @@ export class ActivityService {
           userId: m.userId,
           organizationId: input.organizationId,
           category: input.category,
-          title: input.title,
-          subtitle: input.subtitle,
+          title: input.title.slice(0, 255),
+          subtitle: input.subtitle.slice(0, 2000),
         })),
       });
     } catch (err: any) {
@@ -216,17 +242,21 @@ export class ActivityService {
         return;
       }
 
+      // Re-validate at dispatch time (stored URLs may predate validation)
+      // and refuse redirects so a public URL cannot bounce into the LAN.
+      const target = assertPublicHttpUrl(org.webhookUrl, 'Webhook URL');
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 4000);
-      await fetch(org.webhookUrl, {
+      await fetch(target.toString(), {
+        redirect: 'error',
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          ...payload,
           event,
           workspace: org.name,
           timestamp: new Date().toISOString(),
           text: `[${org.name}] ${event}: ${payload.message || JSON.stringify(payload)}`,
-          ...payload,
         }),
         signal: controller.signal,
       }).finally(() => clearTimeout(timer));

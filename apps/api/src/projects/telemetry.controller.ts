@@ -10,14 +10,17 @@ import {
   HttpException,
   HttpStatus,
   Injectable,
+  NestInterceptor,
   OnModuleDestroy,
+  Options,
   Param,
   Post,
+  UseInterceptors,
   Query,
   Ip,
   UseGuards,
 } from '@nestjs/common';
-import { IsNumber, IsOptional, IsString, MaxLength } from 'class-validator';
+import { Observable } from 'rxjs';
 import { ProjectInsightsService } from './project-insights.service';
 import { SharedRateLimiter } from '../common/guards/rate-limit.helper';
 import { PrismaService } from '../common/prisma/prisma.service';
@@ -38,7 +41,7 @@ export class TelemetryRateLimitGuard implements CanActivate, OnModuleDestroy {
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const req = context.switchToHttp().getRequest();
     const res = context.switchToHttp().getResponse();
-    const ip = req.ip || req.headers?.['x-forwarded-for'] || 'unknown';
+    const ip = req.ip || req.socket?.remoteAddress || 'unknown';
     const result = await this.limiter.consume(
       String(ip),
       this.limit,
@@ -55,64 +58,110 @@ export class TelemetryRateLimitGuard implements CanActivate, OnModuleDestroy {
   }
 }
 
-class CollectPageViewDto {
-  @IsString()
-  @MaxLength(100)
-  projectId: string;
-
-  @IsOptional()
-  @IsString()
-  @MaxLength(300)
-  path?: string;
-
-  @IsOptional()
-  @IsString()
-  @MaxLength(200)
-  referrer?: string;
-
-  @IsOptional()
-  @IsString()
-  @MaxLength(16)
-  country?: string;
+/**
+ * Telemetry ingestion accepts two body shapes:
+ *  - application/json (server-side callers, curl), and
+ *  - form-encoded JSON via navigator.sendBeacon (the browser snippet:
+ *    a single `payload` field holding the JSON string).
+ * The beacon form is a CORS "simple request", so it reaches the API from
+ * a customer's deployed site even though the global CORS policy only
+ * allows the Semay console origin. Bodies are parsed and validated by
+ * hand because the global ValidationPipe cannot validate a form body.
+ * (Proper long-term fix, reported as shared wiring: exempt /telemetry/*
+ * from the global CORS allowlist in main.ts.)
+ */
+export function parseTelemetryBody(body: unknown): Record<string, any> {
+  let value: any = body;
+  if (typeof value === 'string') {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      throw new BadRequestException('Telemetry body must be JSON.');
+    }
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new BadRequestException('Telemetry body must be a JSON object.');
+  }
+  if (typeof value.payload === 'string') {
+    try {
+      const inner = JSON.parse(value.payload);
+      if (inner && typeof inner === 'object' && !Array.isArray(inner)) {
+        return inner;
+      }
+    } catch {
+      throw new BadRequestException('Telemetry payload must be JSON.');
+    }
+    throw new BadRequestException('Telemetry payload must be a JSON object.');
+  }
+  return value;
 }
 
-class CollectWebVitalDto {
-  @IsString()
-  @MaxLength(100)
-  projectId: string;
+function requireProjectId(body: Record<string, any>): string {
+  const projectId = body.projectId;
+  if (typeof projectId !== 'string' || !projectId || projectId.length > 100) {
+    throw new BadRequestException('projectId is required.');
+  }
+  return projectId;
+}
 
-  @IsOptional()
-  @IsString()
-  @MaxLength(300)
-  path?: string;
+function optionalString(
+  body: Record<string, any>,
+  key: string,
+  maxLength: number,
+): string | undefined {
+  const value = body[key];
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'string' || value.length > maxLength) {
+    throw new BadRequestException(`${key} must be a short string.`);
+  }
+  return value;
+}
 
-  @IsOptional()
-  @IsNumber()
-  lcp?: number;
+function optionalNumber(
+  body: Record<string, any>,
+  key: string,
+  max: number,
+): number | undefined {
+  const raw = body[key];
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  const value = typeof raw === 'string' ? Number(raw) : raw;
+  if (
+    typeof value !== 'number' ||
+    !Number.isFinite(value) ||
+    value < 0 ||
+    value > max
+  ) {
+    throw new BadRequestException(
+      `${key} must be a number between 0 and ${max}.`,
+    );
+  }
+  return value;
+}
 
-  @IsOptional()
-  @IsNumber()
-  cls?: number;
+export function isDoNotTrack(headers: { dnt?: string; gpc?: string }): boolean {
+  return headers.dnt === '1' || headers.gpc === '1';
+}
 
-  @IsOptional()
-  @IsNumber()
-  inp?: number;
-
-  @IsOptional()
-  @IsNumber()
-  fcp?: number;
-
-  @IsOptional()
-  @IsNumber()
-  ttfb?: number;
-
-  @IsOptional()
-  @IsString()
-  @MaxLength(40)
-  device?: string;
+/**
+ * Telemetry is a public, credential-free beacon endpoint: any origin may
+ * POST, nothing sensitive is returned. (Preflight for application/json
+ * is still answered by the global CORS middleware first, which is why
+ * the snippet uses sendBeacon; see parseTelemetryBody.)
+ */
+@Injectable()
+export class TelemetryCorsInterceptor implements NestInterceptor {
+  intercept(context: ExecutionContext, next: any): Observable<any> {
+    const res = context.switchToHttp().getResponse();
+    res?.setHeader?.('Access-Control-Allow-Origin', '*');
+    res?.setHeader?.('Access-Control-Allow-Methods', 'POST, GET, OPTIONS');
+    res?.setHeader?.('Access-Control-Allow-Headers', 'Content-Type');
+    res?.setHeader?.('Vary', 'Origin');
+    return next.handle();
+  }
 }
 
 @UseGuards(TelemetryRateLimitGuard)
+@UseInterceptors(TelemetryCorsInterceptor)
 @Controller('telemetry')
 export class TelemetryController {
   constructor(
@@ -130,32 +179,74 @@ export class TelemetryController {
     }
   }
 
+  @Options('pageview')
+  pageViewPreflight() {
+    return {};
+  }
+
+  @Options('vitals')
+  vitalsPreflight() {
+    return {};
+  }
+
   @Post('pageview')
   @HttpCode(202)
   async collectPageView(
-    @Body() dto: CollectPageViewDto,
+    @Body() rawBody: unknown,
     @Ip() ip: string,
     @Headers('user-agent') userAgent?: string,
     @Headers('cf-ipcountry') cfCountry?: string,
+    @Headers('dnt') dnt?: string,
+    @Headers('sec-gpc') gpc?: string,
   ) {
-    await this.assertProjectExists(dto.projectId);
-    await this.insights.recordPageView({
-      projectId: dto.projectId,
-      path: dto.path,
-      referrer: dto.referrer,
-      country: dto.country || cfCountry || 'ET',
+    if (isDoNotTrack({ dnt, gpc })) {
+      return { accepted: false, reason: 'do-not-track' };
+    }
+    const body = parseTelemetryBody(rawBody);
+    const projectId = requireProjectId(body);
+    await this.assertProjectExists(projectId);
+    const result = await this.insights.recordPageView({
+      projectId,
+      path: optionalString(body, 'path', 300),
+      referrer: optionalString(body, 'referrer', 200),
+      // No fabricated default country: unknown stays unknown downstream.
+      country: optionalString(body, 'country', 2) || cfCountry,
       ip,
       userAgent,
     });
-    return { accepted: true };
+    return {
+      accepted: result.recorded,
+      ...(result.recorded ? {} : { reason: result.reason }),
+    };
   }
 
   @Post('vitals')
   @HttpCode(202)
-  async collectVitals(@Body() dto: CollectWebVitalDto) {
-    await this.assertProjectExists(dto.projectId);
-    await this.insights.recordWebVital(dto);
-    return { accepted: true };
+  async collectVitals(
+    @Body() rawBody: unknown,
+    @Headers('dnt') dnt?: string,
+    @Headers('sec-gpc') gpc?: string,
+  ) {
+    if (isDoNotTrack({ dnt, gpc })) {
+      return { accepted: false, reason: 'do-not-track' };
+    }
+    const body = parseTelemetryBody(rawBody);
+    const projectId = requireProjectId(body);
+    await this.assertProjectExists(projectId);
+    const result = await this.insights.recordWebVital({
+      projectId,
+      path: optionalString(body, 'path', 300),
+      lcp: optionalNumber(body, 'lcp', 600_000),
+      cls: optionalNumber(body, 'cls', 100),
+      inp: optionalNumber(body, 'inp', 600_000),
+      fcp: optionalNumber(body, 'fcp', 600_000),
+      ttfb: optionalNumber(body, 'ttfb', 600_000),
+      device: optionalString(body, 'device', 40),
+    });
+    return {
+      accepted: result.recorded,
+      ...(result.recorded ? {} : { reason: result.reason }),
+    };
   }
 
   @Get('toggles/:projectId')
@@ -178,7 +269,6 @@ export class TelemetryController {
     }
     return {
       projectId,
-      email: email?.trim().toLowerCase() || null,
       toggles: evaluated,
     };
   }

@@ -3,8 +3,10 @@ import {
   Injectable,
   NotFoundException,
   Optional,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import * as crypto from 'crypto';
+import * as dns from 'dns';
 import * as net from 'net';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { EncryptionService } from '../common/crypto/encryption.service';
@@ -12,6 +14,51 @@ import { AppRunnerService } from '../deployments/app-runner.service';
 import { ProxyService } from '../domains/proxy.service';
 import { workspaceWhere } from '../common/workspace/workspace-scope';
 import { ActivityService } from '../activity/activity.service';
+import { resolveEncryptionSecret } from '../common/config/secrets';
+import { redactSecrets } from '../common/util/redact.util';
+import { EdgeCacheService } from '../platform/edge-cache.service';
+import {
+  assertLogDrainHostResolvesPublic,
+  assertLogDrainUrl,
+  generateLogDrainSecret,
+  maskLogDrainUrl,
+  signLogDrainPayload,
+} from './log-drain.util';
+
+export const ANALYTICS_RETENTION_DAYS = Math.max(
+  7,
+  Number(process.env.ANALYTICS_RETENTION_DAYS || 90),
+);
+
+/** What the analytics pipeline collects, disclosed to project owners. */
+export const ANALYTICS_PRIVACY_DISCLOSURE = {
+  collected: [
+    'Page path only (query string and fragment are stripped before storage)',
+    'Referrer host only (never the full referring URL)',
+    'Country code when the edge provides one, otherwise "Unknown"',
+    'A daily-rotating HMAC of IP + user-agent for unique-visitor counts; the raw IP and user-agent are never stored',
+    'Core Web Vitals numbers (LCP/CLS/INP/FCP/TTFB) and a coarse device class (mobile/tablet/desktop)',
+  ],
+  notCollected: [
+    'No cookies, no local-storage identifiers, no fingerprinting',
+    'No raw IP addresses, user-agents, query strings, or form input',
+    'Visitors sending Do-Not-Track or Global Privacy Control are not recorded at all',
+    'Known bots/crawlers are not recorded as page views',
+  ],
+  retentionDays: ANALYTICS_RETENTION_DAYS,
+  note: 'Events older than the retention window are pruned automatically. Anyone who knows a project id can submit events for it, so treat counts as directional, not billing-grade.',
+};
+
+interface LogDrainConfig {
+  url: string;
+  secretEnc: string;
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+  lastDeliveryAt?: string | null;
+  lastDeliveryStatus?: string | null;
+  lastBatchHash?: string | null;
+}
 
 export interface FirewallUpdateInput {
   enabled?: boolean;
@@ -30,7 +77,13 @@ export class ProjectInsightsService {
     private readonly appRunner: AppRunnerService,
     private readonly proxy: ProxyService,
     @Optional() private readonly activity?: ActivityService,
+    // Optional until PlatformModule exports EdgeCacheService and
+    // ProjectsModule imports it; purge endpoints answer 503 until then
+    // instead of pretending a purge happened.
+    @Optional() private readonly edgeCache?: EdgeCacheService,
   ) {}
+
+  private lastAnalyticsPruneAt = 0;
 
   private async assertProject(
     userId: string,
@@ -82,6 +135,87 @@ export class ProjectInsightsService {
     return ip;
   }
 
+  private clampVital(value: number | undefined, max: number): number | null {
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+      return null;
+    }
+    return Math.min(value, max);
+  }
+
+  /**
+   * Path-only sanitisation: query strings and fragments routinely carry
+   * tokens, emails and search terms, so they are never stored. Anything
+   * that is not a plausible path collapses to '/'.
+   */
+  sanitizeAnalyticsPath(raw?: string): string {
+    let path = String(raw || '/')
+      .split(/[?#]/)[0]
+      .trim();
+    if (!path.startsWith('/')) path = `/${path}`;
+    // Drop control chars / backslashes / whitespace runs.
+    path = path.replace(/[\s\\\u0000-\u001f\u007f]+/g, '-');
+    try {
+      path = decodeURIComponent(path);
+    } catch {
+      /* keep the raw form */
+    }
+    path = path.split(/[?#]/)[0];
+    return (path || '/').slice(0, 255);
+  }
+
+  private sanitizeReferrerHost(raw?: string): string {
+    if (!raw) return 'Direct';
+    const host = raw
+      .trim()
+      .replace(/^https?:\/\//i, '')
+      .split(/[/?#]/)[0]
+      .toLowerCase();
+    return /^[a-z0-9.-]+\.[a-z]{2,}$/.test(host)
+      ? host.slice(0, 255)
+      : 'Direct';
+  }
+
+  private sanitizeCountry(raw?: string): string {
+    const code = String(raw || '')
+      .trim()
+      .toUpperCase();
+    // Never invent a country: unknown stays unknown.
+    return /^[A-Z]{2}$/.test(code) && code !== 'XX' ? code : 'Unknown';
+  }
+
+  private sanitizeDevice(raw?: string): string {
+    const device = String(raw || '')
+      .trim()
+      .toLowerCase();
+    return ['mobile', 'tablet', 'desktop'].includes(device)
+      ? device
+      : 'unknown';
+  }
+
+  private isBotUserAgent(userAgent?: string): boolean {
+    return /bot|crawler|spider|headless|lighthouse|pingdom|uptimerobot|curl\/|wget\//i.test(
+      userAgent || '',
+    );
+  }
+
+  /** Opportunistic retention prune, at most once an hour per process. */
+  private async pruneAnalyticsIfDue() {
+    const now = Date.now();
+    if (now - this.lastAnalyticsPruneAt < 60 * 60_000) return;
+    this.lastAnalyticsPruneAt = now;
+    const cutoff = new Date(
+      now - ANALYTICS_RETENTION_DAYS * 24 * 60 * 60 * 1000,
+    );
+    await Promise.allSettled([
+      this.prisma.projectPageView.deleteMany({
+        where: { createdAt: { lt: cutoff } },
+      }),
+      this.prisma.projectWebVital.deleteMany({
+        where: { createdAt: { lt: cutoff } },
+      }),
+    ]);
+  }
+
   async recordPageView(input: {
     projectId: string;
     path?: string;
@@ -97,33 +231,33 @@ export class ProjectInsightsService {
     if (!project) {
       throw new NotFoundException('Project not found');
     }
+    if (this.isBotUserAgent(input.userAgent)) {
+      return { recorded: false, reason: 'bot' as const };
+    }
 
     const dayKey = new Date().toISOString().slice(0, 10);
+    // HMAC with a server-side secret (not a bare hash): an IPv4 address
+    // space is small enough to brute-force against an unsalted SHA-256.
+    const salt =
+      process.env.ANALYTICS_HASH_SALT?.trim() || resolveEncryptionSecret();
     const visitorHash = crypto
-      .createHash('sha256')
+      .createHmac('sha256', salt)
       .update(
         `${input.projectId}|${input.ip || 'anon'}|${input.userAgent || ''}|${dayKey}`,
       )
       .digest('hex');
 
-    const cleanPath = (input.path || '/').slice(0, 255);
-    const cleanRef = input.referrer
-      ? input.referrer
-          .replace(/^https?:\/\//i, '')
-          .split('/')[0]
-          .slice(0, 255)
-      : 'Direct';
-    const cleanCountry = (input.country || 'ET').toUpperCase().slice(0, 16);
-
-    return this.prisma.projectPageView.create({
+    void this.pruneAnalyticsIfDue();
+    const row = await this.prisma.projectPageView.create({
       data: {
         projectId: input.projectId,
-        path: cleanPath,
-        referrer: cleanRef,
-        country: cleanCountry,
+        path: this.sanitizeAnalyticsPath(input.path),
+        referrer: this.sanitizeReferrerHost(input.referrer),
+        country: this.sanitizeCountry(input.country),
         visitorHash,
       },
     });
+    return { recorded: true as const, id: row.id };
   }
 
   async recordWebVital(input: {
@@ -143,19 +277,27 @@ export class ProjectInsightsService {
     if (!project) {
       throw new NotFoundException('Project not found');
     }
+    const values = {
+      lcp: this.clampVital(input.lcp, 600_000),
+      cls: this.clampVital(input.cls, 100),
+      inp: this.clampVital(input.inp, 600_000),
+      fcp: this.clampVital(input.fcp, 600_000),
+      ttfb: this.clampVital(input.ttfb, 600_000),
+    };
+    if (Object.values(values).every((v) => v === null)) {
+      return { recorded: false, reason: 'no-metrics' as const };
+    }
 
-    return this.prisma.projectWebVital.create({
+    void this.pruneAnalyticsIfDue();
+    const row = await this.prisma.projectWebVital.create({
       data: {
         projectId: input.projectId,
-        path: (input.path || '/').slice(0, 255),
-        lcp: typeof input.lcp === 'number' ? input.lcp : null,
-        cls: typeof input.cls === 'number' ? input.cls : null,
-        inp: typeof input.inp === 'number' ? input.inp : null,
-        fcp: typeof input.fcp === 'number' ? input.fcp : null,
-        ttfb: typeof input.ttfb === 'number' ? input.ttfb : null,
-        device: (input.device || 'desktop').slice(0, 32),
+        path: this.sanitizeAnalyticsPath(input.path),
+        ...values,
+        device: this.sanitizeDevice(input.device),
       },
     });
+    return { recorded: true as const, id: row.id };
   }
 
   async getAnalytics(
@@ -167,10 +309,16 @@ export class ProjectInsightsService {
     await this.assertProject(userId, projectId, organizationId);
     const since = this.getRangeStart(range);
 
+    // Bounded read: aggregation happens in memory, so an unbounded scan
+    // would let one busy (or spammed) project exhaust API memory. The
+    // truncation is disclosed to the caller instead of hidden.
+    const ANALYTICS_ROW_CAP = 50_000;
     const rows = await this.prisma.projectPageView.findMany({
       where: { projectId, createdAt: { gte: since } },
-      orderBy: { createdAt: 'asc' },
+      orderBy: { createdAt: 'desc' },
+      take: ANALYTICS_ROW_CAP,
     });
+    rows.reverse();
 
     const uniqueVisitors = new Set(rows.map((r) => r.visitorHash)).size;
 
@@ -204,6 +352,8 @@ export class ProjectInsightsService {
 
     return {
       range,
+      truncated: rows.length >= ANALYTICS_ROW_CAP,
+      privacy: ANALYTICS_PRIVACY_DISCLOSURE,
       totalPageViews: rows.length,
       uniqueVisitors,
       topPages: countBy((r) => r.path).map(([path, views]) => ({
@@ -296,6 +446,9 @@ export class ProjectInsightsService {
 
     return {
       range,
+      // p75 values come from at most the 1,000 most recent samples.
+      sampleCap: 1000,
+      privacy: ANALYTICS_PRIVACY_DISCLOSURE,
       sampleCount: rows.length,
       score: rows.length > 0 ? score : null,
       lcpP75,
@@ -365,11 +518,25 @@ export class ProjectInsightsService {
     }
 
     const plainSecret = this.encryption.decrypt(bucket.secretKey);
+    // Apps must reach storage at the public endpoint when one is configured;
+    // the stored endpointUrl may be the internal MinIO address. Strip any
+    // legacy /<bucket> suffix so SDKs get the root endpoint.
+    const rawPublicEndpoint = (process.env.MINIO_PUBLIC_ENDPOINT || '')
+      .trim()
+      .replace(/\/+$/, '');
+    let endpoint = rawPublicEndpoint
+      ? rawPublicEndpoint.startsWith('http')
+        ? rawPublicEndpoint
+        : `https://${rawPublicEndpoint}`
+      : bucket.endpointUrl;
+    if (endpoint.endsWith(`/${bucket.name}`)) {
+      endpoint = endpoint.slice(0, -bucket.name.length - 1);
+    }
     const pairs: Array<{ key: string; value: string; isSecret: boolean }> = [
       { key: 'SEMAY_STORAGE_BUCKET', value: bucket.name, isSecret: false },
       {
         key: 'SEMAY_STORAGE_ENDPOINT',
-        value: bucket.endpointUrl,
+        value: endpoint,
         isSecret: false,
       },
       {
@@ -378,6 +545,12 @@ export class ProjectInsightsService {
         isSecret: true,
       },
       { key: 'SEMAY_STORAGE_SECRET_KEY', value: plainSecret, isSecret: true },
+      // Standard AWS SDK names so off-the-shelf S3 clients work unchanged.
+      { key: 'AWS_ACCESS_KEY_ID', value: bucket.accessKey, isSecret: true },
+      { key: 'AWS_SECRET_ACCESS_KEY', value: plainSecret, isSecret: true },
+      { key: 'AWS_REGION', value: 'us-east-1', isSecret: false },
+      { key: 'AWS_ENDPOINT_URL_S3', value: endpoint, isSecret: false },
+      { key: 'S3_BUCKET', value: bucket.name, isSecret: false },
     ];
 
     for (const item of pairs) {
@@ -417,7 +590,7 @@ export class ProjectInsightsService {
 
     return {
       success: true,
-      message: `Bucket '${bucket.name}' attached to '${project.name}' (SEMAY_STORAGE_* env vars injected).`,
+      message: `Bucket '${bucket.name}' attached to '${project.name}' (SEMAY_STORAGE_* and AWS_*/S3_BUCKET env vars injected). Redeploy the project to apply them to running containers.`,
     };
   }
 
@@ -508,6 +681,512 @@ export class ProjectInsightsService {
     return {
       ...updated,
       proxySynced,
+      // Honest enforcement status: IP blocking / bot filtering sync to the
+      // proxy; per-path rate limiting and DDoS toggles are stored config
+      // that the edge does not enforce yet.
+      enforcement: {
+        blockedIps: proxySynced,
+        blockBots: proxySynced,
+        rateLimitRpm: false,
+        ddosProtection: false,
+      },
+    };
+  }
+  // ------------------------------------------------------------------
+  // Alerts (derived live from real rows; no push delivery yet)
+  // ------------------------------------------------------------------
+
+  /**
+   * Current problems for one project, computed from deployments, captured
+   * traces, container metrics and web vitals. This is an on-demand check,
+   * not a paging system: nothing is sent anywhere until a scheduler /
+   * notification wiring calls it (reported as shared wiring).
+   */
+  async getProjectAlerts(
+    userId: string,
+    projectId: string,
+    organizationId?: string,
+  ) {
+    const project = await this.assertProject(userId, projectId, organizationId);
+    const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const [deployments, traces, metrics, vitals] = await Promise.all([
+      this.prisma.deployment.findMany({
+        where: { projectId, createdAt: { gte: since24h } },
+        orderBy: { createdAt: 'desc' },
+        take: 50,
+        select: { id: true, status: true, branch: true, createdAt: true },
+      }),
+      this.prisma.requestTrace.findMany({
+        where: { projectId, createdAt: { gte: since24h } },
+        orderBy: { createdAt: 'desc' },
+        take: 100,
+        select: {
+          statusCode: true,
+          totalMs: true,
+          path: true,
+          createdAt: true,
+        },
+      }),
+      this.prisma.containerMetric.findMany({
+        where: { projectId, createdAt: { gte: since24h } },
+        orderBy: { createdAt: 'desc' },
+        take: 10,
+        select: {
+          cpuPercent: true,
+          memoryMb: true,
+          memoryLimitMb: true,
+          status: true,
+          createdAt: true,
+        },
+      }),
+      this.prisma.projectWebVital.findMany({
+        where: { projectId, createdAt: { gte: since24h }, lcp: { not: null } },
+        orderBy: { createdAt: 'desc' },
+        take: 200,
+        select: { lcp: true },
+      }),
+    ]);
+
+    const alerts: Array<{
+      severity: 'critical' | 'warning' | 'info';
+      kind: string;
+      title: string;
+      detail: string;
+      evidence: string;
+    }> = [];
+
+    const failed = deployments.filter((d) =>
+      ['FAILED', 'ERROR'].includes(String(d.status).toUpperCase()),
+    );
+    if (failed.length > 0) {
+      alerts.push({
+        severity: 'critical',
+        kind: 'deployment-failed',
+        title: `${failed.length} failed deployment${failed.length === 1 ? '' : 's'} in the last 24h`,
+        detail: `Most recent failure was branch ${failed[0].branch || 'unknown'}. Check the build log before redeploying.`,
+        evidence: `${deployments.length} deployment(s) examined`,
+      });
+    }
+
+    const serverErrors = traces.filter((t) => t.statusCode >= 500);
+    if (serverErrors.length > 0) {
+      alerts.push({
+        severity: 'critical',
+        kind: 'trace-5xx',
+        title: `${serverErrors.length} captured trace${serverErrors.length === 1 ? '' : 's'} returned 5xx`,
+        detail: `Latest: ${serverErrors[0].path} returned ${serverErrors[0].statusCode}. Traces are manual probes, so this is a sample, not an error rate.`,
+        evidence: `${traces.length} trace(s) in 24h`,
+      });
+    }
+    const slow = traces.filter((t) => t.totalMs >= 2000);
+    if (slow.length > 0 && serverErrors.length === 0) {
+      alerts.push({
+        severity: 'warning',
+        kind: 'trace-slow',
+        title: `${slow.length} captured trace${slow.length === 1 ? '' : 's'} took 2s or more`,
+        detail: `Slowest probe: ${Math.max(...slow.map((t) => t.totalMs))}ms. Compare the app-processing span against body-read time.`,
+        evidence: `${traces.length} trace(s) in 24h`,
+      });
+    }
+
+    const recent = metrics.slice(0, 3);
+    if (recent.length === 3 && recent.every((m) => m.cpuPercent >= 90)) {
+      alerts.push({
+        severity: 'warning',
+        kind: 'cpu-sustained',
+        title: 'CPU at or above 90% for the last 3 samples',
+        detail:
+          'Samples are taken about every 30 seconds. Sustained saturation usually means the app needs a bigger plan or a hot loop fixed.',
+        evidence: recent.map((m) => `${Math.round(m.cpuPercent)}%`).join(', '),
+      });
+    }
+    if (
+      recent.length === 3 &&
+      recent.every(
+        (m) => m.memoryLimitMb > 0 && m.memoryMb / m.memoryLimitMb >= 0.9,
+      )
+    ) {
+      alerts.push({
+        severity: 'critical',
+        kind: 'memory-sustained',
+        title: 'Memory at or above 90% of the limit for the last 3 samples',
+        detail:
+          'The container is close to being OOM-killed. Raise the memory limit or find the leak.',
+        evidence: recent
+          .map((m) => `${Math.round(m.memoryMb)}/${m.memoryLimitMb} MB`)
+          .join(', '),
+      });
+    }
+    if (
+      project.status === 'ACTIVE' &&
+      project.containerId &&
+      metrics.length === 0
+    ) {
+      alerts.push({
+        severity: 'warning',
+        kind: 'metrics-missing',
+        title: 'No container metrics in the last 24h',
+        detail:
+          'The project looks active but the metrics collector recorded nothing. Monitoring charts will be empty until collection resumes.',
+        evidence: '0 samples in 24h',
+      });
+    }
+
+    if (vitals.length >= 10) {
+      const lcpP75 = this.percentile(
+        vitals.map((v) => v.lcp as number),
+        75,
+      );
+      if (lcpP75 > 4000) {
+        alerts.push({
+          severity: 'warning',
+          kind: 'lcp-poor',
+          title: `Largest Contentful Paint p75 is ${Math.round(lcpP75)}ms`,
+          detail:
+            'Real visitors wait over 4 seconds for the main content. Check Speed Insights per route.',
+          evidence: `${vitals.length} vitals sample(s) in 24h`,
+        });
+      }
+    }
+
+    return {
+      projectId,
+      projectName: project.name,
+      checkedAt: new Date().toISOString(),
+      delivery:
+        'On-demand only: alerts are computed when this is opened. No email/webhook paging is wired yet.',
+      alerts,
+    };
+  }
+
+  // ------------------------------------------------------------------
+  // Edge-cache purge for one project (optionally one path prefix)
+  // ------------------------------------------------------------------
+
+  async purgeProjectEdgeCache(
+    userId: string,
+    projectId: string,
+    pathPrefix?: string,
+    organizationId?: string,
+  ) {
+    await this.assertProject(userId, projectId, organizationId);
+    if (!this.edgeCache) {
+      throw new ServiceUnavailableException(
+        'Per-project cache purge is not wired on this server yet (EdgeCacheService is not exported to the projects module). Workspace purge on the Edge Cache page still works.',
+      );
+    }
+    const cleanPrefix = pathPrefix
+      ? this.sanitizeAnalyticsPath(pathPrefix)
+      : undefined;
+    return this.edgeCache.purgeForProject(
+      userId,
+      organizationId,
+      projectId,
+      cleanPrefix,
+    );
+  }
+
+  // ------------------------------------------------------------------
+  // Log drain webhook (HMAC-signed, SSRF-guarded)
+  //
+  // Interim storage: one SystemSetting row per project
+  // (key `logDrain:<projectId>`), secret encrypted at rest. A dedicated
+  // LogDrain model is the right long-term home and is reported as a
+  // schema request; this keeps the feature real without a migration.
+  // Delivery is manual ("send recent logs now") plus test-send; a
+  // scheduler calling deliverLogDrainBatch() is the remaining wiring
+  // for continuous streaming.
+  // ------------------------------------------------------------------
+
+  private logDrainKey(projectId: string) {
+    return `logDrain:${projectId}`;
+  }
+
+  private async readLogDrainConfig(
+    projectId: string,
+  ): Promise<LogDrainConfig | null> {
+    const row = await this.prisma.systemSetting.findUnique({
+      where: { key: this.logDrainKey(projectId) },
+    });
+    if (!row || typeof row.value !== 'object' || row.value === null) {
+      return null;
+    }
+    const value = row.value as unknown as LogDrainConfig;
+    return value.url && value.secretEnc ? value : null;
+  }
+
+  private async writeLogDrainConfig(
+    projectId: string,
+    config: LogDrainConfig,
+    userId?: string,
+  ) {
+    await this.prisma.systemSetting.upsert({
+      where: { key: this.logDrainKey(projectId) },
+      create: {
+        key: this.logDrainKey(projectId),
+        value: config as any,
+        description: 'Per-project log drain webhook (interim storage)',
+        updatedById: userId ?? null,
+      },
+      update: { value: config as any, updatedById: userId ?? null },
+    });
+  }
+
+  private publicLogDrain(config: LogDrainConfig | null) {
+    if (!config) return { configured: false as const };
+    return {
+      configured: true as const,
+      url: maskLogDrainUrl(config.url),
+      enabled: config.enabled,
+      hasSecret: true,
+      createdAt: config.createdAt,
+      updatedAt: config.updatedAt,
+      lastDeliveryAt: config.lastDeliveryAt ?? null,
+      lastDeliveryStatus: config.lastDeliveryStatus ?? null,
+      deliveryMode:
+        'Manual flush + test-send. Continuous streaming needs a scheduler (not wired yet).',
+    };
+  }
+
+  async getLogDrain(
+    userId: string,
+    projectId: string,
+    organizationId?: string,
+  ) {
+    await this.assertProject(userId, projectId, organizationId);
+    return this.publicLogDrain(await this.readLogDrainConfig(projectId));
+  }
+
+  async upsertLogDrain(
+    userId: string,
+    projectId: string,
+    dto: { url: string; enabled?: boolean; rotateSecret?: boolean },
+    organizationId?: string,
+  ) {
+    const project = await this.assertProject(userId, projectId, organizationId);
+    let parsed: URL;
+    try {
+      parsed = assertLogDrainUrl(dto.url || '');
+    } catch (err: any) {
+      throw new BadRequestException(err.message);
+    }
+    await this.assertDrainHostPublic(parsed);
+
+    const existing = await this.readLogDrainConfig(projectId);
+    const now = new Date().toISOString();
+    let plainSecret: string | null = null;
+    let secretEnc = existing?.secretEnc;
+    if (!secretEnc || dto.rotateSecret) {
+      plainSecret = generateLogDrainSecret();
+      secretEnc = this.encryption.encrypt(plainSecret);
+    }
+    const config: LogDrainConfig = {
+      url: parsed.toString(),
+      secretEnc,
+      enabled: dto.enabled ?? existing?.enabled ?? true,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+      lastDeliveryAt: existing?.lastDeliveryAt ?? null,
+      lastDeliveryStatus: existing?.lastDeliveryStatus ?? null,
+      lastBatchHash: existing?.lastBatchHash ?? null,
+    };
+    await this.writeLogDrainConfig(projectId, config, userId);
+    void this.activity?.recordAudit({
+      organizationId: project.organizationId,
+      actorUserId: userId,
+      category: 'deploy',
+      action: 'LOG_DRAIN_UPDATED',
+      title: 'Log drain webhook updated',
+      subtitle: `${project.name} -> ${maskLogDrainUrl(config.url)}`,
+    });
+    return {
+      ...this.publicLogDrain(config),
+      // Shown exactly once, when created or rotated. Never returned again.
+      ...(plainSecret
+        ? {
+            secret: plainSecret,
+            secretNote:
+              'Copy this signing secret now; it will not be shown again. Verify deliveries with HMAC-SHA256 over "<timestamp>.<body>".',
+          }
+        : {}),
+    };
+  }
+
+  async deleteLogDrain(
+    userId: string,
+    projectId: string,
+    organizationId?: string,
+  ) {
+    await this.assertProject(userId, projectId, organizationId);
+    await this.prisma.systemSetting
+      .delete({ where: { key: this.logDrainKey(projectId) } })
+      .catch(() => null);
+    return { configured: false as const, deleted: true };
+  }
+
+  /** DNS check, isolated so tests can stub resolution. */
+  protected async assertDrainHostPublic(url: URL): Promise<void> {
+    try {
+      await assertLogDrainHostResolvesPublic(url, async (hostname) => {
+        const records = await dns.promises.lookup(hostname, { all: true });
+        return records.map((r) => r.address);
+      });
+    } catch (err: any) {
+      throw new BadRequestException(err.message);
+    }
+  }
+
+  private async postToLogDrain(
+    config: LogDrainConfig,
+    payload: Record<string, unknown>,
+  ): Promise<{ ok: boolean; status: number | null; error?: string }> {
+    const url = assertLogDrainUrl(config.url);
+    await this.assertDrainHostPublic(url);
+    const body = JSON.stringify(payload);
+    const timestamp = new Date().toISOString();
+    const secret = this.encryption.decrypt(config.secretEnc);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const res = await fetch(url.toString(), {
+        method: 'POST',
+        redirect: 'error',
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': 'Semay-Log-Drain/1.0',
+          'X-Semay-Timestamp': timestamp,
+          'X-Semay-Signature': signLogDrainPayload(secret, timestamp, body),
+        },
+        body,
+        signal: controller.signal,
+      });
+      return { ok: res.ok, status: res.status };
+    } catch (err: any) {
+      return {
+        ok: false,
+        status: null,
+        error:
+          err?.name === 'AbortError'
+            ? 'Receiver did not answer within 5 seconds.'
+            : `Delivery failed: ${err?.message || 'network error'}`,
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async recordDrainDelivery(
+    projectId: string,
+    config: LogDrainConfig,
+    result: { ok: boolean; status: number | null; error?: string },
+    batchHash?: string,
+  ) {
+    const updated: LogDrainConfig = {
+      ...config,
+      updatedAt: new Date().toISOString(),
+      lastDeliveryAt: new Date().toISOString(),
+      lastDeliveryStatus: result.ok
+        ? `Delivered (HTTP ${result.status})`
+        : result.error || `Receiver returned HTTP ${result.status}`,
+      ...(batchHash ? { lastBatchHash: batchHash } : {}),
+    };
+    await this.writeLogDrainConfig(projectId, updated);
+    return updated;
+  }
+
+  async testLogDrain(
+    userId: string,
+    projectId: string,
+    organizationId?: string,
+  ) {
+    const project = await this.assertProject(userId, projectId, organizationId);
+    const config = await this.readLogDrainConfig(projectId);
+    if (!config) {
+      throw new BadRequestException(
+        'No log drain is configured for this project.',
+      );
+    }
+    const result = await this.postToLogDrain(config, {
+      type: 'semay.log_drain.test',
+      projectId,
+      projectName: project.name,
+      sentAt: new Date().toISOString(),
+      lines: [
+        'Semay log drain test delivery — if you can read this, signing and routing work.',
+      ],
+    });
+    const updated = await this.recordDrainDelivery(projectId, config, result);
+    return { ...result, drain: this.publicLogDrain(updated) };
+  }
+
+  /**
+   * Send the project's recent runtime log lines to its drain now.
+   * Lines are secret-redacted before they leave Semay. Identical repeat
+   * batches are skipped via a stored hash (tail overlap can still resend
+   * some lines after new output arrives — receivers should dedupe).
+   */
+  async deliverLogDrainBatch(
+    userId: string,
+    projectId: string,
+    organizationId?: string,
+  ) {
+    const project = await this.assertProject(userId, projectId, organizationId);
+    const config = await this.readLogDrainConfig(projectId);
+    if (!config) {
+      throw new BadRequestException(
+        'No log drain is configured for this project.',
+      );
+    }
+    if (!config.enabled) {
+      throw new BadRequestException('This log drain is disabled.');
+    }
+    const runtime = await this.getRuntimeLogs(
+      userId,
+      projectId,
+      100,
+      organizationId,
+    );
+    const lines = runtime.lines.map((line) => redactSecrets(line));
+    if (lines.length === 0) {
+      return {
+        ok: true,
+        status: null,
+        linesSent: 0,
+        skipped: 'No runtime log lines to send yet.',
+        drain: this.publicLogDrain(config),
+      };
+    }
+    const batchHash = crypto
+      .createHash('sha256')
+      .update(lines.join('\n'))
+      .digest('hex');
+    if (config.lastBatchHash === batchHash) {
+      return {
+        ok: true,
+        status: null,
+        linesSent: 0,
+        skipped:
+          'These exact lines were already delivered; nothing new since the last flush.',
+        drain: this.publicLogDrain(config),
+      };
+    }
+    const result = await this.postToLogDrain(config, {
+      type: 'semay.log_drain.batch',
+      projectId,
+      projectName: project.name,
+      sentAt: new Date().toISOString(),
+      lines,
+    });
+    const updated = await this.recordDrainDelivery(
+      projectId,
+      config,
+      result,
+      result.ok ? batchHash : undefined,
+    );
+    return {
+      ...result,
+      linesSent: result.ok ? lines.length : 0,
+      drain: this.publicLogDrain(updated),
     };
   }
 }

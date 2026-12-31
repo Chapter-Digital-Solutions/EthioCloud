@@ -1,8 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Gauge, Send } from "lucide-react";
-import { api } from "../../lib/api";
+import { Gauge } from "lucide-react";
+import { api, getApiErrorMessage } from "../../lib/api";
+import { AnalyticsSnippetPanel } from "../analytics/AnalyticsSnippetPanel";
 
 interface SpeedInsightsData {
   range: string;
@@ -32,7 +33,8 @@ export function ProjectSpeedInsightsTab({
   const [range, setRange] = useState<"24h" | "7d" | "30d">("7d");
   const [data, setData] = useState<SpeedInsightsData | null>(null);
   const [loading, setLoading] = useState(true);
-  const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
+  void canMutate;
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -41,8 +43,9 @@ export function ProjectSpeedInsightsTab({
         `/projects/${projectId}/speed-insights?range=${range}`,
       );
       setData(res.data);
-    } catch {
-      setData(null);
+      setError("");
+    } catch (err) {
+      setError(getApiErrorMessage(err, "Could not load speed insights — the values below are not real data."));
     } finally {
       setLoading(false);
     }
@@ -52,15 +55,10 @@ export function ProjectSpeedInsightsTab({
     load();
   }, [load]);
 
-  const sendSample = async () => {
-    setSending(true);
-    try {
-      await api.post(`/projects/${projectId}/analytics/test-event`);
-      await load();
-    } finally {
-      setSending(false);
-    }
-  };
+
+  const hasSamples = (data?.sampleCount ?? 0) > 0;
+  const vital = (value: number | undefined, format: (n: number) => string) =>
+    loading || !hasSamples || value === undefined ? "—" : format(value);
 
   const scoreColor =
     data?.score === null || data?.score === undefined
@@ -89,9 +87,10 @@ export function ProjectSpeedInsightsTab({
                 key={r}
                 type="button"
                 onClick={() => setRange(r)}
-                className={`px-3 py-1 font-mono text-[11px] border-b-2 cursor-pointer ${
+                aria-pressed={range === r}
+                className={`px-3 py-2 min-h-10 font-mono text-xs border-b-2 cursor-pointer ${
                   range === r
-                    ? "border-[#0EA5E9] text-[var(--text-primary)] font-semibold"
+                    ? "border-[#10B981] text-[var(--text-primary)] font-semibold"
                     : "border-transparent text-[var(--text-muted)]"
                 }`}
               >
@@ -99,55 +98,51 @@ export function ProjectSpeedInsightsTab({
               </button>
             ))}
           </div>
-          {canMutate && (
-            <button
-              type="button"
-              disabled={sending}
-              onClick={sendSample}
-              className="semay-btn-secondary h-8 px-3 rounded-md text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-            >
-              <Send className="w-3 h-3 text-[#0EA5E9]" />
-              {sending ? "Recording..." : "Send sample"}
-            </button>
-          )}
         </div>
       </div>
 
+      {error && (
+        <div role="alert" className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-400 flex flex-wrap items-center gap-2">
+          <span>{error}</span>
+          <button type="button" onClick={() => void load()} className="underline font-semibold cursor-pointer min-h-10 px-2">Retry</button>
+        </div>
+      )}
+
       <div className="grid grid-cols-2 md:grid-cols-6 border border-[var(--border-hairline)] rounded-md bg-[var(--bg-surface)] divide-y md:divide-y-0 md:divide-x divide-[var(--border-hairline)]">
         <div className="p-4">
-          <p className="text-[11px] text-[var(--text-muted)]">RES Score</p>
+          <p className="text-xs text-[var(--text-muted)]">RES Score</p>
           <p className={`font-mono text-xl font-semibold mt-1 ${scoreColor}`}>
             {loading ? "—" : data?.score !== null && data?.score !== undefined ? data.score : "N/A"}
           </p>
         </div>
         <div className="p-4">
-          <p className="text-[11px] text-[var(--text-muted)]">LCP (p75)</p>
+          <p className="text-xs text-[var(--text-muted)]">LCP (p75)</p>
           <p className="font-mono text-lg font-semibold text-[var(--text-primary)] mt-1">
-            {loading ? "—" : `${Math.round(data?.lcpP75 ?? 0)} ms`}
+            {vital(data?.lcpP75, (n) => `${Math.round(n)} ms`)}
           </p>
         </div>
         <div className="p-4">
-          <p className="text-[11px] text-[var(--text-muted)]">CLS (p75)</p>
+          <p className="text-xs text-[var(--text-muted)]">CLS (p75)</p>
           <p className="font-mono text-lg font-semibold text-[var(--text-primary)] mt-1">
-            {loading ? "—" : (data?.clsP75 ?? 0).toFixed(3)}
+            {vital(data?.clsP75, (n) => n.toFixed(3))}
           </p>
         </div>
         <div className="p-4">
-          <p className="text-[11px] text-[var(--text-muted)]">INP (p75)</p>
+          <p className="text-xs text-[var(--text-muted)]">INP (p75)</p>
           <p className="font-mono text-lg font-semibold text-[var(--text-primary)] mt-1">
-            {loading ? "—" : `${Math.round(data?.inpP75 ?? 0)} ms`}
+            {vital(data?.inpP75, (n) => `${Math.round(n)} ms`)}
           </p>
         </div>
         <div className="p-4">
-          <p className="text-[11px] text-[var(--text-muted)]">FCP (p75)</p>
+          <p className="text-xs text-[var(--text-muted)]">FCP (p75)</p>
           <p className="font-mono text-lg font-semibold text-[var(--text-primary)] mt-1">
-            {loading ? "—" : `${Math.round(data?.fcpP75 ?? 0)} ms`}
+            {vital(data?.fcpP75, (n) => `${Math.round(n)} ms`)}
           </p>
         </div>
         <div className="p-4">
-          <p className="text-[11px] text-[var(--text-muted)]">TTFB (p75)</p>
+          <p className="text-xs text-[var(--text-muted)]">TTFB (p75)</p>
           <p className="font-mono text-lg font-semibold text-[var(--text-primary)] mt-1">
-            {loading ? "—" : `${Math.round(data?.ttfbP75 ?? 0)} ms`}
+            {vital(data?.ttfbP75, (n) => `${Math.round(n)} ms`)}
           </p>
         </div>
       </div>
@@ -155,22 +150,23 @@ export function ProjectSpeedInsightsTab({
       <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden">
         <div className="px-5 py-3 border-b border-[var(--border-hairline)] flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <Gauge className="w-4 h-4 text-[#0EA5E9]" />
+            <Gauge className="w-4 h-4 text-[#10B981]" />
             <span className="text-xs font-semibold text-[var(--text-primary)]">
               Per-Route Web Vitals
             </span>
           </div>
-          <span className="font-mono text-[11px] text-[var(--text-muted)]">
+          <span className="font-mono text-xs text-[var(--text-muted)]">
             {data?.sampleCount ?? 0} samples
           </span>
         </div>
         {!data?.routes || data.routes.length === 0 ? (
           <p className="p-5 text-xs text-[var(--text-muted)]">
-            No Core Web Vitals samples yet. POST metrics to <code className="font-mono">/api/v1/telemetry/vitals</code> or click &ldquo;Send sample&rdquo;.
+            No Core Web Vitals samples yet, so the metrics above show \u2014 rather than fake zeros. Your app can POST metrics to <code className="font-mono">/api/v1/telemetry/vitals</code> with this project&apos;s id; samples then appear here.
           </p>
         ) : (
+          <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
-            <thead className="border-b border-[var(--border-hairline)] text-[10px] font-mono uppercase text-[var(--text-muted)]">
+            <thead className="border-b border-[var(--border-hairline)] text-xs font-mono uppercase text-[var(--text-muted)]">
               <tr>
                 <th className="px-5 py-2.5">Route</th>
                 <th className="px-5 py-2.5">Samples</th>
@@ -179,7 +175,7 @@ export function ProjectSpeedInsightsTab({
                 <th className="px-5 py-2.5">INP</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[var(--border-hairline)] font-mono text-[11px]">
+            <tbody className="divide-y divide-[var(--border-hairline)] font-mono text-xs">
               {data.routes.map((r) => (
                 <tr key={r.path}>
                   <td className="px-5 py-2.5 text-[var(--text-primary)]">{r.path}</td>
@@ -191,8 +187,10 @@ export function ProjectSpeedInsightsTab({
               ))}
             </tbody>
           </table>
+          </div>
         )}
       </section>
+      <AnalyticsSnippetPanel projectId={projectId} />
     </div>
   );
 }

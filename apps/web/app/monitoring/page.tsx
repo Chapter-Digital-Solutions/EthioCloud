@@ -1,14 +1,29 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { Activity, ArrowUpRight, Cpu, Globe, HardDrive, RefreshCw, Terminal, Timer, Zap } from "lucide-react";
+import {
+  Activity,
+  ArrowUpRight,
+  Cpu,
+  Globe,
+  HardDrive,
+  RefreshCw,
+  Terminal,
+  Timer,
+  Zap,
+} from "lucide-react";
 import { ConsoleShell } from "../../components/console/ConsoleShell";
 import { PageContainer } from "../../components/console/PageContainer";
 import { PageHeader } from "../../components/console/PageHeader";
 import { StatCard } from "../../components/console/StatCard";
 import { EmptyState } from "../../components/console/EmptyState";
-import { api } from "../../lib/api";
+import { api, getApiErrorMessage } from "../../lib/api";
+import { useOrgRole } from "../../hooks/useOrgRole";
+import { maskLogLines } from "../../components/log-drains/log-mask";
+import { ProjectAlertsPanel } from "../../components/analytics/ProjectAlertsPanel";
+import { AnalyticsSnippetPanel } from "../../components/analytics/AnalyticsSnippetPanel";
+import { LogDrainPanel } from "../../components/log-drains/LogDrainPanel";
 import { formatFullDate, formatRelativeTime } from "../../lib/format";
 
 interface MetricPoint {
@@ -108,7 +123,11 @@ function SvgLineChart({
         </span>
       </div>
       <div className="h-36 w-full rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3">
-        <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="w-full h-full overflow-visible">
+        <svg
+          viewBox="0 0 100 100"
+          preserveAspectRatio="none"
+          className="w-full h-full overflow-visible"
+        >
           <polyline
             fill="none"
             stroke={color}
@@ -123,7 +142,7 @@ function SvgLineChart({
           ))}
         </svg>
       </div>
-      <div className="flex justify-between font-mono text-[10px] text-[var(--text-muted)]">
+      <div className="flex justify-between font-mono text-xs text-[var(--text-muted)]">
         <span>{points[0]?.label || ""}</span>
         <span>{points[points.length - 1]?.label || ""}</span>
       </div>
@@ -132,44 +151,102 @@ function SvgLineChart({
 }
 
 export default function MonitoringPage() {
+  const { canMutate, loaded: roleLoaded } = useOrgRole();
   const [tab, setTab] = useState<"metrics" | "logs">("metrics");
   const [range, setRange] = useState<"1h" | "24h" | "7d">("24h");
   const [projectId, setProjectId] = useState<string>("all");
   const [summary, setSummary] = useState<MetricsSummary | null>(null);
-  const [runtimeLogs, setRuntimeLogs] = useState<MetricsLogsPayload | null>(null);
+  const [runtimeLogs, setRuntimeLogs] = useState<MetricsLogsPayload | null>(
+    null,
+  );
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [refreshing, setRefreshing] = useState(false);
+  const [logSearch, setLogSearch] = useState("");
+  const [autoRefresh, setAutoRefresh] = useState(true);
 
-  const loadMonitoring = useCallback(async (showSpinner = false) => {
-    if (!localStorage.getItem("user")) {
-      window.location.href = "/login";
-      return;
-    }
-    if (showSpinner) setLoading(true);
-    try {
-      const [sumRes, logsRes] = await Promise.all([
-        api.get<MetricsSummary>(`/projects/metrics/summary?range=${range}&projectId=${encodeURIComponent(projectId)}`),
-        api.get<MetricsLogsPayload>(`/projects/metrics/logs?range=${range}&projectId=${encodeURIComponent(projectId)}`),
-      ]);
-      setSummary(sumRes.data);
-      setRuntimeLogs(logsRes.data);
-    } catch {
-      // ignore transient errors
-    } finally {
-      if (showSpinner) setLoading(false);
-    }
-  }, [range, projectId]);
+  const loadMonitoring = useCallback(
+    async (showSpinner = false) => {
+      if (!localStorage.getItem("user")) {
+        window.location.href = "/login";
+        return;
+      }
+      if (showSpinner) setLoading(true);
+      setRefreshing(true);
+      try {
+        // Runtime/build logs are Owner/Developer only on the API; a VIEWER
+        // must still get metrics, so fetch independently and never let a
+        // logs 403 blank the whole page.
+        const [sumRes, logsRes] = await Promise.allSettled([
+          api.get<MetricsSummary>(
+            `/projects/metrics/summary?range=${range}&projectId=${encodeURIComponent(projectId)}`,
+          ),
+          canMutate
+            ? api.get<MetricsLogsPayload>(
+                `/projects/metrics/logs?range=${range}&projectId=${encodeURIComponent(projectId)}`,
+              )
+            : Promise.resolve(null),
+        ]);
+        if (sumRes.status === "fulfilled") {
+          setSummary(sumRes.value.data);
+        }
+        if (logsRes.status === "fulfilled" && logsRes.value) {
+          setRuntimeLogs(logsRes.value.data);
+        }
+        const failures = [sumRes, logsRes].filter(
+          (r): r is PromiseRejectedResult => r.status === "rejected",
+        );
+        setLoadError(
+          failures.length > 0
+            ? getApiErrorMessage(
+                failures[0].reason,
+                "Could not load all monitoring data. The numbers below may be stale or empty — check that the API is running, then refresh.",
+              )
+            : "",
+        );
+      } finally {
+        if (showSpinner) setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [range, projectId, canMutate],
+  );
 
   useEffect(() => {
-    loadMonitoring(true);
-  }, [loadMonitoring]);
+    if (roleLoaded) loadMonitoring(true);
+  }, [loadMonitoring, roleLoaded]);
 
   useEffect(() => {
-    if (tab !== "logs") return;
+    if (tab !== "logs" || !autoRefresh) return;
     const interval = setInterval(() => {
       loadMonitoring(false);
     }, 5000);
     return () => clearInterval(interval);
-  }, [tab, loadMonitoring]);
+  }, [tab, loadMonitoring, autoRefresh]);
+
+  const visibleContainerLogs = useMemo(() => {
+    const q = logSearch.trim().toLowerCase();
+    const rows = runtimeLogs?.containerLogs || [];
+    if (!q) return rows;
+    return rows
+      .map((cl) => ({
+        ...cl,
+        lines: cl.lines.filter((line) => line.toLowerCase().includes(q)),
+      }))
+      .filter(
+        (cl) => cl.lines.length > 0 || cl.projectName.toLowerCase().includes(q),
+      );
+  }, [runtimeLogs?.containerLogs, logSearch]);
+  const visibleDeployments = useMemo(() => {
+    const q = logSearch.trim().toLowerCase();
+    const rows = runtimeLogs?.deployments || [];
+    if (!q) return rows;
+    return rows.filter((dep) =>
+      `${dep.projectName} ${dep.branch} ${dep.status} ${dep.tailLines.join(" ")}`
+        .toLowerCase()
+        .includes(q),
+    );
+  }, [runtimeLogs?.deployments, logSearch]);
 
   const series = summary?.series || [];
   const cpuPoints = series.map((s) => ({
@@ -189,14 +266,14 @@ export default function MonitoringPage() {
       <PageContainer>
         <PageHeader
           title="Monitoring & Logs"
-          description="Container CPU, memory time-series, and recent build events."
+          description="Real container CPU/memory sampled about every 30s from Docker, plus recent build events. Usage figures below are estimates derived from those samples."
           action={
             <div className="flex flex-wrap items-center gap-2">
               <select
                 aria-label="Filter by project"
                 value={projectId}
                 onChange={(e) => setProjectId(e.target.value)}
-                className="h-8 px-2.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)]"
+                className="min-h-10 px-2.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)]"
               >
                 <option value="all">All projects</option>
                 {(summary?.projects || []).map((p) => (
@@ -212,10 +289,12 @@ export default function MonitoringPage() {
                     key={r}
                     type="button"
                     onClick={() => setRange(r)}
-                    className={`px-2.5 py-1 rounded-sm text-xs font-medium cursor-pointer ${range === r
-                      ? "bg-[#0EA5E9] text-white font-semibold"
-                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                      }`}
+                    aria-pressed={range === r}
+                    className={`px-3 py-2 min-h-10 rounded-sm text-xs font-medium cursor-pointer ${
+                      range === r
+                        ? "bg-[#10B981] text-white font-semibold"
+                        : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    }`}
                   >
                     {r}
                   </button>
@@ -233,10 +312,12 @@ export default function MonitoringPage() {
                     key={t.id}
                     type="button"
                     onClick={() => setTab(t.id)}
-                    className={`px-3 py-1 rounded-sm text-xs font-medium cursor-pointer ${tab === t.id
-                      ? "bg-[#0EA5E9] text-white font-semibold"
-                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                      }`}
+                    aria-pressed={tab === t.id}
+                    className={`px-3 py-2 min-h-10 rounded-sm text-xs font-medium cursor-pointer ${
+                      tab === t.id
+                        ? "bg-[#10B981] text-white font-semibold"
+                        : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    }`}
                   >
                     {t.label}
                   </button>
@@ -246,23 +327,43 @@ export default function MonitoringPage() {
           }
         />
 
+        {loadError && (
+          <div
+            role="alert"
+            className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-400 flex flex-wrap items-center gap-2"
+          >
+            <span>{loadError}</span>
+            <button
+              type="button"
+              onClick={() => void loadMonitoring(true)}
+              className="underline font-semibold cursor-pointer min-h-10 px-2"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
         <div className="grid grid-cols-1 sm:grid-cols-3 border border-[var(--border-hairline)] rounded-md bg-[var(--bg-surface)] divide-y sm:divide-y-0 sm:divide-x divide-[var(--border-hairline)]">
           <StatCard
             label="Active containers"
-            value={summary?.activeContainers ?? 0}
+            value={summary ? summary.activeContainers : "—"}
             dotColor={(summary?.activeContainers ?? 0) > 0 ? "emerald" : "grey"}
             loading={loading}
           />
           <StatCard
             label="Storage usage"
-            value={`${summary?.storageUsedMb ?? 0} MB`}
-            sublabel={`of ${summary?.storageQuotaMb ?? 0} MB plan quota`}
+            value={summary ? `${summary.storageUsedMb} MB` : "—"}
+            sublabel={
+              summary
+                ? `of ${summary.storageQuotaMb} MB plan quota`
+                : "Unavailable — see error above"
+            }
             loading={loading}
           />
           <StatCard
-            label="Samples collected"
-            value={series.length}
-            sublabel={`Last ${range}`}
+            label="Chart points shown"
+            value={summary ? series.length : "—"}
+            sublabel={`Last ${range} · latest 240 samples max`}
             loading={loading}
           />
         </div>
@@ -290,7 +391,7 @@ export default function MonitoringPage() {
                 </div>
                 <Link
                   href="/billing"
-                  className="inline-flex items-center gap-1 rounded-md bg-[#0EA5E9] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90 shrink-0"
+                  className="inline-flex items-center gap-1 rounded-md bg-[#10B981] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90 shrink-0"
                 >
                   <span>Upgrade via Chapa</span>
                   <ArrowUpRight className="w-3.5 h-3.5" />
@@ -301,15 +402,15 @@ export default function MonitoringPage() {
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 space-y-1.5">
                 <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
-                  <span>RAM usage (this month)</span>
-                  <Cpu className="w-3.5 h-3.5 text-[#0EA5E9]" />
+                  <span>RAM usage (est., this month)</span>
+                  <Cpu className="w-3.5 h-3.5 text-[#10B981]" />
                 </div>
                 <p className="font-mono text-lg font-semibold text-[var(--text-primary)]">
                   {summary.monthlyUsage.ramMbHours >= 1024
                     ? `${(summary.monthlyUsage.ramMbHours / 1024).toFixed(2)} GB·h`
                     : `${summary.monthlyUsage.ramMbHours} MB·h`}
                 </p>
-                <p className="text-[11px] text-[var(--text-muted)]">
+                <p className="text-xs text-[var(--text-muted)]">
                   Avg CPU {summary.monthlyUsage.avgCpuPercent}% · Peak RAM{" "}
                   {summary.monthlyUsage.peakMemoryMb} MB
                 </p>
@@ -317,7 +418,7 @@ export default function MonitoringPage() {
 
               <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 space-y-1.5">
                 <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
-                  <span>Bandwidth Used</span>
+                  <span>Bandwidth (est.)</span>
                   <Globe className="w-3.5 h-3.5 text-emerald-400" />
                 </div>
                 <p className="font-mono text-lg font-semibold text-[var(--text-primary)]">
@@ -325,8 +426,9 @@ export default function MonitoringPage() {
                     ? `${summary.monthlyUsage.bandwidthGb} GB`
                     : `${summary.monthlyUsage.bandwidthMb} MB`}
                 </p>
-                <p className="text-[11px] text-[var(--text-muted)]">
-                  of {summary.monthlyUsage.plan.bandwidthGbLimit} GB monthly limit
+                <p className="text-xs text-[var(--text-muted)]">
+                  of {summary.monthlyUsage.plan.bandwidthGbLimit} GB monthly
+                  limit · from container network counters (resets on restart)
                 </p>
               </div>
 
@@ -338,7 +440,7 @@ export default function MonitoringPage() {
                 <p className="font-mono text-lg font-semibold text-[var(--text-primary)]">
                   {summary.monthlyUsage.buildMinutes} min
                 </p>
-                <p className="text-[11px] text-[var(--text-muted)]">
+                <p className="text-xs text-[var(--text-muted)]">
                   {summary.monthlyUsage.deploymentsCount} builds ·{" "}
                   {summary.monthlyUsage.plan.buildMinutesLimit} min limit
                 </p>
@@ -353,11 +455,11 @@ export default function MonitoringPage() {
                   {summary.monthlyUsage.plan.name} ·{" "}
                   {summary.monthlyUsage.plan.priceEtb} ETB/mo
                 </p>
-                <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+                <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
                   <span>{summary.monthlyUsage.plan.billingStatus}</span>
                   <Link
                     href="/billing"
-                    className="text-[#0EA5E9] hover:underline font-medium"
+                    className="text-[#10B981] hover:underline font-medium"
                   >
                     Manage plan
                   </Link>
@@ -376,6 +478,14 @@ export default function MonitoringPage() {
                 icon={<Activity className="w-5 h-5" />}
                 title="No container metrics yet"
                 description="Metrics appear after your first successful deploy."
+                action={
+                  <Link
+                    href="/new"
+                    className="inline-flex items-center min-h-10 px-4 rounded-md semay-btn-primary text-xs font-semibold"
+                  >
+                    New project
+                  </Link>
+                }
               />
             </div>
           ) : (
@@ -384,7 +494,7 @@ export default function MonitoringPage() {
                 title="CPU utilization (%)"
                 unit="%"
                 points={cpuPoints}
-                color="#0EA5E9"
+                color="#10B981"
                 maxVal={100}
               />
               <SvgLineChart
@@ -410,37 +520,103 @@ export default function MonitoringPage() {
                   </p>
                 ) : (
                   <div className="space-y-1.5">
-                    <svg viewBox="0 0 640 120" className="w-full h-28 overflow-visible">
+                    <svg
+                      viewBox="0 0 640 120"
+                      className="w-full h-28 overflow-visible"
+                    >
                       <defs>
-                        <linearGradient id="monDeployFill" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="0%" stopColor="#0EA5E9" stopOpacity="0.16" />
-                          <stop offset="100%" stopColor="#0EA5E9" stopOpacity="0" />
+                        <linearGradient
+                          id="monDeployFill"
+                          x1="0"
+                          y1="0"
+                          x2="0"
+                          y2="1"
+                        >
+                          <stop
+                            offset="0%"
+                            stopColor="#10B981"
+                            stopOpacity="0.16"
+                          />
+                          <stop
+                            offset="100%"
+                            stopColor="#10B981"
+                            stopOpacity="0"
+                          />
                         </linearGradient>
                       </defs>
-                      <line x1="12" y1="12" x2="628" y2="12" stroke="currentColor" className="text-[var(--border-hairline)]" strokeWidth="1" strokeDasharray="2 3" />
-                      <line x1="12" y1="60" x2="628" y2="60" stroke="currentColor" className="text-[var(--border-hairline)]" strokeWidth="1" strokeDasharray="2 3" />
-                      <line x1="12" y1="108" x2="628" y2="108" stroke="currentColor" className="text-[var(--border-hairline)]" strokeWidth="1" strokeDasharray="2 3" />
+                      <line
+                        x1="12"
+                        y1="12"
+                        x2="628"
+                        y2="12"
+                        stroke="currentColor"
+                        className="text-[var(--border-hairline)]"
+                        strokeWidth="1"
+                        strokeDasharray="2 3"
+                      />
+                      <line
+                        x1="12"
+                        y1="60"
+                        x2="628"
+                        y2="60"
+                        stroke="currentColor"
+                        className="text-[var(--border-hairline)]"
+                        strokeWidth="1"
+                        strokeDasharray="2 3"
+                      />
+                      <line
+                        x1="12"
+                        y1="108"
+                        x2="628"
+                        y2="108"
+                        stroke="currentColor"
+                        className="text-[var(--border-hairline)]"
+                        strokeWidth="1"
+                        strokeDasharray="2 3"
+                      />
                       {(() => {
                         const coords = activity.map((pt, idx) => {
-                          const x = activity.length > 1 ? 12 + (idx / (activity.length - 1)) * 616 : 320;
+                          const x =
+                            activity.length > 1
+                              ? 12 + (idx / (activity.length - 1)) * 616
+                              : 320;
                           const y = 108 - (pt.count / maxDeployCount) * 96;
                           return { x, y, ...pt };
                         });
-                        const poly = coords.map((c) => `${c.x},${c.y}`).join(" ");
+                        const poly = coords
+                          .map((c) => `${c.x},${c.y}`)
+                          .join(" ");
                         const area =
                           coords.length > 0
-                            ? `M ${coords[0].x},108 ` + coords.map((c) => `L ${c.x},${c.y}`).join(" ") + ` L ${coords[coords.length - 1].x},108 Z`
+                            ? `M ${coords[0].x},108 ` +
+                              coords.map((c) => `L ${c.x},${c.y}`).join(" ") +
+                              ` L ${coords[coords.length - 1].x},108 Z`
                             : "";
                         return (
                           <>
-                            {area && <path d={area} fill="url(#monDeployFill)" />}
+                            {area && (
+                              <path d={area} fill="url(#monDeployFill)" />
+                            )}
                             {coords.length > 1 && (
-                              <polyline fill="none" stroke="#0EA5E9" strokeWidth="1.5" strokeLinejoin="round" strokeLinecap="round" points={poly} />
+                              <polyline
+                                fill="none"
+                                stroke="#10B981"
+                                strokeWidth="1.5"
+                                strokeLinejoin="round"
+                                strokeLinecap="round"
+                                points={poly}
+                              />
                             )}
                             {coords.map(
                               (c) =>
                                 c.count > 0 && (
-                                  <circle key={c.label} cx={c.x} cy={c.y} r="3.5" fill="#0EA5E9">
+                                  <circle
+                                    key={c.label}
+                                    cx={c.x}
+                                    cy={c.y}
+                                    r="3.5"
+                                    fill="#10B981"
+                                  >
                                     <title>{`${c.label}: ${c.count} deployment${c.count === 1 ? "" : "s"}`}</title>
                                   </circle>
                                 ),
@@ -449,7 +625,7 @@ export default function MonitoringPage() {
                         );
                       })()}
                     </svg>
-                    <div className="flex items-center justify-between font-mono text-[10px] text-[var(--text-muted)] px-1">
+                    <div className="flex items-center justify-between gap-2 overflow-x-auto font-mono text-xs text-[var(--text-muted)] px-1">
                       {activity.map((pt) => (
                         <span key={pt.label}>{pt.label}</span>
                       ))}
@@ -461,45 +637,108 @@ export default function MonitoringPage() {
           )
         ) : (
           <div className="space-y-6">
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="search"
+                value={logSearch}
+                onChange={(e) => setLogSearch(e.target.value)}
+                placeholder="Search log lines, projects or branches…"
+                aria-label="Search logs"
+                className="h-9 min-w-[220px] flex-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-xs text-[var(--text-primary)]"
+              />
+              <label className="inline-flex min-h-10 cursor-pointer items-center gap-2 text-xs text-[var(--text-muted)]">
+                <input
+                  type="checkbox"
+                  checked={autoRefresh}
+                  onChange={(e) => setAutoRefresh(e.target.checked)}
+                  className="h-3.5 w-3.5 accent-[#10B981]"
+                />
+                Auto-refresh every 5s
+              </label>
+              {logSearch && (
+                <button
+                  type="button"
+                  onClick={() => setLogSearch("")}
+                  className="min-h-9 px-2 text-xs text-[#10B981] underline cursor-pointer"
+                >
+                  Clear search
+                </button>
+              )}
+            </div>
+
+            {!canMutate && (
+              <p className="text-xs text-[var(--text-muted)]">
+                Read-only viewer: metrics are visible, but container and build
+                logs need an Owner or Developer (logs can contain secrets your
+                app printed).
+              </p>
+            )}
+            <p className="text-xs text-[var(--text-muted)]">
+              Showing at most 5 active projects, latest ~80 lines each,
+              refreshed by polling — not a continuous stream. Secret-looking
+              values are masked in this view; use a log drain below to ship logs
+              to your own system.
+            </p>
             {/* Live Container Stdout/Stderr Logs */}
             <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden">
               <div className="px-5 py-3.5 border-b border-[var(--border-hairline)] flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
                   <Terminal className="w-4 h-4 text-[#10B981]" />
                   <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
-                    Live container runtime logs
+                    Container runtime logs (polled)
                   </h2>
                 </div>
                 <button
                   type="button"
-                  onClick={() => loadMonitoring(false)}
-                  className="h-7 px-2.5 rounded semay-btn-secondary font-mono text-[11px] inline-flex items-center gap-1.5 cursor-pointer"
+                  onClick={() => void loadMonitoring(false)}
+                  disabled={refreshing}
+                  className="min-h-10 px-3 rounded semay-btn-secondary font-mono text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
-                  <RefreshCw className="w-3 h-3" />
-                  <span>Refresh</span>
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`}
+                  />
+                  <span>{refreshing ? "Refreshing…" : "Refresh"}</span>
                 </button>
               </div>
               {loading ? (
-                <div className="p-6 text-xs text-[var(--text-muted)]">Loading runtime logs...</div>
-              ) : !runtimeLogs || runtimeLogs.containerLogs.length === 0 ? (
+                <div className="p-6 text-xs text-[var(--text-muted)]">
+                  Loading runtime logs...
+                </div>
+              ) : visibleContainerLogs.length === 0 ? (
                 <EmptyState
                   icon={<Terminal className="w-5 h-5" />}
-                  title="No active containers streaming logs"
-                  description="Start or deploy an application to stream live container stdout/stderr logs here."
+                  title={
+                    logSearch
+                      ? "No log lines match your search"
+                      : "No active containers streaming logs"
+                  }
+                  description={
+                    logSearch
+                      ? "Try a different word, or clear the search above."
+                      : "Start or deploy an application to stream live container stdout/stderr logs here."
+                  }
+                  action={
+                    <Link
+                      href="/projects"
+                      className="inline-flex items-center min-h-10 px-4 rounded-md semay-btn-secondary text-xs font-semibold"
+                    >
+                      View projects
+                    </Link>
+                  }
                 />
               ) : (
                 <div className="divide-y divide-[var(--border-hairline)]">
-                  {runtimeLogs.containerLogs.map((cl) => (
+                  {visibleContainerLogs.map((cl) => (
                     <div key={cl.containerId} className="p-5 space-y-2">
                       <div className="flex items-center justify-between font-mono text-xs">
                         <span className="font-semibold text-[var(--text-primary)]">
                           {cl.projectName}
                         </span>
-                        <span className="text-[11px] text-[var(--text-muted)]">
+                        <span className="text-xs text-[var(--text-muted)]">
                           container: {cl.containerId.slice(0, 12)}
                         </span>
                       </div>
-                      <pre className="p-3.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-[11px] text-[#10B981] overflow-x-auto max-h-64 whitespace-pre-wrap">
+                      <pre className="p-3.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[#10B981] overflow-x-auto max-h-64 whitespace-pre-wrap">
                         {cl.lines.length > 0
                           ? cl.lines.join("\n")
                           : "No stdout/stderr output recorded yet."}
@@ -517,12 +756,15 @@ export default function MonitoringPage() {
                   Deployment build logs ({range})
                 </h2>
                 <span className="text-xs text-[var(--text-muted)]">
+                  {visibleDeployments.length} of{" "}
                   {runtimeLogs?.deployments.length || 0} deployments
                 </span>
               </div>
               {loading ? (
-                <div className="p-6 text-xs text-[var(--text-muted)]">Loading build logs...</div>
-              ) : !runtimeLogs || runtimeLogs.deployments.length === 0 ? (
+                <div className="p-6 text-xs text-[var(--text-muted)]">
+                  Loading build logs...
+                </div>
+              ) : visibleDeployments.length === 0 ? (
                 <EmptyState
                   icon={<Activity className="w-5 h-5" />}
                   title="No deployments in this window"
@@ -530,14 +772,14 @@ export default function MonitoringPage() {
                 />
               ) : (
                 <div className="divide-y divide-[var(--border-hairline)] text-xs">
-                  {runtimeLogs.deployments.map((dep) => (
+                  {visibleDeployments.map((dep) => (
                     <div key={dep.id} className="p-5 space-y-2">
                       <div className="flex items-center justify-between gap-4">
                         <div className="flex items-center gap-2 font-mono">
                           <span className="font-semibold text-[var(--text-primary)]">
                             {dep.projectName}
                           </span>
-                          <span className="text-[11px] text-[var(--text-muted)]">
+                          <span className="text-xs text-[var(--text-muted)]">
                             ({dep.branch} · {dep.environment} · {dep.status})
                           </span>
                         </div>
@@ -549,8 +791,8 @@ export default function MonitoringPage() {
                         </span>
                       </div>
                       {dep.tailLines.length > 0 && (
-                        <pre className="p-3 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-[11px] text-[var(--text-muted)] overflow-x-auto max-h-40 whitespace-pre-wrap">
-                          {dep.tailLines.join("\n")}
+                        <pre className="p-3 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-muted)] overflow-x-auto max-h-40 whitespace-pre-wrap">
+                          {maskLogLines(dep.tailLines).join("\n")}
                         </pre>
                       )}
                     </div>
@@ -559,6 +801,18 @@ export default function MonitoringPage() {
               )}
             </section>
           </div>
+        )}
+        {projectId !== "all" ? (
+          <div className="space-y-4">
+            <ProjectAlertsPanel projectId={projectId} />
+            <LogDrainPanel projectId={projectId} canMutate={canMutate} />
+            <AnalyticsSnippetPanel projectId={projectId} />
+          </div>
+        ) : (
+          <p className="text-xs text-[var(--text-muted)]">
+            Select a specific project above to see its alerts, log drain and Web
+            Analytics / Speed Insights snippet.
+          </p>
         )}
       </PageContainer>
     </ConsoleShell>

@@ -12,6 +12,8 @@ import { UsersService } from '../users/users.service';
 import { JwtService } from '@nestjs/jwt';
 import * as argon2 from 'argon2';
 import * as crypto from 'crypto';
+import * as fs from 'fs';
+import * as path from 'path';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { S3Client, ListObjectsV2Command, DeleteObjectCommand, DeleteBucketCommand } from '@aws-sdk/client-s3';
@@ -84,8 +86,19 @@ export class AuthService {
     if (!clean) return false;
 
     const secret = this.decryptTwoFactorSecret(user.twoFactorSecret);
-    if (secret && this.verifyTotpCode(secret, clean)) {
-      return true;
+    const matchedStep = secret ? this.matchTotpStep(secret, clean) : null;
+    if (matchedStep !== null) {
+      // Replay protection: each 30s step may authenticate once. Claim it
+      // atomically so a captured code cannot be reused in its window.
+      const claim = await (this.prisma.user as any).updateMany?.({
+        where: {
+          id: user.id,
+          OR: [{ lastTotpStep: null }, { lastTotpStep: { lt: matchedStep } }],
+        },
+        data: { lastTotpStep: matchedStep },
+      });
+      if (claim) return claim.count === 1;
+      return true; // legacy test doubles without updateMany
     }
 
     const normalizedBackup = clean.toUpperCase();
@@ -97,14 +110,26 @@ export class AuthService {
       Array.isArray(user.twoFactorBackupCodes) &&
       user.twoFactorBackupCodes.includes(hashedBackup)
     ) {
-      await this.prisma.user.update({
-        where: { id: user.id },
-        data: {
-          twoFactorBackupCodes: user.twoFactorBackupCodes.filter(
-            (c) => c !== hashedBackup,
-          ),
+      // Claim the code atomically: only the request that actually removes it
+      // from the stored array may succeed, so concurrent replays of the same
+      // backup code cannot both authenticate.
+      const remaining = user.twoFactorBackupCodes.filter(
+        (c) => c !== hashedBackup,
+      );
+      const claim = await (this.prisma.user as any).updateMany?.({
+        where: {
+          id: user.id,
+          twoFactorBackupCodes: { has: hashedBackup },
         },
+        data: { twoFactorBackupCodes: remaining },
       });
+      if (claim && claim.count !== 1) return false;
+      if (!claim) {
+        await this.prisma.user.update({
+          where: { id: user.id },
+          data: { twoFactorBackupCodes: remaining },
+        });
+      }
       return true;
     }
 
@@ -113,6 +138,36 @@ export class AuthService {
 
   private hashRefreshToken(token: string): string {
     return crypto.createHash('sha256').update(token).digest('hex');
+  }
+
+  /** OTPs / reset codes are stored only as SHA-256 hashes at rest. */
+  private hashOneTimeCode(code: string): string {
+    return crypto.createHash('sha256').update(code.trim()).digest('hex');
+  }
+
+  private normalizeEmail(email: string): string {
+    return (email || '').trim().toLowerCase();
+  }
+
+  private async hashPassword(password: string): Promise<string> {
+    // Explicit Argon2id parameters (OWASP-recommended range) instead of
+    // relying on library defaults that may drift between versions.
+    return argon2.hash(password, {
+      type: argon2.argon2id,
+      memoryCost: 65536,
+      timeCost: 3,
+      parallelism: 4,
+    });
+  }
+
+  private dummyHashPromise: Promise<string> | null = null;
+  /** Burns equivalent Argon2 time for unknown accounts (anti-enumeration). */
+  private async burnPasswordVerifyTime(password: string): Promise<void> {
+    this.dummyHashPromise ??= this.hashPassword(
+      crypto.randomBytes(24).toString('hex'),
+    );
+    const dummy = await this.dummyHashPromise;
+    await argon2.verify(dummy, password || 'x').catch(() => false);
   }
 
   private async ensurePersonalOrganization(user: {
@@ -182,6 +237,7 @@ export class AuthService {
       email: user.email,
       sub: user.id,
       role: user.role,
+      purpose: 'access',
       ...(session?.id ? { sid: session.id } : {}),
     };
     const access_token = this.jwtService.sign(payload);
@@ -219,11 +275,15 @@ export class AuthService {
       throw new ForbiddenException('Your account is suspended or inactive.');
     }
 
-    // Rotate refresh token
-    await this.prisma.refreshToken.update({
-      where: { id: existing.id },
+    // Rotate refresh token with an atomic claim so two concurrent refreshes
+    // of the same token cannot both mint new sessions (replay race).
+    const claim = await this.prisma.refreshToken.updateMany({
+      where: { id: existing.id, revokedAt: null },
       data: { revokedAt: new Date() },
     });
+    if (!claim || claim.count !== 1) {
+      throw new UnauthorizedException('Refresh token is invalid or expired.');
+    }
 
     const resolvedMeta = meta ?? getCurrentRequestMeta();
     return this.issueSession(existing.user, {
@@ -297,6 +357,12 @@ export class AuthService {
   }
 
   async register(registerDto: RegisterDto) {
+    registerDto = {
+      ...registerDto,
+      email: this.normalizeEmail(registerDto.email),
+      firstName: registerDto.firstName.trim(),
+      lastName: registerDto.lastName.trim(),
+    };
     await this.assertSignupAllowed(registerDto.email);
 
     const existingUser = await this.usersService.user({
@@ -306,7 +372,7 @@ export class AuthService {
       throw new ConflictException('User with this email already exists');
     }
 
-    const hashedPassword = await argon2.hash(registerDto.password);
+    const hashedPassword = await this.hashPassword(registerDto.password);
     const requireVerification = await this.isEmailVerificationRequired();
 
     const user = await this.usersService.createUser({
@@ -338,7 +404,7 @@ export class AuthService {
     await this.prisma.verificationToken.create({
       data: {
         email: user.email,
-        token: otp,
+        token: this.hashOneTimeCode(otp),
         expiresAt,
       },
     });
@@ -351,10 +417,47 @@ export class AuthService {
     return result;
   }
 
-  async verifyOtp(email: string, otp: string) {
-    const verificationToken = await this.prisma.verificationToken.findFirst({
-      where: { email, token: otp.trim() },
+  /**
+   * After email ownership is proven, mint a session only if the account is
+   * active and does not require a second factor. Email OTP must never be a
+   * 2FA/suspension bypass.
+   */
+  private async sessionAfterEmailProof(user: any) {
+    if (user.status !== 'ACTIVE') {
+      throw new ForbiddenException('Your account is suspended or inactive.');
+    }
+    if (user.twoFactorEnabled) {
+      return {
+        requiresTwoFactor: true as const,
+        twoFactorToken: this.createTwoFactorChallenge(user),
+      };
+    }
+    const session = await this.issueSession(user);
+    void this.activity?.recordAudit({
+      actorUserId: user.id,
+      actorEmail: user.email,
+      category: 'auth',
+      action: 'USER_LOGIN',
+      title: 'Signed in to console',
+      subtitle: `${user.email}`,
     });
+    return session;
+  }
+
+  private async findVerificationToken(email: string, code: string) {
+    const clean = (code || '').trim();
+    // Hashed at rest; the plaintext alternative only matches rows written
+    // before hashing shipped, and those rows are deleted on use.
+    return this.prisma.verificationToken.findFirst({
+      where: {
+        email: this.normalizeEmail(email),
+        token: { in: [this.hashOneTimeCode(clean), clean] },
+      },
+    });
+  }
+
+  async verifyOtp(email: string, otp: string) {
+    const verificationToken = await this.findVerificationToken(email, otp);
 
     if (!verificationToken) {
       throw new NotFoundException('Invalid verification code.');
@@ -378,69 +481,58 @@ export class AuthService {
       where: { email: verificationToken.email },
     });
 
-    const session = await this.issueSession(user);
-    void this.activity?.recordAudit({
-      actorUserId: user.id,
-      actorEmail: user.email,
-      category: 'auth',
-      action: 'USER_LOGIN',
-      title: 'Signed in to console',
-      subtitle: `${user.email}`,
-    });
-    return session;
+    return this.sessionAfterEmailProof(user);
   }
 
-  async verifyEmail(token: string) {
-    const verificationToken = await this.prisma.verificationToken.findUnique({
-      where: { token },
-    });
+  async verifyEmail(token: string, email?: string) {
+    const clean = (token || '').trim();
+    if (!email && clean.length < 32) {
+      // A 6-digit code is only meaningful scoped to one mailbox; accepting it
+      // globally would let anyone verify (and sign in as) whichever account
+      // happens to hold that code.
+      throw new BadRequestException(
+        'Verification link is incomplete. Enter the 6-digit code with your email instead.',
+      );
+    }
+    const verificationToken = email
+      ? await this.findVerificationToken(email, clean)
+      : await this.prisma.verificationToken.findFirst({
+          where: {
+            token: { in: [this.hashOneTimeCode(clean), clean] },
+          },
+        });
 
     if (!verificationToken) {
       throw new NotFoundException('Verification token not found or invalid');
     }
 
     if (new Date() > verificationToken.expiresAt) {
-      // Clean up expired token
       await this.prisma.verificationToken.delete({
-        where: { token },
+        where: { id: verificationToken.id },
       });
       throw new BadRequestException('Verification token has expired');
     }
 
-    // Mark user as verified
     const user = await this.prisma.user.update({
       where: { email: verificationToken.email },
       data: { emailVerified: true },
     });
 
-    // Clean up used token
-    await this.prisma.verificationToken.delete({
-      where: { token },
+    await this.prisma.verificationToken.deleteMany({
+      where: { email: verificationToken.email },
     });
 
-    const session = await this.issueSession(user);
-    void this.activity?.recordAudit({
-      actorUserId: user.id,
-      actorEmail: user.email,
-      category: 'auth',
-      action: 'USER_LOGIN',
-      title: 'Signed in to console',
-      subtitle: `${user.email}`,
-    });
-    return session;
+    return this.sessionAfterEmailProof(user);
   }
 
   async login(loginDto: LoginDto, meta?: RequestMeta) {
-    const user = await this.usersService.user({ email: loginDto.email });
-    if (!user) {
+    const email = this.normalizeEmail(loginDto.email);
+    const user = await this.usersService.user({ email });
+    if (!user || !user.passwordHash) {
+      // Same error and same Argon2 cost whether the account is unknown or
+      // OAuth-only, so login cannot be used to enumerate registered emails.
+      await this.burnPasswordVerifyTime(loginDto.password);
       throw new UnauthorizedException('Invalid credentials');
-    }
-
-    // If passwordHash is null, they must use OAuth
-    if (!user.passwordHash) {
-      throw new UnauthorizedException(
-        'Please log in using your Google or GitHub account',
-      );
     }
 
     const isPasswordValid = await argon2.verify(
@@ -520,6 +612,11 @@ export class AuthService {
     if (!user.twoFactorEnabled) {
       throw new BadRequestException(
         'Two-factor authentication is not enabled for this account.',
+      );
+    }
+    if (!user.emailVerified && (await this.isEmailVerificationRequired())) {
+      throw new ForbiddenException(
+        'Please verify your email address before logging in.',
       );
     }
 
@@ -619,8 +716,19 @@ export class AuthService {
     provider: string,
     meta?: RequestMeta,
   ) {
-    const { email, firstName, lastName, avatarUrl, providerId, accessToken } =
+    const { firstName, lastName, avatarUrl, providerId, accessToken } =
       oauthUser;
+    const email = this.normalizeEmail(oauthUser.email || '');
+    if (!email || !providerId) {
+      throw new BadRequestException(
+        `${provider} did not return a usable account email.`,
+      );
+    }
+    if (oauthUser.emailVerified === false) {
+      throw new ForbiddenException(
+        `Your ${provider} email address is not verified with the provider. Verify it there first.`,
+      );
+    }
     const resolvedMeta = meta ?? getCurrentRequestMeta();
 
     // Resolve existing linked OAuth account first to prevent email-mismatch collisions
@@ -696,6 +804,15 @@ export class AuthService {
       if (user.status !== 'ACTIVE') {
         throw new ForbiddenException('Your account is suspended or inactive.');
       }
+      if (!user.emailVerified && user.passwordHash) {
+        // Pre-hijacking guard: someone may have registered this email with a
+        // password they control before the real owner arrives via OAuth.
+        // Never silently link + mark verified; the password holder must prove
+        // mailbox ownership first (verify OTP or password reset).
+        throw new ForbiddenException(
+          'An unverified password account already exists for this email. Verify it via the emailed code or reset its password, then sign in.',
+        );
+      }
       if (!user.emailVerified) {
         user = await this.prisma.user.update({
           where: { id: user.id },
@@ -734,44 +851,38 @@ export class AuthService {
     return session;
   }
 
-  async resendVerificationEmail(email: string) {
+  async resendVerificationEmail(rawEmail: string) {
+    const email = this.normalizeEmail(rawEmail);
     const user = await this.usersService.user({ email });
-    if (!user) return; // Silently do nothing for security
+    // Identical silent outcome for unknown / already-verified / unverified
+    // addresses: this endpoint must not reveal which emails are registered.
+    if (!user || user.emailVerified) return;
 
-    if (user.emailVerified) {
-      throw new ConflictException('Email is already verified');
-    }
+    await this.prisma.verificationToken.deleteMany({ where: { email } });
 
-    // Delete old tokens for this email
-    await this.prisma.verificationToken.deleteMany({
-      where: { email },
-    });
-
-    // Generate new 6-digit OTP
     const otp = crypto.randomInt(100000, 999999).toString();
     const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
 
     await this.prisma.verificationToken.create({
-      data: { email, token: otp, expiresAt },
+      data: { email, token: this.hashOneTimeCode(otp), expiresAt },
     });
 
     await this.emailService.sendVerificationEmail(email, otp);
   }
 
-  async forgotPassword(email: string) {
+  async forgotPassword(rawEmail: string) {
+    const email = this.normalizeEmail(rawEmail);
     // Always return success to avoid revealing if email exists
     const user = await this.usersService.user({ email });
-    if (!user) return; // Silently do nothing
+    if (!user) return;
 
-    // Delete any existing reset tokens for this email
     await this.prisma.passwordResetToken.deleteMany({ where: { email } });
 
-    // Generate a 6-digit OTP
     const otp = crypto.randomInt(100000, 999999).toString();
-    const expiresAt = new Date(Date.now() + 15 * 60 * 1000); // 15 min expiry
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
 
     await this.prisma.passwordResetToken.create({
-      data: { email, token: otp, expiresAt },
+      data: { email, token: this.hashOneTimeCode(otp), expiresAt },
     });
 
     await this.emailService.sendPasswordResetEmail(email, otp);
@@ -783,12 +894,22 @@ export class AuthService {
     email?: string,
   ) {
     const cleanCode = (codeOrToken || '').trim();
+    if (!email && cleanCode.length < 32) {
+      // Short OTPs are only valid scoped to a mailbox (see verifyEmail).
+      throw new BadRequestException(
+        'Enter the reset code together with your email address.',
+      );
+    }
+    const candidates = [this.hashOneTimeCode(cleanCode), cleanCode];
     const resetToken = email
       ? await this.prisma.passwordResetToken.findFirst({
-          where: { email, token: cleanCode },
+          where: {
+            email: this.normalizeEmail(email),
+            token: { in: candidates },
+          },
         })
-      : await this.prisma.passwordResetToken.findUnique({
-          where: { token: cleanCode },
+      : await this.prisma.passwordResetToken.findFirst({
+          where: { token: { in: candidates } },
         });
 
     if (!resetToken) {
@@ -806,17 +927,20 @@ export class AuthService {
       );
     }
 
-    const hashedPassword = await argon2.hash(newPassword);
+    const hashedPassword = await this.hashPassword(newPassword);
 
+    // Completing a reset proves mailbox ownership, so the address is verified.
     await this.prisma.user.update({
       where: { email: resetToken.email },
-      data: { passwordHash: hashedPassword },
+      data: { passwordHash: hashedPassword, emailVerified: true },
     });
 
-    // Delete token so it can't be reused and revoke existing active sessions
     await this.prisma.passwordResetToken.deleteMany({
       where: { email: resetToken.email },
     });
+    await this.prisma.verificationToken
+      ?.deleteMany?.({ where: { email: resetToken.email } })
+      ?.catch(() => undefined);
     const resetUser = await this.usersService.user({ email: resetToken.email });
     if (resetUser) {
       await this.prisma.refreshToken
@@ -867,9 +991,43 @@ export class AuthService {
       lastName: lastName.trim(),
     };
     if (avatarUrl !== undefined) {
-      data.avatarUrl = avatarUrl ? avatarUrl.trim() : null;
+      const cleanAvatar = avatarUrl ? avatarUrl.trim() : null;
+      if (cleanAvatar) {
+        let parsed: URL;
+        try {
+          parsed = new URL(cleanAvatar);
+        } catch {
+          throw new BadRequestException('Avatar URL is invalid.');
+        }
+        if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+          throw new BadRequestException(
+            'Avatar URL must be an http(s) URL.',
+          );
+        }
+        if (cleanAvatar.length > 2048) {
+          throw new BadRequestException('Avatar URL is too long.');
+        }
+      }
+      data.avatarUrl = cleanAvatar;
     }
     if (defaultOrganizationId !== undefined) {
+      if (defaultOrganizationId) {
+        const membership =
+          await this.prisma.organizationMember?.findUnique?.({
+            where: {
+              organizationId_userId: {
+                organizationId: defaultOrganizationId,
+                userId,
+              },
+            },
+            select: { id: true },
+          });
+        if (!membership) {
+          throw new ForbiddenException(
+            'You are not a member of that organization.',
+          );
+        }
+      }
       data.defaultOrganizationId = defaultOrganizationId || null;
     }
     const user = await this.prisma.user.update({
@@ -912,7 +1070,7 @@ export class AuthService {
       }
     }
 
-    const hashedPassword = await argon2.hash(newPassword);
+    const hashedPassword = await this.hashPassword(newPassword);
     await this.prisma.user.update({
       where: { id: userId },
       data: { passwordHash: hashedPassword },
@@ -924,6 +1082,14 @@ export class AuthService {
       })
       ?.catch(() => undefined);
 
+    void this.activity?.recordAudit({
+      actorUserId: userId,
+      actorEmail: user.email,
+      category: 'auth',
+      action: 'PASSWORD_CHANGED',
+      title: 'Password changed; all sessions revoked',
+      subtitle: user.email,
+    });
     return { message: 'Password updated successfully.' };
   }
 
@@ -948,9 +1114,42 @@ export class AuthService {
     return { message: `${upper} account unlinked.` };
   }
 
-  async deleteAccount(userId: string) {
+  async deleteAccount(
+    userId: string,
+    confirmation?: { confirm?: string; password?: string; code?: string },
+  ) {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user) throw new NotFoundException('User not found');
+
+    // Irreversible: a stolen session alone must not delete the account.
+    // Require explicit confirmation plus re-authentication (password, or a
+    // 2FA/backup code for OAuth-only accounts that have 2FA enabled).
+    if (confirmation?.confirm !== 'DELETE') {
+      throw new BadRequestException(
+        'Type DELETE to confirm account deletion.',
+      );
+    }
+    let reauthenticated = false;
+    if (confirmation.password && user.passwordHash) {
+      reauthenticated = await argon2.verify(
+        user.passwordHash,
+        confirmation.password,
+      );
+    } else if (confirmation.code && user.twoFactorEnabled) {
+      reauthenticated = await this.verifyUserTwoFactorCode(
+        user,
+        confirmation.code,
+      );
+    } else if (!user.passwordHash && !user.twoFactorEnabled) {
+      // OAuth-only account without 2FA has no re-auth factor available via
+      // the API; explicit DELETE confirmation is the strongest gate we have.
+      reauthenticated = true;
+    }
+    if (!reauthenticated) {
+      throw new UnauthorizedException(
+        'Provide your current password or a valid 2FA/backup code to delete your account.',
+      );
+    }
 
     const ownedOrgs = await this.prisma.organization.findMany({
       where: { ownerId: userId },
@@ -1065,6 +1264,12 @@ export class AuthService {
       await tx.subscription.deleteMany({ where: { userId } });
       await tx.paymentTransaction.deleteMany({ where: { userId } });
       await tx.notification.deleteMany({ where: { userId } });
+      await (tx as any).verificationToken?.deleteMany?.({
+        where: { email: user.email },
+      });
+      await (tx as any).passwordResetToken?.deleteMany?.({
+        where: { email: user.email },
+      });
       await tx.oAuthAccount.deleteMany({ where: { userId } });
       await tx.refreshToken.deleteMany({ where: { userId } });
       await tx.user.delete({ where: { id: userId } });
@@ -1095,7 +1300,7 @@ export class AuthService {
       (this.prisma.project as any)
         ?.findMany?.({
           where: { OR: scopeOr },
-          select: { containerId: true, containerIds: true },
+          select: { id: true, containerId: true, containerIds: true },
         })
         ?.catch(() => []) ?? [],
       (this.prisma.databaseInstance as any)
@@ -1114,7 +1319,7 @@ export class AuthService {
         ? (this.prisma as any).cloudPod
             ?.findMany?.({
               where: { organizationId: { in: soloOrgIds } },
-              select: { containerId: true },
+              select: { id: true, containerId: true },
             })
             ?.catch(() => []) ?? []
         : [],
@@ -1122,11 +1327,27 @@ export class AuthService {
         ? (this.prisma as any).backgroundWorker
             ?.findMany?.({
               where: { organizationId: { in: soloOrgIds } },
-              select: { pid: true },
+              select: { id: true, pid: true },
             })
             ?.catch(() => []) ?? []
         : [],
     ]);
+
+    // Workers attached to the user's own projects outside solo orgs
+    // (organizationId null / transferred orgs) must not leak either.
+    const ownedProjectIds = (projects || [])
+      .map((p: any) => p.id)
+      .filter((id: any) => typeof id === 'string' && id.length > 0);
+    const projectWorkers =
+      ownedProjectIds.length > 0
+        ? (await (this.prisma as any).backgroundWorker
+            ?.findMany?.({
+              where: { projectId: { in: ownedProjectIds } },
+              select: { id: true, pid: true },
+            })
+            ?.catch(() => [])) || []
+        : [];
+    const allWorkers = [...(workers || []), ...projectWorkers];
 
     const containerIds = Array.from(
       new Set<string>(
@@ -1140,21 +1361,69 @@ export class AuthService {
         ].filter((id): id is string => typeof id === 'string' && id.length > 0),
       ),
     );
-    const workerPids = (workers || [])
+    const workerPids = allWorkers
       .map((w: any) => w.pid)
       .filter((pid: any): pid is number => typeof pid === 'number' && pid > 0);
+    // Containers are removed BY NAME as well as by id: a worker/pod whose
+    // containerId was never recorded still runs as semay-worker-<id> /
+    // semay-pod-<id> and would otherwise leak past account deletion.
+    const namedContainers = Array.from(
+      new Set<string>([
+        ...allWorkers
+          .map((w: any) => w.id)
+          .filter((id: any) => typeof id === 'string' && id.length > 0)
+          .map((id: string) => `semay-worker-${id}`),
+        ...(pods || [])
+          .map((pod: any) => pod.id)
+          .filter((id: any) => typeof id === 'string' && id.length > 0)
+          .map((id: string) => `semay-pod-${id}`),
+      ]),
+    );
+    const workerIds = Array.from(
+      new Set<string>(
+        allWorkers
+          .map((w: any) => w.id)
+          .filter((id: any) => typeof id === 'string' && id.length > 0),
+      ),
+    );
     const bucketNames = (buckets || [])
       .map((b: any) => b.name)
       .filter((n: any): n is string => typeof n === 'string' && n.length > 0);
 
-    return { containerIds, workerPids, bucketNames };
+    return { containerIds, workerPids, bucketNames, namedContainers, workerIds };
   }
 
   private async cleanupDeletedAccountResources(targets: {
     containerIds: string[];
     workerPids: number[];
     bucketNames: string[];
+    namedContainers?: string[];
+    workerIds?: string[];
   }) {
+    if (targets.namedContainers && targets.namedContainers.length > 0) {
+      await this.execFileAsync('docker', [
+        'rm',
+        '-f',
+        ...targets.namedContainers,
+      ]).catch((err) =>
+        this.logger.warn(
+          `Best-effort worker/pod container cleanup during account delete skipped: ${err?.message}`,
+        ),
+      );
+    }
+    if (targets.workerIds && targets.workerIds.length > 0) {
+      const dataDir = process.env.SEMAY_DATA_DIR?.trim()
+        ? path.resolve(process.env.SEMAY_DATA_DIR.trim())
+        : path.resolve(process.cwd(), 'data');
+      for (const workerId of targets.workerIds) {
+        try {
+          fs.rmSync(path.join(dataDir, 'compute', 'workers', workerId), {
+            recursive: true,
+            force: true,
+          });
+        } catch {}
+      }
+    }
     if (targets.containerIds.length > 0) {
       await this.execFileAsync('docker', [
         'rm',
@@ -1273,14 +1542,22 @@ export class AuthService {
   }
 
   private verifyTotpCode(secretBase32: string, code: string): boolean {
+    return this.matchTotpStep(secretBase32, code) !== null;
+  }
+
+  /** Returns the absolute 30s step a code belongs to, or null. */
+  private matchTotpStep(secretBase32: string, code: string): number | null {
     const clean = (code || '').trim();
-    if (!/^\d{6}$/.test(clean)) return false;
+    if (!/^\d{6}$/.test(clean)) return null;
     for (const offset of [-1, 0, 1]) {
-      if (this.generateTotpCode(secretBase32, offset) === clean) {
-        return true;
+      const expected = this.generateTotpCode(secretBase32, offset);
+      const a = Buffer.from(expected);
+      const b = Buffer.from(clean);
+      if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+        return Math.floor(Date.now() / 1000 / 30) + offset;
       }
     }
-    return false;
+    return null;
   }
 
   async setupTwoFactor(userId: string) {
@@ -1293,15 +1570,47 @@ export class AuthService {
     return { secret, otpauthUrl };
   }
 
-  async enableTwoFactor(userId: string, secret: string, code: string) {
+  async enableTwoFactor(
+    userId: string,
+    secret: string,
+    code: string,
+    confirmation?: { password?: string; currentCode?: string },
+  ) {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user) throw new NotFoundException('User not found');
+    if (!/^[A-Z2-7]{32,64}$/.test((secret || '').trim().toUpperCase())) {
+      throw new BadRequestException(
+        'Invalid 2FA secret. Start setup again to generate a fresh secret.',
+      );
+    }
+    if (user.twoFactorEnabled) {
+      // Rotating an active second factor requires proving the existing one
+      // (or the account password); a hijacked session alone must not be able
+      // to replace the victim's authenticator.
+      let verified = false;
+      if (confirmation?.currentCode) {
+        verified = await this.verifyUserTwoFactorCode(
+          user,
+          confirmation.currentCode,
+        );
+      } else if (confirmation?.password && user.passwordHash) {
+        verified = await argon2.verify(
+          user.passwordHash,
+          confirmation.password,
+        );
+      }
+      if (!verified) {
+        throw new UnauthorizedException(
+          'Provide your current password or a valid existing 2FA/backup code to replace 2FA.',
+        );
+      }
+    }
     if (!this.verifyTotpCode(secret, code)) {
       throw new BadRequestException('Invalid 6-digit verification code.');
     }
 
     const backupCodes = Array.from({ length: 8 }, () =>
-      `${crypto.randomBytes(2).toString('hex')}-${crypto.randomBytes(2).toString('hex')}`.toUpperCase(),
+      `${crypto.randomBytes(4).toString('hex')}-${crypto.randomBytes(4).toString('hex')}`.toUpperCase(),
     );
     const hashedCodes = backupCodes.map((c) =>
       crypto.createHash('sha256').update(c).digest('hex'),
@@ -1378,9 +1687,335 @@ export class AuthService {
     return { enabled: false };
   }
 
-  async listSessions(userId: string) {
+
+  // ---------------------------------------------------------------------------
+  // Account settings completeness (Slice C): email change with re-verification,
+  // notification preferences, data export, revoke-other-sessions, backup-code
+  // regeneration. No schema change: pending email changes reuse
+  // VerificationToken with a namespaced key, preferences reuse SystemSetting
+  // with a per-user key. A dedicated UserNotificationPreference /
+  // pendingEmail column is requested from the parent slice.
+  // ---------------------------------------------------------------------------
+
+  private async reauthenticate(
+    user: any,
+    confirmation?: { password?: string; code?: string },
+  ): Promise<boolean> {
+    if (confirmation?.password && user.passwordHash) {
+      return argon2.verify(user.passwordHash, confirmation.password);
+    }
+    if (confirmation?.code && user.twoFactorEnabled) {
+      return this.verifyUserTwoFactorCode(user, confirmation.code);
+    }
+    // OAuth-only without 2FA has no re-auth factor the API can check.
+    return !user.passwordHash && !user.twoFactorEnabled;
+  }
+
+  async requestEmailChange(
+    userId: string,
+    rawNewEmail: string,
+    confirmation?: { password?: string; code?: string },
+  ) {
+    const newEmail = this.normalizeEmail(rawNewEmail || '');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail) || newEmail.length > 255) {
+      throw new BadRequestException('Enter a valid new email address.');
+    }
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user) throw new NotFoundException('User not found');
+    if (newEmail === user.email) {
+      throw new BadRequestException('That is already your account email.');
+    }
+    if (!(await this.reauthenticate(user, confirmation))) {
+      throw new UnauthorizedException(
+        'Provide your current password or a valid 2FA/backup code to change your email.',
+      );
+    }
+    const taken = await this.prisma.user.findUnique({
+      where: { email: newEmail },
+      select: { id: true },
+    });
+    if (taken) {
+      throw new ConflictException('That email is already used by another Semay account.');
+    }
+    // Rate limit: one pending change per user, replaced on re-request; the
+    // code itself is 6 digits, hashed, 15-minute expiry, bound to user+email.
+    const key = `email-change:${userId}:${newEmail}`;
+    const otp = String(crypto.randomInt(100000, 1000000));
+    await this.prisma.verificationToken.deleteMany({
+      where: { email: { startsWith: `email-change:${userId}:` } },
+    });
+    await this.prisma.verificationToken.create({
+      data: {
+        email: key,
+        token: this.hashOneTimeCode(`${userId}:${newEmail}:${otp}`),
+        expiresAt: new Date(Date.now() + 15 * 60 * 1000),
+      },
+    });
+    // The code goes to the NEW address (proof of control). If email delivery
+    // is not configured this throws and the change simply cannot complete —
+    // fail closed rather than changing email unverified.
+    await this.emailService.sendVerificationEmail(newEmail, otp);
+    void this.activity?.recordAudit({
+      actorUserId: userId,
+      actorEmail: user.email,
+      category: 'auth',
+      action: 'EMAIL_CHANGE_REQUESTED',
+      title: 'Email change requested',
+      subtitle: `${user.email} -> ${newEmail} (pending verification)`,
+    });
+    return {
+      pendingEmail: newEmail,
+      message: `We sent a 6-digit code to ${newEmail}. Your sign-in email stays ${user.email} until you enter it.`,
+    };
+  }
+
+  async confirmEmailChange(userId: string, rawNewEmail: string, otp: string) {
+    const newEmail = this.normalizeEmail(rawNewEmail || '');
+    const key = `email-change:${userId}:${newEmail}`;
+    const row = await this.prisma.verificationToken.findFirst({
+      where: {
+        email: key,
+        token: this.hashOneTimeCode(`${userId}:${newEmail}:${(otp || '').trim()}`),
+      },
+    });
+    if (!row) throw new BadRequestException('Invalid verification code.');
+    if (new Date() > row.expiresAt) {
+      await this.prisma.verificationToken.delete({ where: { id: row.id } });
+      throw new BadRequestException('Verification code has expired. Request a new one.');
+    }
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user) throw new NotFoundException('User not found');
+    const taken = await this.prisma.user.findUnique({
+      where: { email: newEmail },
+      select: { id: true },
+    });
+    if (taken && taken.id !== userId) {
+      throw new ConflictException('That email is already used by another Semay account.');
+    }
+    const oldEmail = user.email;
+    await this.prisma.user.update({
+      where: { id: userId },
+      data: { email: newEmail, emailVerified: true },
+    });
+    await this.prisma.verificationToken.deleteMany({
+      where: { email: { startsWith: `email-change:${userId}:` } },
+    });
+    // Email is the account identity: revoke every session so a hijacked
+    // session cannot ride through the change, and warn the old address.
+    await this.prisma.refreshToken
+      ?.updateMany?.({ where: { userId, revokedAt: null }, data: { revokedAt: new Date() } })
+      ?.catch(() => undefined);
+    void this.activity?.recordAudit({
+      actorUserId: userId,
+      actorEmail: newEmail,
+      category: 'auth',
+      action: 'EMAIL_CHANGED',
+      title: 'Account email changed; all sessions revoked',
+      subtitle: `${oldEmail} -> ${newEmail}`,
+    });
+    await this.emailService
+      .sendPipelineDeliveryEmail(
+        oldEmail,
+        'account-security',
+        'Your Semay email was changed',
+        `The sign-in email for your Semay account was changed from ${oldEmail} to ${newEmail}, and all sessions were signed out. If this was not you, contact support (atoradepuda694@gmail.com) immediately.`,
+      )
+      .catch(() => undefined);
+    return {
+      email: newEmail,
+      sessionsRevoked: true,
+      message: 'Email changed. Sign in again with your new email.',
+    };
+  }
+
+  async getNotificationPreferences(userId: string) {
+    const row = await (this.prisma as any).systemSetting
+      ?.findUnique?.({ where: { key: `notificationPrefs:${userId}` } })
+      ?.catch(() => null);
+    const value = row?.value && typeof row.value === 'object' ? row.value : {};
+    return {
+      // In-app notifications are always recorded; these control email copies
+      // for the flows Semay emails about today (billing, support, security).
+      emailBilling: value.emailBilling !== false,
+      emailSupport: value.emailSupport !== false,
+      emailSecurity: value.emailSecurity !== false,
+      emailProduct: value.emailProduct === true,
+    };
+  }
+
+  async updateNotificationPreferences(
+    userId: string,
+    prefs: Record<string, unknown>,
+  ) {
+    const current = await this.getNotificationPreferences(userId);
+    const next = { ...current };
+    for (const key of Object.keys(current) as Array<keyof typeof current>) {
+      if (prefs?.[key] !== undefined) {
+        if (typeof prefs[key] !== 'boolean') {
+          throw new BadRequestException(`${key} must be true or false.`);
+        }
+        next[key] = prefs[key] as boolean;
+      }
+    }
+    // Security email (password/email/2FA changes) cannot be silenced: it is
+    // the account-takeover alarm.
+    next.emailSecurity = true;
+    await (this.prisma as any).systemSetting.upsert({
+      where: { key: `notificationPrefs:${userId}` },
+      update: { value: next, updatedById: userId },
+      create: {
+        key: `notificationPrefs:${userId}`,
+        value: next,
+        description: 'Per-user notification email preferences',
+        updatedById: userId,
+      },
+    });
+    void this.activity?.recordAudit({
+      actorUserId: userId,
+      category: 'auth',
+      action: 'NOTIFICATION_PREFS_UPDATED',
+      title: 'Updated notification preferences',
+      subtitle: JSON.stringify(next),
+    });
+    return next;
+  }
+
+  /** Everything Semay holds about the account, secrets excluded. */
+  async exportAccountData(userId: string) {
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user) throw new NotFoundException('User not found');
+    const [memberships, projects, subscriptions, payments, tickets, apiKeys, sessions, audit] =
+      await Promise.all([
+        this.prisma.organizationMember.findMany({
+          where: { userId },
+          include: { organization: { select: { id: true, name: true, slug: true } } },
+        }).catch(() => []),
+        (this.prisma as any).project?.findMany?.({
+          where: { ownerId: userId },
+          select: { id: true, name: true, framework: true, appType: true, organizationId: true, createdAt: true },
+        }).catch(() => []) ?? [],
+        (this.prisma as any).subscription?.findMany?.({
+          where: { userId },
+          select: { id: true, organizationId: true, planId: true, status: true, provider: true, currentPeriodStart: true, currentPeriodEnd: true, cancelledAt: true },
+        }).catch(() => []) ?? [],
+        (this.prisma as any).paymentTransaction?.findMany?.({
+          where: { userId },
+          select: { txRef: true, organizationId: true, planId: true, amountEtb: true, currency: true, provider: true, status: true, createdAt: true, verifiedAt: true },
+          orderBy: { createdAt: 'desc' },
+          take: 1000,
+        }).catch(() => []) ?? [],
+        (this.prisma as any).supportTicket?.findMany?.({
+          where: { userId },
+          select: { id: true, subject: true, description: true, priority: true, status: true, resolutionNote: true, createdAt: true, updatedAt: true },
+        }).catch(() => []) ?? [],
+        (this.prisma as any).apiKey?.findMany?.({
+          where: { createdByUserId: userId },
+          select: { id: true, name: true, keyPrefix: true, scopes: true, expiresAt: true, lastUsedAt: true, revokedAt: true, createdAt: true },
+        }).catch(() => []) ?? [],
+        this.prisma.refreshToken.findMany({
+          where: { userId },
+          select: { id: true, userAgent: true, ipAddress: true, lastActiveAt: true, expiresAt: true, revokedAt: true, createdAt: true },
+          orderBy: { createdAt: 'desc' },
+          take: 100,
+        }).catch(() => []),
+        (this.prisma as any).auditLog?.findMany?.({
+          where: { actorUserId: userId },
+          select: { category: true, action: true, title: true, subtitle: true, createdAt: true },
+          orderBy: { createdAt: 'desc' },
+          take: 500,
+        }).catch(() => []) ?? [],
+      ]);
+    void this.activity?.recordAudit({
+      actorUserId: userId,
+      actorEmail: user.email,
+      category: 'auth',
+      action: 'ACCOUNT_DATA_EXPORTED',
+      title: 'Exported account data',
+      subtitle: user.email,
+    });
+    return {
+      exportedAt: new Date().toISOString(),
+      note: 'Secrets are never exported: no password hash, 2FA secret/backup codes, API key values, session tokens, env vars, or database credentials. Project code/data lives in your deployments, databases, and buckets — export those from their pages before deleting anything.',
+      profile: {
+        id: user.id,
+        firstName: user.firstName,
+        lastName: user.lastName,
+        email: user.email,
+        emailVerified: user.emailVerified,
+        twoFactorEnabled: user.twoFactorEnabled,
+        role: user.role,
+        createdAt: user.createdAt,
+      },
+      notificationPreferences: await this.getNotificationPreferences(userId),
+      memberships,
+      projects,
+      subscriptions,
+      payments,
+      supportTickets: tickets,
+      apiKeys,
+      sessions,
+      auditLog: audit,
+    };
+  }
+
+  async revokeOtherSessions(userId: string, currentSessionId?: string) {
+    const result = await this.prisma.refreshToken.updateMany({
+      where: {
+        userId,
+        revokedAt: null,
+        ...(currentSessionId ? { id: { not: currentSessionId } } : {}),
+      },
+      data: { revokedAt: new Date() },
+    });
+    void this.activity?.recordAudit({
+      actorUserId: userId,
+      category: 'auth',
+      action: 'OTHER_SESSIONS_REVOKED',
+      title: `Revoked ${result?.count ?? 0} other session(s)`,
+      subtitle: currentSessionId ? 'Current session kept.' : 'All sessions revoked.',
+    });
+    return { revoked: result?.count ?? 0, currentSessionKept: Boolean(currentSessionId) };
+  }
+
+  async regenerateBackupCodes(
+    userId: string,
+    confirmation?: { password?: string; code?: string },
+  ) {
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user) throw new NotFoundException('User not found');
+    if (!user.twoFactorEnabled) {
+      throw new BadRequestException('Enable 2FA first — backup codes belong to it.');
+    }
+    if (!(await this.reauthenticate(user, confirmation))) {
+      throw new UnauthorizedException(
+        'Provide your current password or a valid 2FA/backup code to regenerate backup codes.',
+      );
+    }
+    const backupCodes = Array.from({ length: 8 }, () =>
+      `${crypto.randomBytes(4).toString('hex')}-${crypto.randomBytes(4).toString('hex')}`.toUpperCase(),
+    );
+    await this.prisma.user.update({
+      where: { id: userId },
+      data: {
+        twoFactorBackupCodes: backupCodes.map((c) =>
+          crypto.createHash('sha256').update(c).digest('hex'),
+        ),
+      },
+    });
+    void this.activity?.recordAudit({
+      actorUserId: userId,
+      actorEmail: user.email,
+      category: 'auth',
+      action: 'TWO_FACTOR_BACKUP_CODES_REGENERATED',
+      title: 'Regenerated 2FA backup codes (old codes invalid)',
+      subtitle: user.email,
+    });
+    return { backupCodes, message: 'Old backup codes no longer work. Store these somewhere safe — they are shown once.' };
+  }
+
+  async listSessions(userId: string, currentSessionId?: string) {
     const now = new Date();
-    return this.prisma.refreshToken.findMany({
+    const rows = await this.prisma.refreshToken.findMany({
       where: {
         userId,
         revokedAt: null,
@@ -1396,6 +2031,10 @@ export class AuthService {
         expiresAt: true,
       },
     });
+    return rows.map((row: any) => ({
+      ...row,
+      current: Boolean(currentSessionId && row.id === currentSessionId),
+    }));
   }
 
   async revokeSession(userId: string, sessionId: string) {

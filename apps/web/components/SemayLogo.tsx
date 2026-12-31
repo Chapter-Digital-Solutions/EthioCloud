@@ -18,27 +18,27 @@ export function SemayLogo({ collapsed = false }: { collapsed?: boolean }) {
           width="26"
           height="26"
           rx="6"
-          fill="#0EA5E9"
+          fill="#10B981"
           fillOpacity="0.12"
-          stroke="#0EA5E9"
+          stroke="#10B981"
           strokeOpacity="0.45"
           strokeWidth="1.2"
         />
         <path
           d="M6.5 16.5C8.5 11.5 19.5 11.5 21.5 16.5"
-          stroke="#0EA5E9"
+          stroke="#10B981"
           strokeWidth="2"
           strokeLinecap="round"
         />
         <path
           d="M9 19.5C11 16.5 17 16.5 19 19.5"
-          stroke="#38BDF8"
+          stroke="#34D399"
           strokeWidth="1.75"
           strokeLinecap="round"
         />
         <path
           d="M11 10.5C12.5 8.8 15.5 8.8 17 10.5"
-          stroke="#7DD3FC"
+          stroke="#6EE7B7"
           strokeWidth="1.5"
           strokeLinecap="round"
         />

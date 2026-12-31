@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { api } from "../../lib/api";
+import { api, getApiErrorMessage } from "../../lib/api";
 import {
   HardDrive,
   Plus,
@@ -17,7 +17,9 @@ import {
   ShieldCheck,
   Zap,
   Server,
-  Loader2
+  Loader2,
+  RefreshCw,
+  Search
 } from "lucide-react";
 import { useOrgRole } from "../../hooks/useOrgRole";
 import { PageContainer } from "../../components/console/PageContainer";
@@ -39,10 +41,10 @@ interface StorageBucket {
 
 type Tier = "STARTER_1GB" | "PRO_20GB" | "SCALE_100GB";
 
-const TIERS: { id: Tier; name: string; size: string; price: string; note: string }[] = [
-  { id: "STARTER_1GB", name: "Starter", size: "1 GB", price: "Free", note: "For small side projects" },
-  { id: "PRO_20GB", name: "Pro", size: "20 GB", price: "500 ETB / mo", note: "For growing apps" },
-  { id: "SCALE_100GB", name: "Scale", size: "100 GB", price: "2,000 ETB / mo", note: "For heavy media" }
+const TIERS: { id: Tier; name: string; size: string; note: string }[] = [
+  { id: "STARTER_1GB", name: "Starter", size: "1 GB", note: "For small side projects" },
+  { id: "PRO_20GB", name: "Pro", size: "20 GB", note: "For growing apps" },
+  { id: "SCALE_100GB", name: "Scale", size: "100 GB", note: "For heavy media" }
 ];
 
 export default function StorageList() {
@@ -52,10 +54,16 @@ export default function StorageList() {
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [bucketName, setBucketName] = useState("");
   const [tier, setTier] = useState<Tier>("STARTER_1GB");
-  const [isPublic, setIsPublic] = useState(true);
+  const [isPublic, setIsPublic] = useState(false);
   const [creating, setCreating] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState("");
+  const [loadError, setLoadError] = useState("");
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [createdSecret, setCreatedSecret] = useState<{ name: string; accessKey: string; secretKey: string } | null>(null);
+  const [copiedSecret, setCopiedSecret] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [sort, setSort] = useState<"recent" | "name" | "usage">("recent");
 
   const fetchBuckets = async () => {
     const user = localStorage.getItem("user");
@@ -63,13 +71,16 @@ export default function StorageList() {
       window.location.href = "/login";
       return;
     }
+    setLoadError("");
     try {
       const res = await api.get(`/storage/buckets`);
       if (Array.isArray(res.data)) {
         setBuckets(res.data);
       }
     } catch (err: any) {
-      console.error("Failed to fetch storage buckets", err);
+      setLoadError(
+        getApiErrorMessage(err, "Storage buckets could not be loaded."),
+      );
     } finally {
       setLoading(false);
     }
@@ -81,42 +92,74 @@ export default function StorageList() {
 
   const handleCreateBucket = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!bucketName) return;
+    if (!/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(bucketName.trim())) {
+      setErrorMsg("Bucket name must be 3–63 lowercase letters, numbers, or hyphens, starting and ending with a letter or number.");
+      return;
+    }
     setCreating(true);
     setErrorMsg("");
     try {
-      await api.post(`/storage/buckets`, {
+      const res = await api.post(`/storage/buckets`, {
         name: bucketName.trim().toLowerCase(),
         tier,
         visibility: isPublic ? "public" : "private",
       });
+      if (res.data?.secretKey) {
+        setCreatedSecret({
+          name: res.data.name,
+          accessKey: res.data.accessKey,
+          secretKey: res.data.secretKey,
+        });
+        setCopiedSecret(false);
+      }
       setBucketName("");
       setShowCreateModal(false);
       await fetchBuckets();
     } catch (err: any) {
-      setErrorMsg(err.response?.data?.message || "Failed to create storage bucket");
+      setErrorMsg(getApiErrorMessage(err, "Failed to create storage bucket"));
     } finally {
       setCreating(false);
     }
   };
 
   const handleDeleteBucket = async (bucketId: string, name: string) => {
-    if (!confirm(`Are you sure you want to permanently delete bucket '${name}' and all its files?`)) {
+    if (deletingId) return;
+    if (!confirm(`Permanently delete bucket '${name}' and ALL its files? This cannot be undone.`)) {
       return;
     }
+    setDeletingId(bucketId);
+    setLoadError("");
     try {
       await api.delete(`/storage/buckets/${bucketId}`);
       setBuckets((prev) => prev.filter((b) => b.id !== bucketId));
     } catch (err: any) {
-      alert(err.response?.data?.message || "Failed to delete bucket");
+      setLoadError(getApiErrorMessage(err, "Failed to delete bucket"));
+    } finally {
+      setDeletingId(null);
     }
   };
 
-  const copyText = (text: string, id: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedKey(id);
-    setTimeout(() => setCopiedKey(null), 2000);
+  const copyText = async (text: string, id: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(id);
+      setTimeout(() => setCopiedKey(null), 2000);
+    } catch {
+      setLoadError(`Could not copy automatically. Copy manually: ${text}`);
+    }
   };
+
+  const filteredBuckets = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const rows = buckets.filter((b) => !q || b.name.toLowerCase().includes(q));
+    return [...rows].sort((a, b) =>
+      sort === "name"
+        ? a.name.localeCompare(b.name)
+        : sort === "usage"
+          ? (b.usedMb || 0) - (a.usedMb || 0)
+          : new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+    );
+  }, [buckets, searchQuery, sort]);
 
   const totalAllocatedGb = (
     buckets.reduce((acc, b) => acc + b.sizeMb, 0) / 1024
@@ -128,12 +171,16 @@ export default function StorageList() {
 
   if (loading) {
     return (
-      <div className="min-h-screen flex flex-col justify-center items-center bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-        <div className="w-10 h-10 rounded-full border-2 border-blue-500/20 border-t-blue-500 animate-spin" />
-        <p className="mt-4 text-xs font-semibold text-[var(--text-muted)] tracking-wider">
-          Loading cloud storage buckets...
-        </p>
-      </div>
+      <PageContainer>
+        <div className="space-y-4" aria-label="Loading storage buckets">
+          <div className="h-9 w-48 rounded bg-[var(--bg-elevated)] animate-pulse" />
+          <div className="grid md:grid-cols-3 gap-4">
+            <div className="h-32 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] animate-pulse" />
+            <div className="h-32 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] animate-pulse" />
+            <div className="h-32 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] animate-pulse" />
+          </div>
+        </div>
+      </PageContainer>
     );
   }
 
@@ -156,15 +203,119 @@ export default function StorageList() {
         }
       />
 
+      {loadError && (
+        <div role="alert" className="rounded-md border border-red-500/35 bg-red-500/10 px-4 py-3 text-xs text-red-400 flex flex-wrap items-center gap-3">
+          <span className="break-all">{loadError}</span>
+          <button type="button" onClick={() => void fetchBuckets()} className="underline font-medium cursor-pointer min-h-8">
+            Retry
+          </button>
+        </div>
+      )}
+
+      {createdSecret && (
+        <div className="rounded-md border border-amber-500/40 bg-amber-500/10 p-4 space-y-2 text-xs">
+          <p className="font-semibold text-amber-300">
+            Bucket “{createdSecret.name}” created — save its S3 secret key now.
+          </p>
+          <p className="text-[var(--text-muted)]">
+            Access key <code className="font-mono text-[var(--text-primary)]">{createdSecret.accessKey}</code>.
+            Treat this secret like a password: copy it into your app&apos;s env vars now. It stays masked
+            in the console and is only revealed explicitly to Owners/Developers on the bucket page.
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <code className="flex-1 min-w-[220px] break-all rounded bg-[var(--bg-canvas)] px-3 py-2 font-mono text-[var(--text-primary)]">
+              {createdSecret.secretKey}
+            </code>
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(createdSecret.secretKey);
+                  setCopiedSecret(true);
+                } catch {
+                  setLoadError("Could not copy automatically — select the secret key and copy it manually.");
+                }
+              }}
+              className="h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] cursor-pointer"
+            >
+              {copiedSecret ? "Copied" : "Copy secret"}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (copiedSecret || confirm("Dismiss without copying? You will need to reveal the secret again from the bucket page (Owners/Developers only).")) {
+                  setCreatedSecret(null);
+                }
+              }}
+              className="h-9 px-3 rounded-md text-[var(--text-muted)] cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* 3 Real Stat Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-3 border border-[var(--border-hairline)] rounded-md bg-[var(--bg-surface)] divide-y sm:divide-y-0 sm:divide-x divide-[var(--border-hairline)]">
-        <StatCard label="Total buckets" value={buckets.length} />
-        <StatCard label="Allocated capacity" value={`${totalAllocatedGb} GB`} />
-        <StatCard label="Data stored" value={`${totalUsedMb} MB`} />
+        <StatCard label="Total buckets" value={loadError && buckets.length === 0 ? "—" : buckets.length} />
+        <StatCard label="Allocated capacity" value={loadError && buckets.length === 0 ? "—" : `${totalAllocatedGb} GB`} />
+        <StatCard label="Data stored" value={loadError && buckets.length === 0 ? "—" : `${totalUsedMb} MB`} />
       </div>
 
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <input type="text" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search buckets..." aria-label="Search buckets"
+              className="h-10 w-full sm:w-56 pl-8 pr-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[#10B981]" />
+          </div>
+          <label className="sr-only" htmlFor="bucket-sort">Sort buckets</label>
+          <select id="bucket-sort" value={sort} onChange={(e) => setSort(e.target.value as "recent" | "name" | "usage")}
+            className="h-10 px-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)] cursor-pointer">
+            <option value="recent">Newest first</option>
+            <option value="name">Name A–Z</option>
+            <option value="usage">Most used</option>
+          </select>
+        </div>
+        <div className="flex items-center gap-3">
+          <span className="font-mono text-xs text-[var(--text-muted)]">{filteredBuckets.length} of {buckets.length}</span>
+          <button type="button" onClick={() => void fetchBuckets()}
+            className="inline-flex items-center gap-1.5 min-h-10 px-3 rounded-md semay-btn-secondary text-xs font-semibold cursor-pointer">
+            <RefreshCw className="w-3.5 h-3.5" /> Refresh
+          </button>
+        </div>
+      </div>
+      {!canMutate && (
+        <p className="text-xs text-[var(--text-muted)]">
+          Read-only VIEWER access: you can browse buckets and download via signed URLs, but creating, uploading, or deleting needs an Owner or Developer. Bucket secrets are hidden for your role.
+        </p>
+      )}
+
       {/* Buckets List */}
-      {buckets.length === 0 ? (
+      {buckets.length === 0 && loadError ? (
+        <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)]">
+          <EmptyState
+            icon={<HardDrive className="w-5 h-5" />}
+            title="Couldn't load buckets"
+            description="Use Retry above — do not assume you have no buckets."
+          />
+        </div>
+      ) : buckets.length > 0 && filteredBuckets.length === 0 ? (
+        <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)]">
+          <EmptyState
+            icon={<HardDrive className="w-5 h-5" />}
+            title="No buckets match"
+            description={`No bucket name matches \u201c${searchQuery.trim()}\u201d.`}
+            action={
+              <button type="button" onClick={() => setSearchQuery("")}
+                className="inline-flex items-center min-h-10 px-4 rounded-md semay-btn-secondary text-xs font-semibold cursor-pointer">
+                Clear search
+              </button>
+            }
+          />
+        </div>
+      ) : buckets.length === 0 ? (
         <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)]">
           <EmptyState
             icon={<HardDrive className="w-5 h-5" />}
@@ -186,66 +337,66 @@ export default function StorageList() {
         </div>
       ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {buckets.map((b) => {
+            {filteredBuckets.map((b) => {
               const usedPercent = Math.min(100, Math.round(((b.usedMb || 0) / b.sizeMb) * 100));
               return (
                 <div
                   key={b.id}
-                  className="bg-[var(--bg-surface)] border border-[var(--border-hairline)] hover:border-blue-500/40 rounded-md p-5  transition-all flex flex-col justify-between space-y-5 group"
+                  className="bg-[var(--bg-surface)] border border-[var(--border-hairline)] hover:border-[#10B981]/40 rounded-md p-5  transition-all flex flex-col justify-between space-y-5 group"
                 >
                   <div className="space-y-3">
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex items-center gap-2.5">
-                        <div className="w-9 h-9 rounded-md bg-blue-600/10 border border-blue-500/20 text-[#10B981] flex items-center justify-center flex-shrink-0 group-hover:scale-105 transition-transform">
+                        <div className="w-9 h-9 rounded-md bg-[#10B981]/10 border border-[#10B981]/25 text-[#10B981] flex items-center justify-center flex-shrink-0 group-hover:scale-105 transition-transform">
                           <HardDrive className="w-4 h-4" />
                         </div>
                         <div>
                           <Link
                             href={`/storage/${b.id}`}
-                            className="font-semibold text-[var(--text-primary)] text-sm hover:text-[#0EA5E9] transition"
+                            className="font-semibold text-[var(--text-primary)] text-sm hover:text-[#10B981] transition"
                           >
                             {b.name}
                           </Link>
-                          <p className="text-[10px] text-[var(--text-muted)] font-mono">
+                          <p className="text-[12px] text-[var(--text-muted)] font-mono">
                             {new Date(b.createdAt).toLocaleDateString()}
                           </p>
                         </div>
                       </div>
 
                       <span
-                        className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                        className={`inline-flex items-center gap-1 text-[12px] font-bold px-2 py-0.5 rounded-full ${
                           b.isPublic
                             ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
                             : "bg-amber-500/15 text-amber-400 border border-amber-500/30"
                         }`}
                       >
                         {b.isPublic ? <Globe className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
-                        {b.isPublic ? "Public CDN" : "Private"}
+                        {b.isPublic ? "Public" : "Private"}
                       </span>
                     </div>
 
                     {/* Progress Bar */}
                     <div className="space-y-1.5 pt-2">
-                      <div className="flex justify-between text-[11px] text-[var(--text-muted)]">
+                      <div className="flex justify-between text-[12px] text-[var(--text-muted)]">
                         <span>Usage</span>
-                        <span className="font-mono text-white font-semibold">
+                        <span className="font-mono text-[var(--text-primary)] font-semibold">
                           {(b.usedMb || 0).toFixed(1)} MB / {(b.sizeMb / 1024).toFixed(0)} GB
                         </span>
                       </div>
                       <div className="w-full h-1.5 bg-[var(--bg-surface)] rounded-full overflow-hidden border border-[var(--border-hairline)]">
                         <div
-                          className="h-full bg-gradient-to-r from-blue-500 to-emerald-400 rounded-full transition-all"
-                          style={{ width: `${Math.max(3, usedPercent)}%` }}
+                          className="h-full bg-[#10B981] rounded-full transition-all"
+                          style={{ width: `${usedPercent}%` }}
                         />
                       </div>
                     </div>
 
                     {/* Endpoint Copy Box */}
-                    <div className="flex items-center justify-between p-2 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[11px] font-mono text-[var(--text-muted)]">
+                    <div className="flex items-center justify-between p-2 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[12px] font-mono text-[var(--text-muted)]">
                       <span className="truncate pr-2">{b.endpointUrl}</span>
                       <button
                         onClick={() => copyText(b.endpointUrl, b.id)}
-                        className="p-1 hover:text-white transition"
+                        className="p-1 hover:text-[var(--text-primary)] transition"
                         title="Copy endpoint"
                       >
                         {copiedKey === b.id ? (
@@ -269,9 +420,12 @@ export default function StorageList() {
 
                     {canMutate && (
                       <button
-                        onClick={() => handleDeleteBucket(b.id, b.name)}
-                        className="p-2 rounded-md bg-red-500/10 hover:bg-red-500/20 border border-red-500/20 text-red-400 transition"
+                        type="button"
+                        disabled={deletingId === b.id}
+                        onClick={() => void handleDeleteBucket(b.id, b.name)}
+                        className="min-h-10 min-w-10 inline-flex items-center justify-center rounded-md bg-red-500/10 hover:bg-red-500/20 border border-red-500/20 text-red-400 transition cursor-pointer disabled:opacity-50"
                         title="Delete Bucket"
+                        aria-label={`Delete bucket ${b.name}`}
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -298,11 +452,11 @@ export default function StorageList() {
               {/* Header */}
               <div className="flex shrink-0 items-start justify-between gap-4 border-b border-[var(--border-hairline)] px-6 py-5">
                 <div className="flex items-start gap-3">
-                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#0EA5E9]/25 bg-[#0EA5E9]/10 text-[#0EA5E9]">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#10B981]/25 bg-[#10B981]/10 text-[#10B981]">
                     <HardDrive className="w-5 h-5" />
                   </div>
                   <div>
-                    <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#0EA5E9]">
+                    <span className="font-mono text-[12px] uppercase tracking-[0.14em] text-[#10B981]">
                       Object storage
                     </span>
                     <h3
@@ -343,7 +497,7 @@ export default function StorageList() {
                       >
                         Bucket name <span className="text-red-400">*</span>
                       </label>
-                      <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                      <span className="font-mono text-[12px] text-[var(--text-muted)]">
                         {bucketName.length}/63
                       </span>
                     </div>
@@ -359,13 +513,14 @@ export default function StorageList() {
                       }
                       placeholder="assets-store"
                       autoFocus
-                      className="h-10 w-full rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 font-mono text-sm text-[var(--text-primary)] transition placeholder:font-sans placeholder:text-[var(--text-muted)] focus:border-[#0EA5E9] focus:outline-none focus:ring-2 focus:ring-[#0EA5E9]/20"
+                      className="h-10 w-full rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 font-mono text-sm text-[var(--text-primary)] transition placeholder:font-sans placeholder:text-[var(--text-muted)] focus:border-[#10B981] focus:outline-none focus:ring-2 focus:ring-[#10B981]/20"
                       required
                       minLength={3}
                     />
-                    <p className="mt-1.5 flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                    <p className="mt-1.5 flex items-center gap-1.5 text-[12px] text-[var(--text-muted)]">
                       <ShieldCheck className="w-3 h-3 text-[#10B981]" />
-                      Use 3–63 lowercase letters, numbers and hyphens.
+                      Use 3–63 lowercase letters, numbers and hyphens. Names
+                      starting with &quot;semay-&quot; are reserved for platform storage.
                     </p>
                   </div>
 
@@ -375,8 +530,8 @@ export default function StorageList() {
                       <span className="text-xs font-medium text-[var(--text-primary)]">
                         Storage plan
                       </span>
-                      <span className="text-[10px] text-[var(--text-muted)]">
-                        Change plan later
+                      <span className="text-[12px] text-[var(--text-muted)]">
+                        Allocation counts against your plan storage quota
                       </span>
                     </div>
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
@@ -390,7 +545,7 @@ export default function StorageList() {
                             aria-pressed={active}
                             className={`relative rounded-md border p-3 text-left transition cursor-pointer ${
                               active
-                                ? "border-[#0EA5E9] bg-[#0EA5E9]/15 ring-1 ring-[#0EA5E9]/40"
+                                ? "border-[#10B981] bg-[#10B981]/15 ring-1 ring-[#10B981]/40"
                                 : "border-[var(--border-hairline)] bg-[#15151B] hover:border-[var(--border-strong)]"
                             }`}
                           >
@@ -399,20 +554,20 @@ export default function StorageList() {
                                 {t.name}
                               </span>
                               {active && (
-                                <Check className="h-3.5 w-3.5 shrink-0 text-[#0EA5E9]" />
+                                <Check className="h-3.5 w-3.5 shrink-0 text-[#10B981]" />
                               )}
                             </div>
                             <p className="mt-0.5 font-mono text-sm font-semibold text-[var(--text-primary)]">
                               {t.size}
                             </p>
-                            <p className="mt-0.5 text-[10px] text-[var(--text-muted)]">
-                              {t.price}
+                            <p className="mt-0.5 text-[12px] text-[var(--text-muted)]">
+                              Counts against plan quota
                             </p>
                           </button>
                         );
                       })}
                     </div>
-                    <p className="mt-1.5 text-[11px] text-[var(--text-muted)]">
+                    <p className="mt-1.5 text-[12px] text-[var(--text-muted)]">
                       {selectedTier.note}
                     </p>
                   </div>
@@ -425,16 +580,16 @@ export default function StorageList() {
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                       {[
                         {
-                          value: true,
-                          label: "Public CDN",
-                          desc: "Fast direct downloads",
-                          icon: Globe
+                          value: false,
+                          label: "Private (recommended)",
+                          desc: "Signed URL access only — files are not publicly reachable",
+                          icon: Lock
                         },
                         {
-                          value: false,
-                          label: "Private S3",
-                          desc: "Signed URL access only",
-                          icon: Lock
+                          value: true,
+                          label: "Public",
+                          desc: "Anyone with a file URL can download it, no auth",
+                          icon: Globe
                         }
                       ].map((opt) => {
                         const active = isPublic === opt.value;
@@ -447,25 +602,25 @@ export default function StorageList() {
                             aria-pressed={active}
                             className={`flex items-start gap-2.5 rounded-md border p-3 text-left transition cursor-pointer ${
                               active
-                                ? "border-[#0EA5E9] bg-[#0EA5E9]/15 ring-1 ring-[#0EA5E9]/40"
+                                ? "border-[#10B981] bg-[#10B981]/15 ring-1 ring-[#10B981]/40"
                                 : "border-[var(--border-hairline)] bg-[#15151B] hover:border-[var(--border-strong)]"
                             }`}
                           >
                             <Icon
                               className={`mt-0.5 h-4 w-4 shrink-0 ${
-                                active ? "text-[#0EA5E9]" : "text-[var(--text-muted)]"
+                                active ? "text-[#10B981]" : "text-[var(--text-muted)]"
                               }`}
                             />
                             <div className="min-w-0">
                               <p className="text-xs font-semibold text-[var(--text-primary)]">
                                 {opt.label}
                               </p>
-                              <p className="text-[10px] text-[var(--text-muted)]">
+                              <p className="text-[12px] text-[var(--text-muted)]">
                                 {opt.desc}
                               </p>
                             </div>
                             {active && (
-                              <Check className="ml-auto mt-0.5 h-3.5 w-3.5 shrink-0 text-[#0EA5E9]" />
+                              <Check className="ml-auto mt-0.5 h-3.5 w-3.5 shrink-0 text-[#10B981]" />
                             )}
                           </button>
                         );
@@ -476,9 +631,12 @@ export default function StorageList() {
 
                 {/* Footer */}
                 <div className="flex shrink-0 flex-col gap-3 border-t border-[var(--border-hairline)] bg-[#0B0B0F] px-6 py-4 sm:flex-row sm:items-center sm:justify-between">
-                  <p className="font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                  <p className="text-[12px] text-[var(--text-muted)]">
+                    Visibility is set at creation and cannot be changed later — create a new bucket to switch.
+                  </p>
+                  <p className="font-mono text-[12px] uppercase tracking-wider text-[var(--text-muted)]">
                     {selectedTier.name} · {selectedTier.size} ·{" "}
-                    {isPublic ? "Public CDN" : "Private S3"}
+                    {isPublic ? "Public — anyone with a URL can download" : "Private S3"}
                   </p>
                   <div className="flex items-center justify-end gap-2">
                     <button

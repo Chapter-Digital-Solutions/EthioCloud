@@ -290,9 +290,9 @@ export class DeploymentsGateway
         [
           ...(project.containerIds || []),
           ...(project.containerId ? [project.containerId] : []),
-        ].filter((cid) => /^[a-zA-Z0-9_-]{6,128}$/.test(cid)),
+        ].filter((cid) => /^[a-zA-Z0-9][a-zA-Z0-9_.-]{5,127}$/.test(cid)),
       ),
-    );
+    ).slice(0, 10); // bound docker-logs child processes per socket
     if (validIds.length === 0) {
       client.emit('runtime:status', {
         projectId: data.projectId,
@@ -327,7 +327,9 @@ export class DeploymentsGateway
         const lines = chunk
           .toString('utf8')
           .split(/\r?\n/)
-          .filter((l) => l.length > 0);
+          .filter((l) => l.length > 0)
+          .slice(0, 200)
+          .map((l) => l.slice(0, 8192));
         for (const line of lines) {
           client.emit('runtime:log', {
             projectId: data.projectId,

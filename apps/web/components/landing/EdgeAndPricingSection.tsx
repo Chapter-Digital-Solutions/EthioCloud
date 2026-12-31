@@ -5,10 +5,13 @@ import Link from "next/link";
 import { motion, AnimatePresence } from "framer-motion";
 import { ArrowRight, Check, ChevronDown } from "lucide-react";
 import { KineticHeadline, Magnetic, ScrambleLabel } from "./KineticPrimitives";
+import { useLanguage } from "../../lib/i18n";
+import { SUPPORT_EMAIL, SUPPORT_MAILTO } from "../../lib/site";
 
 const PLANS = [
   {
     num: "01",
+    id: "free",
     name: "Free",
     price: "0 ETB",
     period: "/mo",
@@ -24,6 +27,7 @@ const PLANS = [
   },
   {
     num: "02",
+    id: "starter",
     name: "Starter",
     price: "450 ETB",
     period: "/mo",
@@ -39,6 +43,7 @@ const PLANS = [
   },
   {
     num: "03",
+    id: "pro",
     name: "Pro",
     price: "1,800 ETB",
     period: "/mo",
@@ -55,6 +60,7 @@ const PLANS = [
 ];
 
 export function EdgeAndPricingSection() {
+  const { t, lang } = useLanguage();
   const [expanded, setExpanded] = useState<number>(1);
 
   return (
@@ -65,21 +71,25 @@ export function EdgeAndPricingSection() {
           <div className="grid grid-cols-12 gap-8 items-end">
             <div className="col-span-12 lg:col-span-8 space-y-3">
               <ScrambleLabel
-                text="SECTION 06 · TRANSPARENT PRICING LEDGER"
-                className="text-xs uppercase tracking-[0.22em] text-[#10B981] block"
+                text="SECTION 08 · TRANSPARENT PRICING LEDGER"
+                className="text-xs uppercase tracking-[0.22em] semay-accent-text block"
               />
               <h2
                 className="text-[var(--text-primary)] leading-[0.98]"
                 style={{ fontSize: "clamp(2.2rem, 4.6vw, 4rem)", letterSpacing: "-0.04em" }}
               >
-                <KineticHeadline
-                  words={["Predictable", "tiers", "in", "ETB."]}
-                  italicWord="Predictable"
-                />
+                {lang === "am" ? (
+                  t("pricing.title")
+                ) : (
+                  <KineticHeadline
+                    words={["Predictable", "tiers", "in", "ETB."]}
+                    italicWord="Predictable"
+                  />
+                )}
               </h2>
             </div>
             <p className="col-span-12 lg:col-span-4 text-sm text-[var(--text-muted)]">
-              Select any tier row to inspect compute, database, and storage allocations. Settle anytime via Chapa or Telebirr.
+              {t("pricing.sub")}
             </p>
           </div>
 
@@ -91,11 +101,13 @@ export function EdgeAndPricingSection() {
                 <div key={plan.name} className="border-b border-[var(--border-hairline)]">
                   <button
                     type="button"
+                    aria-expanded={isOpen}
+                    aria-controls={`plan-panel-${plan.id}`}
                     onClick={() => setExpanded(isOpen ? -1 : idx)}
-                    className="w-full py-7 text-left grid grid-cols-12 gap-4 items-center cursor-pointer group"
+                    className="w-full min-h-11 py-7 text-left grid grid-cols-12 gap-4 items-center cursor-pointer group semay-focusable"
                   >
                     <div className="col-span-6 sm:col-span-3 flex items-baseline gap-4">
-                      <span className="font-mono text-xs text-[#10B981]">{plan.num}</span>
+                      <span className="font-mono text-xs semay-accent-text">{plan.num}</span>
                       <span className="font-display text-2xl sm:text-3xl font-bold text-[var(--text-primary)]">
                         {plan.name}
                       </span>
@@ -112,7 +124,7 @@ export function EdgeAndPricingSection() {
                       </span>
                       <ChevronDown
                         className={`w-4 h-4 text-[var(--text-muted)] transition-transform ${
-                          isOpen ? "rotate-180 text-[#10B981]" : ""
+                          isOpen ? "rotate-180 semay-accent-text" : ""
                         }`}
                       />
                     </div>
@@ -121,6 +133,7 @@ export function EdgeAndPricingSection() {
                   <AnimatePresence initial={false}>
                     {isOpen && (
                       <motion.div
+                        id={`plan-panel-${plan.id}`}
                         initial={{ height: 0, opacity: 0 }}
                         animate={{ height: "auto", opacity: 1 }}
                         exit={{ height: 0, opacity: 0 }}
@@ -134,7 +147,7 @@ export function EdgeAndPricingSection() {
                           <ul className="col-span-12 md:col-span-5 space-y-2 font-mono text-xs">
                             {plan.features.map((feat) => (
                               <li key={feat} className="flex items-center gap-2 text-[var(--text-primary)]">
-                                <Check className="w-3.5 h-3.5 text-[#10B981] shrink-0" />
+                                <Check className="w-3.5 h-3.5 semay-accent-text shrink-0" />
                                 <span>{feat}</span>
                               </li>
                             ))}
@@ -142,8 +155,8 @@ export function EdgeAndPricingSection() {
                           <div className="col-span-12 md:col-span-3 flex md:justify-end">
                             <Magnetic>
                               <Link
-                                href="/register"
-                                className="h-10 px-6 rounded-md semay-btn-primary inline-flex items-center gap-2 text-xs font-semibold"
+                                href={`/register?plan=${plan.id}`}
+                                className="h-11 px-6 rounded-md semay-btn-primary inline-flex items-center gap-2 text-xs font-semibold"
                               >
                                 <span>{plan.cta}</span>
                                 <ArrowRight className="w-3.5 h-3.5" />
@@ -167,7 +180,7 @@ export function EdgeAndPricingSection() {
           {/* Top Row: Final CTA Banner */}
           <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-8 pb-16 border-b border-[var(--border-hairline)]">
             <div className="space-y-3 max-w-2xl">
-              <span className="font-mono text-xs uppercase tracking-[0.2em] text-[#10B981]">
+              <span className="font-mono text-xs uppercase tracking-[0.2em] semay-accent-text">
                 Deploy Today
               </span>
               <h2
@@ -192,7 +205,7 @@ export function EdgeAndPricingSection() {
                 href="/about"
                 className="h-12 px-6 rounded-md semay-btn-secondary inline-flex items-center text-sm font-medium"
               >
-                Read Documentation
+                About Semay
               </Link>
             </div>
           </div>
@@ -209,85 +222,89 @@ export function EdgeAndPricingSection() {
                 </span>
               </Link>
               <p className="text-[var(--text-muted)] leading-relaxed">
-                Build. Deploy. Manage. Scale.
+                <span className="font-serif italic text-sm semay-accent-text">ሰማይ</span> — one
+                sky for Ethiopian developers&apos; stack, billed in Birr.
               </p>
-              <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-md semay-surface font-mono text-[11px] text-[var(--text-primary)]">
+              <a
+                href={SUPPORT_MAILTO}
+                className="inline-flex min-h-10 items-center font-mono text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] underline underline-offset-4 semay-focusable"
+              >
+                {SUPPORT_EMAIL}
+              </a>
+              <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-md semay-surface font-mono text-[12px] text-[var(--text-primary)]">
                 <span className="w-2 h-2 rounded-full bg-[#10B981]" />
                 <span>Built in Addis Ababa · ETB billing</span>
               </div>
             </div>
 
-            <div className="space-y-3 font-mono">
-              <p className="text-[var(--text-primary)] font-semibold uppercase tracking-wider text-[11px]">
+            <div className="space-y-1 font-mono">
+              <p className="text-[var(--text-primary)] font-semibold uppercase tracking-wider text-[12px]">
                 Platform
               </p>
-              <Link href="/#ch-tour" className="block text-[var(--text-muted)] hover:text-[var(--text-primary)]">
-                Frontend Edge
+              <Link href="/#ch-tour" className="flex min-h-10 items-center text-[var(--text-muted)] hover:text-[var(--text-primary)] semay-focusable">
+                Platform tour
               </Link>
-              <Link href="/#ch-tour" className="block text-[var(--text-muted)] hover:text-[var(--text-primary)]">
-                Backend Containers
+              <Link href="/#ch-simulator" className="flex min-h-10 items-center text-[var(--text-muted)] hover:text-[var(--text-primary)] semay-focusable">
+                Deploy walkthrough
               </Link>
-              <Link href="/#ch-workbench" className="block text-[var(--text-muted)] hover:text-[var(--text-primary)]">
+              <Link href="/#ch-workbench" className="flex min-h-10 items-center text-[var(--text-muted)] hover:text-[var(--text-primary)] semay-focusable">
                 Managed PostgreSQL
               </Link>
-              <Link href="/#ch-workbench" className="block text-[var(--text-muted)] hover:text-[var(--text-primary)]">
-                MongoDB
+              <Link href="/#ch-workbench" className="flex min-h-10 items-center text-[var(--text-muted)] hover:text-[var(--text-primary)] semay-focusable">
+                Databases &amp; MinIO S3
               </Link>
-              <Link href="/#ch-workbench" className="block text-[var(--text-muted)] hover:text-[var(--text-primary)]">
-                MinIO S3 Storage
+              <Link href="/#ch-security" className="flex min-h-10 items-center text-[var(--text-muted)] hover:text-[var(--text-primary)] semay-focusable">
+                Security &amp; domains
               </Link>
             </div>
 
-            <div className="space-y-3 font-mono">
-              <p className="text-[var(--text-primary)] font-semibold uppercase tracking-wider text-[11px]">
+            <div className="space-y-1 font-mono">
+              <p className="text-[var(--text-primary)] font-semibold uppercase tracking-wider text-[12px]">
                 Developers
               </p>
-              <Link href="/about" className="block text-[var(--text-muted)] hover:text-[var(--text-primary)]">
+              <Link href="/about" className="flex min-h-10 items-center text-[var(--text-muted)] hover:text-[var(--text-primary)] semay-focusable">
                 About Semay
               </Link>
-              <Link href="/login" className="block text-[var(--text-muted)] hover:text-[var(--text-primary)]">
+              <Link href="/login" className="flex min-h-10 items-center text-[var(--text-muted)] hover:text-[var(--text-primary)] semay-focusable">
                 Console Login
               </Link>
-              <Link href="/register" className="block text-[var(--text-muted)] hover:text-[var(--text-primary)]">
+              <Link href="/register" className="flex min-h-10 items-center text-[var(--text-muted)] hover:text-[var(--text-primary)] semay-focusable">
                 Create Account
               </Link>
-              <Link href="/contact" className="block text-[var(--text-muted)] hover:text-[var(--text-primary)]">
+              <Link href="/contact" className="flex min-h-10 items-center text-[var(--text-muted)] hover:text-[var(--text-primary)] semay-focusable">
                 Contact
               </Link>
             </div>
 
-            <div className="space-y-3 font-mono">
-              <p className="text-[var(--text-primary)] font-semibold uppercase tracking-wider text-[11px]">
+            <div className="space-y-1 font-mono">
+              <p className="text-[var(--text-primary)] font-semibold uppercase tracking-wider text-[12px]">
                 Company &amp; Local
               </p>
-              <Link href="/about" className="block text-[var(--text-muted)] hover:text-[var(--text-primary)]">
-                About Semay
-              </Link>
-              <Link href="/#ch-pricing" className="block text-[var(--text-muted)] hover:text-[var(--text-primary)]">
+              <Link href="/#ch-pricing" className="flex min-h-10 items-center text-[var(--text-muted)] hover:text-[var(--text-primary)] semay-focusable">
                 Pricing (ETB)
               </Link>
-              <Link href="/billing" className="block text-[var(--text-muted)] hover:text-[var(--text-primary)]">
-                Chapa &amp; Telebirr Billing
+              <Link href="/#ch-edge" className="flex min-h-10 items-center text-[var(--text-muted)] hover:text-[var(--text-primary)] semay-focusable">
+                Chapa &amp; Telebirr billing
               </Link>
-              <Link href="/#ch-security" className="block text-[var(--text-muted)] hover:text-[var(--text-primary)]">
-                Security
+              <Link href="/#ch-why" className="flex min-h-10 items-center text-[var(--text-muted)] hover:text-[var(--text-primary)] semay-focusable">
+                Birr Spend Guard
               </Link>
-              <Link href="/contact" className="block text-[var(--text-muted)] hover:text-[var(--text-primary)]">
+              <Link href="/contact" className="flex min-h-10 items-center text-[var(--text-muted)] hover:text-[var(--text-primary)] semay-focusable">
                 Contact
               </Link>
             </div>
 
-            <div className="space-y-3 font-mono">
-              <p className="text-[var(--text-primary)] font-semibold uppercase tracking-wider text-[11px]">
+            <div className="space-y-1 font-mono">
+              <p className="text-[var(--text-primary)] font-semibold uppercase tracking-wider text-[12px]">
                 Legal
               </p>
-              <Link href="/privacy" className="block text-[var(--text-muted)] hover:text-[var(--text-primary)]">
+              <Link href="/privacy" className="flex min-h-10 items-center text-[var(--text-muted)] hover:text-[var(--text-primary)] semay-focusable">
                 Privacy Policy
               </Link>
-              <Link href="/terms" className="block text-[var(--text-muted)] hover:text-[var(--text-primary)]">
+              <Link href="/terms" className="flex min-h-10 items-center text-[var(--text-muted)] hover:text-[var(--text-primary)] semay-focusable">
                 Terms of Service
               </Link>
-              <Link href="/contact" className="block text-[var(--text-muted)] hover:text-[var(--text-primary)]">
+              <Link href="/contact" className="flex min-h-10 items-center text-[var(--text-muted)] hover:text-[var(--text-primary)] semay-focusable">
                 Contact Support
               </Link>
             </div>

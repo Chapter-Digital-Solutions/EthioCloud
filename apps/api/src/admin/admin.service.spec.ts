@@ -118,7 +118,16 @@ describe('Super Admin (SRS 3.16)', () => {
       ...overrides,
     };
     const activity = { recordAudit } as unknown as ActivityService;
-    return { service: new AdminService(prisma, activity), prisma, recordAudit };
+    const appRunner: any = {
+      stopApp: jest.fn().mockResolvedValue(undefined),
+      removeProjectProxyRoute: jest.fn().mockResolvedValue(undefined),
+    };
+    return {
+      service: new AdminService(prisma, activity, appRunner),
+      prisma,
+      recordAudit,
+      appRunner,
+    };
   }
 
   it('suspends a USER, revokes refresh tokens, and prevents suspending SUPER_ADMIN', async () => {
@@ -159,7 +168,7 @@ describe('Super Admin (SRS 3.16)', () => {
   });
 
   it('handles project oversight, support ticket notifications, announcements, and reports', async () => {
-    const { service, prisma, recordAudit } = buildAdminService();
+    const { service, prisma, recordAudit, appRunner } = buildAdminService();
     prisma.project.findUnique.mockResolvedValue({ id: 'p1', name: 'my-app' });
     prisma.project.update.mockResolvedValue({
       id: 'p1',
@@ -176,6 +185,7 @@ describe('Super Admin (SRS 3.16)', () => {
       },
     );
     expect(proj.status).toBe('STOPPED');
+    expect(appRunner.stopApp).toHaveBeenCalled();
 
     prisma.supportTicket.findUnique.mockResolvedValue({
       id: 't1',

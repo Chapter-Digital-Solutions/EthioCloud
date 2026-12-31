@@ -50,6 +50,13 @@ export class OrgRoleGuard implements CanActivate {
     }
 
     if (skipOrgContext && (!requiredRoles || requiredRoles.length === 0)) {
+      // Org-context-free routes (list/create org, accept invite) are
+      // interactive-session only; API keys must never reach them.
+      if (req.user?.apiKeyId) {
+        throw new ForbiddenException(
+          'API keys are not permitted to access this endpoint.',
+        );
+      }
       return true;
     }
 
@@ -139,6 +146,9 @@ export class OrgRoleGuard implements CanActivate {
       }
     }
 
+    if (!['OWNER', 'DEVELOPER', 'VIEWER'].includes(membership.role)) {
+      throw new ForbiddenException('Invalid organization role.');
+    }
     req.organizationId = membership.organizationId;
     req.orgRole = membership.role as OrgRole;
 

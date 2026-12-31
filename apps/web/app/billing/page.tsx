@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import {
   Check,
   Loader2,
@@ -17,8 +17,11 @@ import { PageContainer } from "../../components/console/PageContainer";
 import { PageHeader } from "../../components/console/PageHeader";
 import { StatCard } from "../../components/console/StatCard";
 import { useOrgRole } from "../../hooks/useOrgRole";
-import { api } from "../../lib/api";
+import { api, getApiErrorMessage } from "../../lib/api";
 import { formatFullDate, formatRelativeTime } from "../../lib/format";
+import { SpendGuardPanel } from "../../components/billing/SpendGuardPanel";
+import { SUPPORT_EMAIL, SUPPORT_MAILTO } from "../../lib/site";
+import { useLanguage } from "../../lib/i18n";
 
 interface PlanItem {
   id: string;
@@ -52,7 +55,9 @@ interface SubscriptionSummary {
     currentPeriodEnd: string | null;
     gracePeriodEndsAt?: string | null;
     cancelledAt?: string | null;
+    cancelAtPeriodEnd?: boolean;
   };
+  paymentsVisible?: boolean;
   plan: PlanItem;
   usage: {
     projectsCount: number;
@@ -91,18 +96,15 @@ function buildPlanFeatures(plan: PlanItem): string[] {
 }
 
 function extractErrorMessage(err: unknown, fallback: string): string {
-  if (
-    typeof err === "object" &&
-    err !== null &&
-    "response" in err &&
-    typeof (err as { response?: { data?: { message?: string } } }).response?.data?.message === "string"
-  ) {
-    return (err as { response: { data: { message: string } } }).response.data.message;
-  }
-  return fallback;
+  return getApiErrorMessage(err, fallback);
+}
+
+function formatEtb(amount: number): string {
+  return `${amount.toLocaleString("en-US")} ETB`;
 }
 
 export default function BillingPage() {
+  const { t } = useLanguage();
   const { role } = useOrgRole();
   const isOwner = role === "OWNER";
 
@@ -123,6 +125,17 @@ export default function BillingPage() {
   const [completingTxRef, setCompletingTxRef] = useState<string | null>(null);
   const [cancellingSub, setCancellingSub] = useState(false);
   const [downloadingInvoiceId, setDownloadingInvoiceId] = useState<string | null>(null);
+  const [billingLoading, setBillingLoading] = useState(true);
+  const [historySearch, setHistorySearch] = useState("");
+  const [historyStatus, setHistoryStatus] = useState("ALL");
+  const [historySort, setHistorySort] = useState<"newest" | "oldest" | "amountDesc" | "amountAsc">("newest");
+  const [invoiceNumbers, setInvoiceNumbers] = useState<Record<string, string>>({});
+  const [intendedPlan, setIntendedPlan] = useState<string | null>(null);
+
+  useEffect(() => {
+    const stored = localStorage.getItem("semay_intended_plan");
+    if (stored && stored !== "free") setIntendedPlan(stored);
+  }, []);
 
   const loadBilling = useCallback(async () => {
     try {
@@ -132,10 +145,24 @@ export default function BillingPage() {
       ]);
       setPlans(plansRes.data);
       setSummary(subRes.data);
+      // Invoice numbers for successful payments (best-effort: the ledger
+      // below is truthful with or without them).
+      api
+        .get<Array<{ id: string; invoiceNumber: string }>>("/billing/invoices")
+        .then((invRes) => {
+          const map: Record<string, string> = {};
+          (Array.isArray(invRes.data) ? invRes.data : []).forEach((inv) => {
+            if (inv.id && inv.invoiceNumber) map[inv.id] = inv.invoiceNumber;
+          });
+          setInvoiceNumbers(map);
+        })
+        .catch(() => setInvoiceNumbers({}));
       return plansRes.data;
     } catch (err: unknown) {
       setErrorMsg(extractErrorMessage(err, "Failed to load billing details."));
       return [] as PlanItem[];
+    } finally {
+      setBillingLoading(false);
     }
   }, []);
 
@@ -163,9 +190,20 @@ export default function BillingPage() {
             setCheckoutMsg(
               `Payment verified via ${provName}. Active plan upgraded to ${res.data.planId}.`,
             );
+          } else {
+            setErrorMsg(
+              `Payment ${txRef} is not verified yet (status: ${res.data?.status || "PENDING"}). Your plan has not changed. If you completed payment, use Verify in the payment history below in a minute.`,
+            );
           }
         })
-        .catch(() => {})
+        .catch((err: unknown) => {
+          setErrorMsg(
+            extractErrorMessage(
+              err,
+              "Could not verify the payment you returned from. Your plan has not changed — check payment history below.",
+            ),
+          );
+        })
         .finally(() => {
           window.history.replaceState({}, "", "/billing");
           loadBilling();
@@ -193,6 +231,41 @@ export default function BillingPage() {
   const handleSelectPlan = async (plan: PlanItem) => {
     setErrorMsg("");
     setCheckoutMsg("");
+    if (plan.priceEtb > 0 && selectedProvider === "TELEBIRR") {
+      const phone = telebirrPhone.trim();
+      if (phone && !/^(09|07|\+?251[79])\d{8}$/.test(phone)) {
+        setErrorMsg(
+          "Enter a valid Ethiopian Telebirr number (e.g. 0911000000), or leave it blank.",
+        );
+        return;
+      }
+    }
+    if (activePlanId !== plan.id || plan.priceEtb > 0) {
+      // Server preview: over-quota warnings, effective timing, no-proration.
+      let previewText = "";
+      try {
+        const preview = await api.get(`/billing/plan-change-preview/${plan.id}`);
+        const d = preview.data;
+        previewText = [
+          d.isRenewal ? `Renew ${plan.name} for another 30 days.` : `Change to ${plan.name}.`,
+          `Takes effect: ${d.takesEffect}.`,
+          ...(d.warnings || []),
+        ].join("\n\n");
+      } catch {
+        previewText =
+          plan.priceEtb > 0
+            ? `Pay ${plan.priceEtb.toLocaleString("en-US")} ETB for ${plan.name} (30 days). Fees already paid are not refunded pro-rata.`
+            : "Downgrade to Free. Existing resources keep running; new creation uses Free quotas.";
+      }
+      const mode = selectedProvider === "TELEBIRR" ? telebirrMode : chapaMode;
+      if (
+        !window.confirm(
+          `${previewText}${plan.priceEtb > 0 ? `\n\nVia ${selectedProvider === "TELEBIRR" ? "Telebirr Direct" : "Chapa"}${mode === "sandbox" || mode === "test" ? " (sandbox/test — no real charge)" : ""}.` : ""}`,
+        )
+      ) {
+        return;
+      }
+    }
     setLoadingPlan(plan.id);
     try {
       const res = await api.post("/billing/checkout", {
@@ -203,6 +276,14 @@ export default function BillingPage() {
           : {}),
       });
       const data = res.data;
+      if (data.scheduledDowngrade) {
+        setPendingTx(null);
+        setCheckoutMsg(
+          `Downgrade scheduled: ${data.currentPlanId} quotas continue until ${formatFullDate(data.effectiveAt)}, then Free quotas apply. Existing resources keep running. You can undo this with Undo cancellation below.`,
+        );
+        await loadBilling();
+        return;
+      }
       if (data.upgraded) {
         setPendingTx(null);
         setCheckoutMsg(`Active plan updated to ${plan.name} (0 ETB/mo).`);
@@ -215,6 +296,13 @@ export default function BillingPage() {
         return;
       }
 
+      if (!data.txRef) {
+        // Fail closed: no checkout URL and no transaction to complete.
+        setErrorMsg(
+          "Checkout did not return a payment session, so nothing was charged and your plan is unchanged. Please retry, or contact support if this persists.",
+        );
+        return;
+      }
       const activeProv: "CHAPA" | "TELEBIRR" =
         data.provider === "TELEBIRR" ? "TELEBIRR" : selectedProvider;
 
@@ -253,6 +341,10 @@ export default function BillingPage() {
         );
         setPendingTx(null);
         await loadBilling();
+      } else {
+        setErrorMsg(
+          `Sandbox payment ${txRef} was not confirmed as upgraded (status: ${res.data?.status || "unknown"}). Your plan is unchanged.`,
+        );
       }
     } catch (err: unknown) {
       setErrorMsg(extractErrorMessage(err, "Failed to verify sandbox payment."));
@@ -285,19 +377,58 @@ export default function BillingPage() {
   };
 
   const handleCancelSubscription = async () => {
+    if (
+      !window.confirm(
+        "Cancel renewal? Paid quotas continue until the end of the period you already paid for, then the workspace moves to Free quotas. Existing resources keep running and nothing is deleted. No pro-rata refund (see Terms). You can undo this before the period ends.",
+      )
+    ) {
+      return;
+    }
     setErrorMsg("");
     setCheckoutMsg("");
     setCancellingSub(true);
     try {
       const res = await api.post("/billing/cancel");
       setCheckoutMsg(
-        `Subscription cancelled (${res.data?.previousPlanId || activePlanId} → Free). Workspace quotas have been updated.`,
+        res.data?.cancelAtPeriodEnd
+          ? `Renewal cancelled. ${res.data.previousPlanId} quotas stay active until ${formatFullDate(res.data.effectiveAt)}, then Free quotas apply.`
+          : `Subscription cancelled (${res.data?.previousPlanId || activePlanId} → Free). Workspace quotas have been updated.`,
       );
       await loadBilling();
     } catch (err: unknown) {
       setErrorMsg(extractErrorMessage(err, "Failed to cancel subscription."));
     } finally {
       setCancellingSub(false);
+    }
+  };
+
+  const handleResumeSubscription = async () => {
+    setErrorMsg("");
+    setCancellingSub(true);
+    try {
+      await api.post("/billing/resume");
+      setCheckoutMsg("Scheduled cancellation undone — renew from this page before the period ends to keep paid quotas.");
+      await loadBilling();
+    } catch (err: unknown) {
+      setErrorMsg(extractErrorMessage(err, "Failed to resume subscription."));
+    } finally {
+      setCancellingSub(false);
+    }
+  };
+
+  const handleRefundRequest = async (tx: PaymentItem) => {
+    const reason = window.prompt(
+      `Request a refund for ${formatEtb(tx.amountEtb)} (${tx.txRef})? Refunds are verified and settled manually by support — no money moves automatically. Why do you need a refund?`,
+    );
+    if (!reason || reason.trim().length < 10) {
+      if (reason !== null) setErrorMsg("Please give a reason of at least 10 characters.");
+      return;
+    }
+    try {
+      const res = await api.post("/billing/refund-request", { txRef: tx.txRef, reason: reason.trim() });
+      setCheckoutMsg(res.data?.message || "Refund request filed. Track it in Help Desk.");
+    } catch (err: unknown) {
+      setErrorMsg(extractErrorMessage(err, "Failed to file refund request."));
     }
   };
 
@@ -319,11 +450,72 @@ export default function BillingPage() {
       anchor.remove();
       window.URL.revokeObjectURL(url);
     } catch (err: unknown) {
-      setErrorMsg(extractErrorMessage(err, "Failed to download invoice PDF."));
+      let message = extractErrorMessage(err, "Failed to download invoice PDF.");
+      const blobData = (err as { response?: { data?: unknown } })?.response?.data;
+      if (blobData instanceof Blob) {
+        try {
+          const parsed = JSON.parse(await blobData.text()) as {
+            message?: string | string[];
+          };
+          if (Array.isArray(parsed.message)) message = parsed.message.join(", ");
+          else if (parsed.message) message = parsed.message;
+        } catch {
+          // keep generic message
+        }
+      }
+      setErrorMsg(message);
     } finally {
       setDownloadingInvoiceId(null);
     }
   };
+
+  const visiblePayments = useMemo(() => {
+    const rows = [...(summary?.payments || [])];
+    const q = historySearch.trim().toLowerCase();
+    const filtered = rows.filter(
+      (tx) =>
+        (historyStatus === "ALL" || tx.status === historyStatus) &&
+        (!q ||
+          [tx.txRef, tx.provider, tx.planId, invoiceNumbers[tx.id] || ""]
+            .join(" ")
+            .toLowerCase()
+            .includes(q)),
+    );
+    filtered.sort((a, b) =>
+      historySort === "amountDesc"
+        ? b.amountEtb - a.amountEtb
+        : historySort === "amountAsc"
+          ? a.amountEtb - b.amountEtb
+          : historySort === "oldest"
+            ? +new Date(a.createdAt) - +new Date(b.createdAt)
+            : +new Date(b.createdAt) - +new Date(a.createdAt),
+    );
+    return filtered;
+  }, [summary?.payments, historySearch, historyStatus, historySort, invoiceNumbers]);
+
+  const exportHistoryCsv = async () => {
+    // Full server-side history (the table only shows the latest 10).
+    try {
+      const res = await api.get("/billing/invoices/export.csv", { responseType: "blob" });
+      const url = URL.createObjectURL(new Blob([res.data], { type: "text/csv" }));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "semay-payment-history.csv";
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err: unknown) {
+      setErrorMsg(extractErrorMessage(err, "Failed to export payment history CSV."));
+    }
+  };
+
+  const modeLabel = (mode: string) =>
+    mode === "sandbox"
+      ? t("billing.modeSandbox")
+      : mode === "test"
+        ? t("billing.modeTest")
+        : mode === "disabled"
+          ? t("billing.modeDisabled")
+          : t("billing.modeLive");
 
   const activePlanId = summary?.subscription?.planId || "free";
   const chapaMode = summary?.providers?.chapa?.mode || "sandbox";
@@ -332,25 +524,61 @@ export default function BillingPage() {
   return (
     <ConsoleShell breadcrumb="Billing">
       <PageContainer>
-        <PageHeader
-          title="Billing"
-          description="Workspace plan quotas and ETB settlement via Chapa or Telebirr Direct."
-        />
+        <div className="flex items-start justify-between gap-3">
+          <PageHeader title={t("billing.title")} description={t("billing.sub")} />
+          <button
+            type="button"
+            onClick={() => void loadBilling()}
+            disabled={billingLoading}
+            className="semay-btn-secondary inline-flex h-9 shrink-0 items-center gap-1.5 rounded-md px-3 text-xs font-medium cursor-pointer disabled:opacity-50"
+          >
+            {billingLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
+            {t("common.refresh")}
+          </button>
+        </div>
+
+        {billingLoading && (
+          <p className="text-xs text-[var(--text-muted)] inline-flex items-center gap-2">
+            <Loader2 className="w-3.5 h-3.5 animate-spin" /> {t("billing.loading")}
+          </p>
+        )}
+
+        <SpendGuardPanel isOwner={isOwner} />
 
         {summary?.plan && summary?.usage && (
           <section className="grid grid-cols-2 md:grid-cols-4 border border-[var(--border-hairline)] rounded-md bg-[var(--bg-surface)] divide-y md:divide-y-0 md:divide-x divide-[var(--border-hairline)]">
-            <StatCard label="Active plan" value={summary.plan.name} />
+            <StatCard label={t("billing.activePlan")} value={summary.plan.name} />
             <StatCard
-              label="Services"
+              label={t("billing.services")}
               value={`${summary.usage.projectsCount} / ${summary.plan.maxProjects < 0 ? "∞" : summary.plan.maxProjects}`}
+              sublabel={
+                summary.plan.maxProjects >= 0 &&
+                summary.usage.projectsCount >= summary.plan.maxProjects
+                  ? t("billing.overQuota")
+                  : undefined
+              }
             />
             <StatCard
-              label="Databases"
+              label={t("billing.databases")}
               value={`${summary.usage.databasesCount} / ${summary.plan.maxDatabases < 0 ? "∞" : summary.plan.maxDatabases}`}
+              sublabel={
+                summary.plan.maxDatabases >= 0 &&
+                summary.usage.databasesCount >= summary.plan.maxDatabases
+                  ? t("billing.overQuota")
+                  : undefined
+              }
             />
             <StatCard
-              label="Storage quota"
-              value={`${summary.usage.allocatedStorageMb} / ${summary.plan.maxStorageMb} MB`}
+              label={t("billing.storageUsed")}
+              value={`${summary.usage.usedStorageMb} / ${summary.plan.maxStorageMb} MB`}
+              sublabel={`${summary.usage.allocatedStorageMb} MB ${t("billing.storageAllocated")}${
+                summary.usage.usedStorageMb > summary.plan.maxStorageMb
+                  ? ` · ${t("billing.overQuota")}`
+                  : summary.plan.maxStorageMb > 0 &&
+                      summary.usage.usedStorageMb / summary.plan.maxStorageMb >= 0.8
+                    ? ` · ${t("billing.nearQuota")}`
+                    : ""
+              }`}
             />
           </section>
         )}
@@ -361,7 +589,7 @@ export default function BillingPage() {
               <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
               <div className="text-xs text-[var(--text-primary)] space-y-1">
                 <p className="font-medium text-amber-300">
-                  Subscription payment past due — grace period active
+                  {t("billing.pastDueTitle")}
                 </p>
                 <p className="text-[var(--text-secondary)]">
                   Your paid quotas remain active until{" "}
@@ -383,20 +611,39 @@ export default function BillingPage() {
             summary?.subscription?.status === "PAST_DUE") && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-3 text-xs">
               <div className="text-[var(--text-secondary)]">
-                Subscription status:{" "}
+                {t("billing.subStatus")}:{" "}
                 <span className="font-mono text-[var(--text-primary)]">
                   {summary.subscription.status}
                 </span>
                 {summary.subscription.currentPeriodEnd && (
                   <>
                     {" "}
-                    · Current period ends{" "}
+                    · {t("billing.periodEnds")}{" "}
                     <span className="font-mono text-[var(--text-primary)]">
                       {formatFullDate(summary.subscription.currentPeriodEnd)}
                     </span>
                   </>
                 )}
               </div>
+              {summary.subscription.cancelAtPeriodEnd ? (
+                <span className="inline-flex flex-wrap items-center gap-2">
+                  <span className="text-amber-300">
+                    Renewal cancelled — paid quotas end{" "}
+                    {summary.subscription.currentPeriodEnd
+                      ? formatFullDate(summary.subscription.currentPeriodEnd)
+                      : "at period end"}
+                    , then Free quotas. Existing resources keep running.
+                  </span>
+                  <button
+                    type="button"
+                    disabled={cancellingSub}
+                    onClick={handleResumeSubscription}
+                    className="inline-flex items-center gap-1.5 rounded border border-[#10B981]/40 bg-[#10B981]/10 px-3 py-1.5 text-xs font-medium text-[#10B981] hover:bg-[#10B981]/20 disabled:opacity-50 cursor-pointer"
+                  >
+                    Undo cancellation
+                  </button>
+                </span>
+              ) : (
               <button
                 type="button"
                 disabled={cancellingSub}
@@ -408,20 +655,28 @@ export default function BillingPage() {
                 ) : (
                   <Ban className="w-3.5 h-3.5" />
                 )}
-                {cancellingSub ? "Cancelling..." : "Cancel subscription"}
+                {cancellingSub ? t("billing.cancelling") : t("billing.cancelSub")}
               </button>
+              )}
             </div>
           )}
 
         {!isOwner && (
           <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-3 text-xs text-[var(--text-muted)]">
-            You have <span className="font-mono text-[var(--text-primary)]">{role}</span> access in this workspace. Only workspace owners can change plans or initiate ETB payments.
+            {t("billing.youHave")} <span className="font-mono text-[var(--text-primary)]">{role}</span> {t("billing.ownerOnlyNote")}
           </div>
         )}
 
         {errorMsg && (
-          <div className="rounded-md border border-[#EF4444]/35 bg-[#EF4444]/10 px-4 py-3 text-xs text-[#EF4444]">
-            {errorMsg}
+          <div role="alert" className="rounded-md border border-[#EF4444]/35 bg-[#EF4444]/10 px-4 py-3 text-xs text-[#EF4444] flex flex-wrap items-center gap-3">
+            <span>{errorMsg}</span>
+            <button
+              type="button"
+              onClick={() => void loadBilling()}
+              className="underline font-medium cursor-pointer min-h-8"
+            >
+              {t("common.retry")}
+            </button>
           </div>
         )}
 
@@ -442,40 +697,46 @@ export default function BillingPage() {
         {/* Payment provider selector */}
         <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)]">
           <div className="text-xs">
-            <span className="font-medium text-[var(--text-primary)]">Payment gateway</span>
+            <span className="font-medium text-[var(--text-primary)]">{t("billing.gateway")}</span>
             <span className="text-[var(--text-muted)] ml-2">
-              Choose how ETB upgrades are settled.
+              {t("billing.gatewaySub")}
             </span>
           </div>
           <div className="flex items-center gap-2">
             <button
               type="button"
+              disabled={chapaMode === "disabled"}
+              aria-pressed={selectedProvider === "CHAPA"}
+              title={chapaMode === "disabled" ? "Chapa is not configured on this server" : undefined}
               onClick={() => setSelectedProvider("CHAPA")}
-              className={`inline-flex items-center gap-2 px-3 py-1.5 rounded text-xs font-medium border transition-colors cursor-pointer ${
+              className={`inline-flex min-h-10 items-center gap-2 px-3 py-1.5 rounded text-xs font-medium border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                 selectedProvider === "CHAPA"
-                  ? "border-[#0EA5E9] bg-[#0EA5E9]/10 text-[var(--text-primary)]"
+                  ? "border-[#10B981] bg-[#10B981]/10 text-[var(--text-primary)]"
                   : "border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
               }`}
             >
-              <CreditCard className="w-3.5 h-3.5 text-[#0EA5E9]" />
+              <CreditCard className="w-3.5 h-3.5 text-[#10B981]" />
               <span>Chapa</span>
-              <span className="font-mono text-[10px] text-[var(--text-muted)]">
-                {chapaMode}
+              <span className="font-mono text-[12px] text-[var(--text-muted)]">
+                {modeLabel(chapaMode)}
               </span>
             </button>
             <button
               type="button"
+              disabled={telebirrMode === "disabled"}
+              aria-pressed={selectedProvider === "TELEBIRR"}
+              title={telebirrMode === "disabled" ? "Telebirr Direct is not configured on this server" : undefined}
               onClick={() => setSelectedProvider("TELEBIRR")}
-              className={`inline-flex items-center gap-2 px-3 py-1.5 rounded text-xs font-medium border transition-colors cursor-pointer ${
+              className={`inline-flex min-h-10 items-center gap-2 px-3 py-1.5 rounded text-xs font-medium border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                 selectedProvider === "TELEBIRR"
-                  ? "border-[#0EA5E9] bg-[#0EA5E9]/10 text-[var(--text-primary)]"
+                  ? "border-[#10B981] bg-[#10B981]/10 text-[var(--text-primary)]"
                   : "border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
               }`}
             >
-              <Smartphone className="w-3.5 h-3.5 text-[#0EA5E9]" />
+              <Smartphone className="w-3.5 h-3.5 text-[#10B981]" />
               <span>Telebirr Direct</span>
-              <span className="font-mono text-[10px] text-[var(--text-muted)]">
-                {telebirrMode}
+              <span className="font-mono text-[12px] text-[var(--text-muted)]">
+                {modeLabel(telebirrMode)}
               </span>
             </button>
           </div>
@@ -483,13 +744,16 @@ export default function BillingPage() {
             <div className="w-full sm:w-auto flex items-center gap-2">
               <label
                 htmlFor="telebirr-phone-input"
-                className="text-[11px] text-[var(--text-muted)] whitespace-nowrap"
+                className="text-[12px] text-[var(--text-muted)] whitespace-nowrap"
               >
-                Telebirr MSISDN:
+                {t("billing.telebirrPhone")}
               </label>
               <input
                 id="telebirr-phone-input"
                 type="tel"
+                inputMode="tel"
+                autoComplete="tel"
+                maxLength={13}
                 value={telebirrPhone}
                 onChange={(e) => setTelebirrPhone(e.target.value)}
                 placeholder="0911000000"
@@ -499,33 +763,61 @@ export default function BillingPage() {
           )}
         </section>
 
+        {!billingLoading && plans.length === 0 ? (
+          <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-6 py-10 text-center space-y-3">
+            <p className="text-sm font-medium text-[var(--text-primary)]">{t("billing.plansFail")}</p>
+            <p className="text-xs text-[var(--text-muted)]">
+              {t("billing.plansFailSub")}{" "}
+              <a className="text-[#10B981] hover:underline" href={SUPPORT_MAILTO}>
+                {SUPPORT_EMAIL}
+              </a>
+              .
+            </p>
+            <button
+              type="button"
+              onClick={() => void loadBilling()}
+              className="h-10 px-4 rounded-md semay-btn-primary text-xs font-semibold cursor-pointer"
+            >
+              {t("common.retry")}
+            </button>
+          </section>
+        ) : (
         <section className="grid grid-cols-1 md:grid-cols-3 border border-[var(--border-hairline)] rounded-md bg-[var(--bg-surface)] divide-y md:divide-y-0 md:divide-x divide-[var(--border-hairline)]">
           {plans.map((plan) => {
             const isCurrent = activePlanId === plan.id;
+            const isIntended =
+              !isCurrent &&
+              intendedPlan !== null &&
+              plan.name.toLowerCase().includes(intendedPlan);
             const features = buildPlanFeatures(plan);
             return (
               <div
                 key={plan.id}
-                className="p-6 flex flex-col justify-between gap-6"
+                className={`p-6 flex flex-col justify-between gap-6 ${isIntended ? "bg-[#10B981]/5 shadow-[inset_0_0_0_1px_rgba(16,185,129,0.45)]" : ""}`}
               >
                 <div className="space-y-4">
                   <div className="flex items-center justify-between">
                     <span className="font-display text-base font-semibold text-[var(--text-primary)]">
                       {plan.name}
                     </span>
+                    {isIntended && (
+                      <span className="text-[12px] font-medium px-2 py-0.5 rounded border border-[#10B981]/40 bg-[#10B981]/10 text-[#10B981]">
+                        You picked this plan
+                      </span>
+                    )}
                     {isCurrent && (
-                      <span className="text-[11px] font-medium px-2 py-0.5 rounded border border-[#0EA5E9]/35 bg-[#0EA5E9]/10 text-[#0EA5E9]">
-                        Current
+                      <span className="text-[12px] font-medium px-2 py-0.5 rounded border border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]">
+                        {t("billing.current")}
                       </span>
                     )}
                   </div>
 
                   <div className="flex items-baseline gap-1.5">
                     <span className="font-display text-3xl font-semibold text-[var(--text-primary)]">
-                      {plan.priceEtb.toLocaleString()}
+                      {plan.priceEtb.toLocaleString("en-US")}
                     </span>
                     <span className="text-xs text-[var(--text-muted)]">
-                      ETB / mo
+                      {t("billing.perMonth")}
                     </span>
                   </div>
 
@@ -548,10 +840,10 @@ export default function BillingPage() {
 
                 <button
                   type="button"
-                  disabled={!isOwner || isCurrent || loadingPlan === plan.id}
+                  disabled={!isOwner || (isCurrent && plan.priceEtb === 0) || loadingPlan !== null}
                   onClick={() => handleSelectPlan(plan)}
                   className={`w-full h-10 rounded-md text-xs font-semibold inline-flex items-center justify-center gap-2 ${
-                    !isOwner || isCurrent
+                    !isOwner || (isCurrent && plan.priceEtb === 0)
                       ? "semay-btn-secondary opacity-60 cursor-not-allowed"
                       : "semay-btn-primary cursor-pointer"
                   }`}
@@ -559,73 +851,135 @@ export default function BillingPage() {
                   {loadingPlan === plan.id && (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   )}
-                  {isCurrent
-                    ? "Current plan"
+                  {isCurrent && plan.priceEtb > 0
+                    ? summary?.subscription?.status === "PAST_DUE"
+                      ? `Renew now — ${plan.priceEtb.toLocaleString("en-US")} ETB`
+                      : `Renew / extend 30 days — ${plan.priceEtb.toLocaleString("en-US")} ETB`
+                    : isCurrent
+                      ? t("billing.currentPlan")
                     : !isOwner
-                      ? "Owner only"
+                      ? t("billing.ownerOnlyBtn")
                       : plan.priceEtb === 0
-                        ? "Switch to Free"
+                        ? t("billing.switchFree")
                         : selectedProvider === "TELEBIRR"
-                          ? "Pay with Telebirr Direct"
-                          : "Pay with Chapa (Telebirr, CBE Birr, Cards)"}
+                          ? t("billing.payTelebirr")
+                          : t("billing.payChapa")}
                 </button>
               </div>
             );
           })}
         </section>
+        )}
 
         {/* Payment History Ledger */}
         <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden">
           <div className="px-5 py-3.5 border-b border-[var(--border-hairline)] flex items-center justify-between">
             <div>
               <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
-                Payment history
+                {t("billing.history")}
               </h2>
               <p className="text-xs text-[var(--text-muted)]">
-                ETB settlement transactions via Chapa and Telebirr Direct.
+                {summary?.paymentsVisible === false
+                  ? "Payment history and invoices are visible to the workspace OWNER only."
+                  : t("billing.historySub")}
               </p>
             </div>
             <span className="text-xs text-[var(--text-muted)]">
-              {summary?.payments?.length || 0} records
+              {visiblePayments.length} / {summary?.payments?.length || 0}{" "}
+              {t("billing.latestRecords")}
             </span>
           </div>
-          {summary?.payments && summary.payments.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border-hairline)] px-5 py-3">
+            <input
+              type="search"
+              value={historySearch}
+              onChange={(e) => setHistorySearch(e.target.value)}
+              placeholder={t("billing.searchHistory")}
+              aria-label={t("billing.searchHistory")}
+              className="h-9 min-w-[200px] flex-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs text-[var(--text-primary)]"
+            />
+            <select
+              value={historyStatus}
+              onChange={(e) => setHistoryStatus(e.target.value)}
+              aria-label={t("billing.status")}
+              className="h-9 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 text-xs text-[var(--text-primary)]"
+            >
+              <option value="ALL">{t("billing.allStatuses")}</option>
+              <option value="SUCCESS">{t("billing.paid")}</option>
+              <option value="PENDING">{t("billing.pending")}</option>
+              <option value="FAILED">{t("billing.failed")}</option>
+            </select>
+            <select
+              value={historySort}
+              onChange={(e) => setHistorySort(e.target.value as typeof historySort)}
+              aria-label="Sort payment history"
+              className="h-9 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 text-xs text-[var(--text-primary)]"
+            >
+              <option value="newest">{t("common.sortNewest")}</option>
+              <option value="oldest">{t("common.sortOldest")}</option>
+              <option value="amountDesc">{t("billing.sortAmountDesc")}</option>
+              <option value="amountAsc">{t("billing.sortAmountAsc")}</option>
+            </select>
+            <button
+              type="button"
+              onClick={() => void exportHistoryCsv()}
+              disabled={!isOwner}
+              className="semay-btn-secondary inline-flex h-9 items-center gap-1.5 rounded-md px-3 text-xs font-medium cursor-pointer disabled:opacity-50"
+            >
+              <Download className="w-3.5 h-3.5" />
+              {t("common.exportCsv")}
+            </button>
+            {(historySearch || historyStatus !== "ALL") && (
+              <button
+                type="button"
+                onClick={() => { setHistorySearch(""); setHistoryStatus("ALL"); }}
+                className="min-h-9 px-2 text-xs text-[#10B981] underline cursor-pointer"
+              >
+                {t("common.clearFilters")}
+              </button>
+            )}
+          </div>
+          {visiblePayments.length > 0 ? (
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
-                <thead className="border-b border-[var(--border-hairline)] text-[11px] font-medium text-[var(--text-muted)]">
+                <thead className="border-b border-[var(--border-hairline)] text-[12px] font-medium text-[var(--text-muted)]">
                   <tr>
                     <th className="px-5 py-3">Transaction ref</th>
-                    <th className="px-5 py-3">Provider</th>
-                    <th className="px-5 py-3">Plan</th>
-                    <th className="px-5 py-3">Amount</th>
-                    <th className="px-5 py-3">Status</th>
-                    <th className="px-5 py-3">Date</th>
-                    <th className="px-5 py-3 text-right">Action</th>
+                    <th className="px-5 py-3">{t("billing.invoiceNo")}</th>
+                    <th className="px-5 py-3">{t("billing.provider")}</th>
+                    <th className="px-5 py-3">{t("billing.plan")}</th>
+                    <th className="px-5 py-3">{t("billing.amount")}</th>
+                    <th className="px-5 py-3">{t("billing.status")}</th>
+                    <th className="px-5 py-3">{t("billing.date")}</th>
+                    <th className="px-5 py-3 text-right">{t("billing.action")}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border-hairline)]">
-                  {summary.payments.map((tx) => {
+                  {visiblePayments.map((tx) => {
                     const isSandboxProvider =
                       tx.provider === "TELEBIRR"
                         ? telebirrMode === "sandbox"
                         : chapaMode === "sandbox";
                     return (
                       <tr key={tx.id}>
-                        <td className="px-5 py-3 font-mono text-[11px] text-[var(--text-primary)]">
+                        <td className="px-5 py-3 font-mono text-[12px] text-[var(--text-primary)]">
                           {tx.txRef}
                         </td>
-                        <td className="px-5 py-3 font-mono text-[11px] text-[var(--text-secondary)]">
+                        <td className="px-5 py-3 font-mono text-[12px] text-[var(--text-secondary)]">
+                          {invoiceNumbers[tx.id] || "—"}
+                        </td>
+                        <td className="px-5 py-3 font-mono text-[12px] text-[var(--text-secondary)]">
                           {tx.provider}
                         </td>
                         <td className="px-5 py-3 capitalize text-[var(--text-primary)]">
                           {tx.planId}
                         </td>
                         <td className="px-5 py-3 text-[var(--text-primary)]">
-                          {tx.amountEtb.toLocaleString()} {tx.currency}
+                          {formatEtb(tx.amountEtb)}
                         </td>
                         <td className="px-5 py-3">
                           <span
-                            className={`px-2 py-0.5 rounded text-[11px] font-medium border ${
+                            className={`px-2 py-0.5 rounded text-[12px] font-medium border ${
                               tx.status === "SUCCESS"
                                 ? "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]"
                                 : tx.status === "PENDING"
@@ -634,10 +988,10 @@ export default function BillingPage() {
                             }`}
                           >
                             {tx.status === "SUCCESS"
-                              ? "Paid"
+                              ? t("billing.paid")
                               : tx.status === "PENDING"
-                                ? "Pending"
-                                : "Failed"}
+                                ? t("billing.pending")
+                                : t("billing.failed")}
                           </span>
                         </td>
                         <td
@@ -648,19 +1002,30 @@ export default function BillingPage() {
                         </td>
                         <td className="px-5 py-3 text-right">
                           {tx.status === "SUCCESS" ? (
+                            <>
                             <button
                               type="button"
                               disabled={downloadingInvoiceId === tx.id}
                               onClick={() => handleDownloadInvoice(tx.id, tx.txRef)}
-                              className="inline-flex items-center gap-1 text-xs font-medium text-[#0EA5E9] hover:underline cursor-pointer disabled:opacity-50"
+                              className="inline-flex items-center gap-1 text-xs font-medium text-[#10B981] hover:underline cursor-pointer disabled:opacity-50"
                             >
                               {downloadingInvoiceId === tx.id ? (
                                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
                               ) : (
                                 <Download className="w-3.5 h-3.5" />
                               )}
-                              {downloadingInvoiceId === tx.id ? "Downloading..." : "Invoice (PDF)"}
+                              {downloadingInvoiceId === tx.id ? "Downloading..." : t("billing.invoicePdf")}
                             </button>
+                            {isOwner && (
+                              <button
+                                type="button"
+                                onClick={() => void handleRefundRequest(tx)}
+                                className="ml-3 text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:underline cursor-pointer"
+                              >
+                                Request refund
+                              </button>
+                            )}
+                            </>
                           ) : tx.status === "PENDING" && isOwner ? (
                             isSandboxProvider ? (
                               <button
@@ -669,9 +1034,9 @@ export default function BillingPage() {
                                 onClick={() =>
                                   handleCompleteSandbox(tx.txRef, tx.provider, tx.planId)
                                 }
-                                className="text-xs font-medium text-[#0EA5E9] hover:underline cursor-pointer disabled:opacity-50"
+                                className="text-xs font-medium text-[#10B981] hover:underline cursor-pointer disabled:opacity-50"
                               >
-                                {completingTxRef === tx.txRef ? "Verifying..." : "Complete"}
+                                {completingTxRef === tx.txRef ? "Verifying..." : t("billing.completeSandbox")}
                               </button>
                             ) : (
                               <button
@@ -680,9 +1045,9 @@ export default function BillingPage() {
                                 onClick={() =>
                                   handleVerifyTransaction(tx.txRef, tx.provider)
                                 }
-                                className="text-xs font-medium text-[#0EA5E9] hover:underline cursor-pointer disabled:opacity-50"
+                                className="text-xs font-medium text-[#10B981] hover:underline cursor-pointer disabled:opacity-50"
                               >
-                                {completingTxRef === tx.txRef ? "Checking..." : "Verify"}
+                                {completingTxRef === tx.txRef ? "Checking..." : t("billing.verify")}
                               </button>
                             )
                           ) : (
@@ -697,18 +1062,28 @@ export default function BillingPage() {
             </div>
           ) : (
             <div className="px-6 py-8 text-center text-xs text-[var(--text-muted)]">
-              No payment transactions recorded yet.
+              {(summary?.payments?.length || 0) === 0
+                ? t("billing.noPayments")
+                : t("billing.noPaymentsMatch")}
             </div>
           )}
         </section>
 
         {/* Interactive Sandbox Checkout Modal */}
         {pendingTx && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
-            <div className="w-full max-w-md rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-5 shadow-2xl">
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Sandbox checkout for ${pendingTx.planName}`}
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && !completingTxRef) setPendingTx(null);
+            }}
+          >
+            <div className="w-full max-w-md rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-5 shadow-2xl max-h-[calc(100vh-2rem)] overflow-y-auto">
               <div className="flex items-start justify-between gap-4">
                 <div>
-                  <span className="font-mono text-[10px] uppercase tracking-wider text-[#0EA5E9]">
+                  <span className="font-mono text-[12px] uppercase tracking-wider text-[#10B981]">
                     {pendingTx.provider === "TELEBIRR"
                       ? "Telebirr Direct · Sandbox"
                       : "Chapa Checkout · Sandbox"}
@@ -735,7 +1110,7 @@ export default function BillingPage() {
                 <div className="flex justify-between">
                   <span className="text-[var(--text-muted)]">Amount due</span>
                   <span className="font-semibold text-[var(--text-primary)]">
-                    {pendingTx.amountEtb.toLocaleString()} ETB
+                    {formatEtb(pendingTx.amountEtb)}
                   </span>
                 </div>
                 <div className="flex justify-between">
@@ -754,7 +1129,7 @@ export default function BillingPage() {
                     value={telebirrPhone}
                     onChange={(e) => setTelebirrPhone(e.target.value)}
                     placeholder="0911000000"
-                    className="w-full h-9 px-3 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[#0EA5E9]"
+                    className="w-full h-9 px-3 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[#10B981]"
                   />
                 </div>
               )}
@@ -784,7 +1159,7 @@ export default function BillingPage() {
                   ) : (
                     <ShieldCheck className="w-3.5 h-3.5" />
                   )}
-                  Confirm &amp; Pay {pendingTx.amountEtb.toLocaleString()} ETB
+                  Confirm sandbox payment — no real charge — {formatEtb(pendingTx.amountEtb)}
                 </button>
               </div>
             </div>

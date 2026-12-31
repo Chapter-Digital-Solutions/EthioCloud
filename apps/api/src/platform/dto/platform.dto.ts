@@ -72,7 +72,9 @@ export class CreateToggleDto {
   rolloutPercent?: number;
 
   @IsArray()
+  @ArrayMaxSize(200)
   @IsString({ each: true })
+  @MaxLength(254, { each: true })
   @IsOptional()
   targetEmails?: string[];
 }
@@ -94,7 +96,9 @@ export class UpdateToggleDto {
   rolloutPercent?: number;
 
   @IsArray()
+  @ArrayMaxSize(200)
   @IsString({ each: true })
+  @MaxLength(254, { each: true })
   @IsOptional()
   targetEmails?: string[];
 }
@@ -103,6 +107,23 @@ export class DiagnoseDeploymentDto {
   @IsString()
   @IsNotEmpty()
   deploymentId: string;
+}
+
+export class CopilotChatDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(2000)
+  message: string;
+
+  @IsString()
+  @IsOptional()
+  @IsIn(['diagnose'])
+  action?: string;
+
+  @IsString()
+  @IsOptional()
+  @MaxLength(100)
+  deploymentId?: string;
 }
 
 export class RunSecurityScanDto {
@@ -311,6 +332,20 @@ export class CreatePipelineDto {
   @IsOptional()
   @MaxLength(500)
   webhookUrl?: string;
+
+  /** 5-field cron in Africa/Addis_Ababa time, e.g. "0 2 * * *". */
+  @IsString()
+  @IsOptional()
+  @MaxLength(120)
+  scheduleCron?: string;
+}
+
+export class UpdatePipelineScheduleDto {
+  /** Cron expression to set, or null/empty to clear the schedule. */
+  @IsString()
+  @IsOptional()
+  @MaxLength(120)
+  scheduleCron?: string | null;
 }
 
 export class UpsertPrivateLinkDto {
@@ -318,10 +353,11 @@ export class UpsertPrivateLinkDto {
   @IsNotEmpty()
   projectId: string;
 
+  /** Omit to leave unchanged; send "" or null to clear the webhook. */
   @IsString()
   @IsOptional()
   @MaxLength(500)
-  webhookUrl?: string;
+  webhookUrl?: string | null;
 }
 
 export class AddMediaDomainDto {

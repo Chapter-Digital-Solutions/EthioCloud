@@ -125,11 +125,17 @@ const CATEGORIES: Category[] = ["All", "Full-stack", "Backend API", "Static", "P
 export default function TemplatesPage() {
   const { canMutate } = useOrgRole();
   const [category, setCategory] = useState<Category>("All");
+  const [search, setSearch] = useState("");
 
-  const visible =
-    category === "All"
-      ? BLUEPRINTS
-      : BLUEPRINTS.filter((b) => b.category === category);
+  const q = search.trim().toLowerCase();
+  const visible = BLUEPRINTS.filter(
+    (b) =>
+      (category === "All" || b.category === category) &&
+      (!q ||
+        `${b.title} ${b.framework} ${b.desc} ${b.runtimeLabel}`
+          .toLowerCase()
+          .includes(q)),
+  );
 
   const buildHref = (b: Blueprint) => {
     const qs = new URLSearchParams({
@@ -152,7 +158,7 @@ export default function TemplatesPage() {
       <PageContainer>
         <PageHeader
           title="Templates"
-          description="Pre-configured starter blueprints ready for deployment."
+          description="Build presets that pre-fill the new-project form (framework, install/build/start commands, runtime). You still connect your own repository — a preset does not create or deploy code by itself."
           action={
             <div className="inline-flex flex-wrap rounded-md border border-[var(--border-hairline)] p-0.5 bg-[var(--bg-surface)]">
               {CATEGORIES.map((cat) => (
@@ -160,9 +166,10 @@ export default function TemplatesPage() {
                   key={cat}
                   type="button"
                   onClick={() => setCategory(cat)}
-                  className={`px-3 py-1.5 rounded-sm text-xs font-medium transition-colors cursor-pointer ${
+                  aria-pressed={category === cat}
+                  className={`px-3 py-2 min-h-10 rounded-sm text-xs font-medium transition-colors cursor-pointer ${
                     category === cat
-                      ? "bg-[#0EA5E9] text-white font-semibold"
+                      ? "bg-[#10B981] text-[#04150E] font-semibold"
                       : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                   }`}
                 >
@@ -173,6 +180,35 @@ export default function TemplatesPage() {
           }
         />
 
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search presets by framework or runtime…"
+            aria-label="Search templates"
+            className="h-9 min-w-[220px] flex-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-xs text-[var(--text-primary)]"
+          />
+          <span className="text-xs text-[var(--text-muted)]">
+            {visible.length} of {BLUEPRINTS.length} presets
+          </span>
+          {(search || category !== "All") && (
+            <button
+              type="button"
+              onClick={() => { setSearch(""); setCategory("All"); }}
+              className="min-h-9 px-2 text-xs text-[#10B981] underline cursor-pointer"
+            >
+              Clear filters
+            </button>
+          )}
+        </div>
+
+        {visible.length === 0 ? (
+          <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-10 text-center text-xs text-[var(--text-muted)]">
+            No presets match your search. Try a framework name like Next.js,
+            NestJS or FastAPI.
+          </div>
+        ) : (
         <section className="grid grid-cols-1 md:grid-cols-2 border border-[var(--border-hairline)] rounded-md bg-[var(--bg-surface)] divide-y md:divide-y-0 md:grid-flow-row">
           {visible.map((b, idx) => (
             <div
@@ -184,12 +220,12 @@ export default function TemplatesPage() {
               <div className="space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <Layers className="w-4 h-4 text-[#0EA5E9]" />
+                    <Layers className="w-4 h-4 text-[#10B981]" />
                     <h2 className="font-display text-base font-semibold text-[var(--text-primary)]">
                       {b.title}
                     </h2>
                   </div>
-                  <span className="text-[11px] font-medium px-2 py-0.5 rounded border border-[#0EA5E9]/30 bg-[#0EA5E9]/10 text-[#0EA5E9]">
+                  <span className="text-xs font-medium px-2 py-0.5 rounded border border-[#10B981]/30 bg-[#10B981]/10 text-[#10B981]">
                     {formatAppTypeLabel(b.appType)}
                   </span>
                 </div>
@@ -198,8 +234,8 @@ export default function TemplatesPage() {
                   {b.desc}
                 </p>
 
-                <div className="rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 font-mono text-[11px] text-[var(--text-muted)] flex items-center gap-2 overflow-x-auto">
-                  <Terminal className="w-3.5 h-3.5 text-[#0EA5E9] shrink-0" />
+                <div className="rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 font-mono text-xs text-[var(--text-muted)] flex items-center gap-2 overflow-x-auto">
+                  <Terminal className="w-3.5 h-3.5 text-[#10B981] shrink-0" />
                   <span className="truncate">
                     {[b.installCommand, b.buildCommand, b.startCommand || b.outputDirectory]
                       .filter(Boolean)
@@ -215,9 +251,9 @@ export default function TemplatesPage() {
                 {canMutate ? (
                   <Link
                     href={buildHref(b)}
-                    className="h-9 px-3.5 rounded-md semay-btn-primary text-xs font-semibold inline-flex items-center gap-1.5"
+                    className="min-h-10 px-3.5 rounded-md semay-btn-primary text-xs font-semibold inline-flex items-center gap-1.5"
                   >
-                    <span>Deploy template</span>
+                    <span>Use preset</span>
                     <ArrowRight className="w-3.5 h-3.5" />
                   </Link>
                 ) : (
@@ -229,6 +265,7 @@ export default function TemplatesPage() {
             </div>
           ))}
         </section>
+        )}
       </PageContainer>
     </ConsoleShell>
   );

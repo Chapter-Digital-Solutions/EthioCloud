@@ -1,8 +1,9 @@
 "use client";
 
 import { useState, FormEvent } from "react";
-import { Mail, RefreshCw, Trash2, UserPlus, Users } from "lucide-react";
-import { api } from "../../lib/api";
+import { Check, Copy, Mail, RefreshCw, Trash2, UserPlus, Users } from "lucide-react";
+import { api, getApiErrorMessage } from "../../lib/api";
+import { useLanguage } from "../../lib/i18n";
 import { formatRelativeTime } from "../../lib/format";
 import type { SettingsOrg } from "./SettingsGeneralTab";
 
@@ -36,10 +37,14 @@ export function SettingsTeamTab({
   invitations: PendingInvite[];
   onRefresh: () => Promise<void>;
 }) {
+  const { t } = useLanguage();
   const [inviteEmail, setInviteEmail] = useState("");
-  const [inviteRole, setInviteRole] = useState<"OWNER" | "DEVELOPER" | "VIEWER">(
+  const [inviteRole, setInviteRole] = useState<"DEVELOPER" | "VIEWER">(
     "DEVELOPER",
   );
+  const [busy, setBusy] = useState<string | null>(null);
+  const [freshInviteTokens, setFreshInviteTokens] = useState<Record<string, string>>({});
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [inviting, setInviting] = useState(false);
   const [acceptToken, setAcceptToken] = useState("");
   const [msg, setMsg] = useState("");
@@ -54,49 +59,95 @@ export function SettingsTeamTab({
     setMsg("");
     setErr("");
     try {
-      await api.post(`/organizations/${activeOrg.id}/invitations`, {
+      const res = await api.post(`/organizations/${activeOrg.id}/invitations`, {
         email: inviteEmail.trim(),
         role: inviteRole,
       });
       setInviteEmail("");
-      setMsg("Invitation sent (expires in 7 days).");
+      if (res.data?.id && res.data?.token) {
+        setFreshInviteTokens((prev) => ({ ...prev, [res.data.id]: res.data.token }));
+      }
+      setMsg(
+        res.data?.emailDelivered
+          ? "Invitation emailed (expires in 7 days). The invite link below is shown only once."
+          : "Invitation created, but the email could not be delivered. Copy the invite link below and send it yourself — it is shown only once.",
+      );
       await onRefresh();
     } catch (e: any) {
-      setErr(e?.response?.data?.message || "Failed to send invitation.");
+      setErr(getApiErrorMessage(e, "Failed to send invitation."));
     } finally {
       setInviting(false);
     }
   };
 
   const handleResendInvite = async (inviteId: string) => {
-    if (!activeOrg) return;
+    if (!activeOrg || busy) return;
+    setBusy(`resend:${inviteId}`);
     setMsg("");
     setErr("");
     try {
-      await api.post(
+      const res = await api.post(
         `/organizations/${activeOrg.id}/invitations/${inviteId}/resend`,
       );
-      setMsg("Invitation resent and extended for 7 days.");
+      if (res.data?.token) {
+        setFreshInviteTokens((prev) => ({ ...prev, [inviteId]: res.data.token }));
+      }
+      setMsg(
+        res.data?.emailDelivered
+          ? "Invitation resent by email and extended for 7 days. The previous link no longer works."
+          : "Invitation renewed for 7 days, but the email could not be delivered. The previous link no longer works — copy the new link below.",
+      );
       await onRefresh();
     } catch (e: any) {
-      setErr(e?.response?.data?.message || "Failed to resend invitation.");
+      setErr(getApiErrorMessage(e, "Failed to resend invitation."));
+    } finally {
+      setBusy(null);
     }
   };
 
-  const handleRevokeInvite = async (inviteId: string) => {
-    if (!activeOrg) return;
+  const copyInviteLink = async (id: string, token: string) => {
+    const url = `${window.location.origin}/invite/accept?token=` + token;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedId(id);
+      setTimeout(() => setCopiedId(null), 1500);
+    } catch {
+      setErr(`Could not copy automatically. Copy this invite link manually: ${url}`);
+    }
+  };
+
+  const handleRevokeInvite = async (inviteId: string, email: string) => {
+    if (!activeOrg || busy) return;
+    if (!window.confirm(`Revoke the invitation for ${email}? The invite link will stop working.`)) return;
+    setBusy(`revoke:${inviteId}`);
+    setMsg("");
+    setErr("");
     try {
       await api.delete(
         `/organizations/${activeOrg.id}/invitations/${inviteId}`,
       );
+      setMsg("Invitation revoked.");
       await onRefresh();
     } catch (e: any) {
-      setErr(e?.response?.data?.message || "Failed to revoke invitation.");
+      setErr(getApiErrorMessage(e, "Failed to revoke invitation."));
+    } finally {
+      setBusy(null);
     }
   };
 
-  const handleRoleChange = async (memberId: string, role: string) => {
-    if (!activeOrg) return;
+  const handleRoleChange = async (memberId: string, role: string, email: string) => {
+    if (!activeOrg || busy) return;
+    if (
+      role === "OWNER" &&
+      !window.confirm(
+        `Make ${email} a workspace Owner? Owners can change billing, invite members, and delete the workspace.`,
+      )
+    ) {
+      return;
+    }
+    setBusy(`role:${memberId}`);
+    setMsg("");
+    setErr("");
     try {
       await api.patch(`/organizations/${activeOrg.id}/members/${memberId}/role`, {
         role,
@@ -104,24 +155,35 @@ export function SettingsTeamTab({
       setMsg("Member role updated.");
       await onRefresh();
     } catch (e: any) {
-      setErr(e?.response?.data?.message || "Failed to update member role.");
+      setErr(getApiErrorMessage(e, "Failed to update member role."));
+    } finally {
+      setBusy(null);
     }
   };
 
-  const handleRemoveMember = async (memberId: string) => {
-    if (!activeOrg) return;
-    if (!confirm("Remove this member from the workspace?")) return;
+  const handleRemoveMember = async (memberId: string, email: string) => {
+    if (!activeOrg || busy) return;
+    if (!confirm(`Remove ${email} from the workspace? They will lose access immediately.`)) return;
+    setBusy(`remove:${memberId}`);
+    setMsg("");
+    setErr("");
     try {
       await api.delete(`/organizations/${activeOrg.id}/members/${memberId}`);
+      setMsg("Member removed.");
       await onRefresh();
     } catch (e: any) {
-      setErr(e?.response?.data?.message || "Failed to remove member.");
+      setErr(getApiErrorMessage(e, "Failed to remove member."));
+    } finally {
+      setBusy(null);
     }
   };
 
   const handleAcceptToken = async (e: FormEvent) => {
     e.preventDefault();
-    if (!acceptToken.trim()) return;
+    if (!acceptToken.trim() || busy) return;
+    setBusy("accept");
+    setMsg("");
+    setErr("");
     try {
       await api.post("/organizations/invitations/accept", {
         token: acceptToken.trim(),
@@ -130,22 +192,24 @@ export function SettingsTeamTab({
       setMsg("Joined workspace!");
       await onRefresh();
     } catch (e: any) {
-      setErr(e?.response?.data?.message || "Invalid invitation token.");
+      setErr(getApiErrorMessage(e, "Invalid invitation token."));
+    } finally {
+      setBusy(null);
     }
   };
 
   return (
     <div className="space-y-6">
-      {err && <p className="text-xs text-red-400">{err}</p>}
+      {err && <p role="alert" className="text-xs text-red-400 break-all">{err}</p>}
       {msg && <p className="text-xs text-emerald-400">{msg}</p>}
 
       {/* Invite Member Form */}
       {isOwner && activeOrg && (
         <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-4">
           <div className="flex items-center gap-2">
-            <UserPlus className="w-4 h-4 text-[#0EA5E9]" />
+            <UserPlus className="w-4 h-4 text-[#10B981]" />
             <h2 className="font-display text-base font-semibold text-[var(--text-primary)]">
-              Invite Team Member
+              {t("settings.inviteMember")}
             </h2>
           </div>
 
@@ -164,13 +228,10 @@ export function SettingsTeamTab({
             <select
               value={inviteRole}
               onChange={(e) =>
-                setInviteRole(
-                  e.target.value as "OWNER" | "DEVELOPER" | "VIEWER",
-                )
+                setInviteRole(e.target.value as "DEVELOPER" | "VIEWER")
               }
               className="h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs font-medium text-[var(--text-primary)]"
             >
-              <option value="OWNER">Owner (Full access)</option>
               <option value="DEVELOPER">Developer (Deploy &amp; Logs)</option>
               <option value="VIEWER">Viewer (Read-only)</option>
             </select>
@@ -182,10 +243,14 @@ export function SettingsTeamTab({
               {inviting ? "Sending..." : "Send Invite"}
             </button>
           </form>
+          <p className="text-[12px] text-[var(--text-muted)]">
+            Invites are Developer or Viewer. To make someone an Owner, invite
+            them first, then promote them in Active Members below.
+          </p>
         </section>
       )}
 
-      {/* Pending Invitations */}
+      {/* {t("settings.pendingInvitations")} */}
       {invitations.length > 0 && (
         <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-3">
           <div className="flex items-center gap-2">
@@ -211,17 +276,29 @@ export function SettingsTeamTab({
                 </div>
                 {isOwner && (
                   <div className="flex items-center gap-2">
+                    {freshInviteTokens[inv.id] && (
+                      <button
+                        type="button"
+                        onClick={() => void copyInviteLink(inv.id, freshInviteTokens[inv.id])}
+                        className="inline-flex min-h-9 items-center gap-1 rounded border border-[#10B981]/40 px-2.5 py-1 text-xs text-[#10B981] cursor-pointer"
+                      >
+                        {copiedId === inv.id ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                        <span>{copiedId === inv.id ? "Copied" : "Copy invite link"}</span>
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => handleResendInvite(inv.id)}
-                      className="inline-flex items-center gap-1 rounded border border-[var(--border-hairline)] px-2.5 py-1 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                      disabled={busy === `resend:${inv.id}`}
+                      onClick={() => void handleResendInvite(inv.id)}
+                      className="inline-flex min-h-9 items-center gap-1 rounded border border-[var(--border-hairline)] px-2.5 py-1 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer disabled:opacity-50"
                     >
                       <RefreshCw className="w-3 h-3" />
-                      <span>Resend</span>
+                      <span>{busy === `resend:${inv.id}` ? "Resending…" : "Resend"}</span>
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleRevokeInvite(inv.id)}
+                      disabled={busy === `revoke:${inv.id}`}
+                      onClick={() => void handleRevokeInvite(inv.id, inv.email)}
                       className="inline-flex items-center gap-1 rounded border border-red-500/30 px-2.5 py-1 text-xs text-red-400 hover:bg-red-500/10"
                     >
                       <Trash2 className="w-3 h-3" />
@@ -238,9 +315,9 @@ export function SettingsTeamTab({
       {/* Active Members */}
       <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-4">
         <div className="flex items-center gap-2">
-          <Users className="w-4 h-4 text-[#0EA5E9]" />
+          <Users className="w-4 h-4 text-[#10B981]" />
           <h2 className="font-display text-base font-semibold text-[var(--text-primary)]">
-            Active Members ({members.length})
+            {t("settings.activeMembers")} ({members.length})
           </h2>
         </div>
 
@@ -269,8 +346,10 @@ export function SettingsTeamTab({
                 {isOwner ? (
                   <>
                     <select
+                      aria-label={`Role for ${m.user.email}`}
+                      disabled={busy === `role:${m.id}`}
                       value={m.role}
-                      onChange={(e) => handleRoleChange(m.id, e.target.value)}
+                      onChange={(e) => void handleRoleChange(m.id, e.target.value, m.user.email)}
                       className="h-8 px-2.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)]"
                     >
                       <option value="OWNER">Owner</option>
@@ -280,7 +359,8 @@ export function SettingsTeamTab({
                     {m.role !== "OWNER" && (
                       <button
                         type="button"
-                        onClick={() => handleRemoveMember(m.id)}
+                        disabled={busy === `remove:${m.id}`}
+                        onClick={() => void handleRemoveMember(m.id, m.user.email)}
                         className="h-8 px-2.5 rounded border border-red-500/30 text-xs text-red-400 hover:bg-red-500/10"
                       >
                         Remove
@@ -288,7 +368,7 @@ export function SettingsTeamTab({
                     )}
                   </>
                 ) : (
-                  <span className="px-2 py-0.5 rounded border border-[var(--border-hairline)] text-[11px] font-medium text-[var(--text-secondary)]">
+                  <span className="px-2 py-0.5 rounded border border-[var(--border-hairline)] text-[12px] font-medium text-[var(--text-secondary)]">
                     {m.role}
                   </span>
                 )}
@@ -310,9 +390,10 @@ export function SettingsTeamTab({
           />
           <button
             type="submit"
-            className="h-8 px-3 rounded border border-[var(--border-hairline)] text-xs font-medium text-[var(--text-primary)] hover:border-[#0EA5E9]"
+            disabled={busy === "accept" || !acceptToken.trim()}
+            className="min-h-9 px-3 rounded border border-[var(--border-hairline)] text-xs font-medium text-[var(--text-primary)] hover:border-[#10B981] cursor-pointer disabled:opacity-50"
           >
-            Accept Invite
+            {busy === "accept" ? "Joining…" : "Accept Invite"}
           </button>
         </form>
       </section>

@@ -11,6 +11,12 @@ import * as net from 'net';
 import * as os from 'os';
 import { ActivityService } from '../activity/activity.service';
 import { PrismaService } from '../common/prisma/prisma.service';
+import type { AppRunnerService } from '../deployments/app-runner.service';
+import type { DeploymentsService } from '../deployments/deployments.service';
+import { Inject } from '@nestjs/common';
+
+export const ADMIN_APP_RUNNER = 'ADMIN_APP_RUNNER';
+export const ADMIN_DEPLOYMENTS = 'ADMIN_DEPLOYMENTS';
 import {
   AdminUpdatePlanDto,
   AdminUpdateProjectDto,
@@ -35,7 +41,7 @@ const DEFAULT_SYSTEM_CONFIG = {
   requireEmailVerification: true,
   defaultCpuLimit: 0.5,
   defaultMemoryLimitMb: 512,
-  supportEmail: 'support@semay.cloud',
+  supportEmail: 'atoradepuda694@gmail.com',
 };
 
 @Injectable()
@@ -43,6 +49,12 @@ export class AdminService {
   constructor(
     private readonly prisma: PrismaService,
     @Optional() private readonly activity?: ActivityService,
+    @Optional()
+    @Inject(ADMIN_APP_RUNNER)
+    private readonly appRunner?: AppRunnerService,
+    @Optional()
+    @Inject(ADMIN_DEPLOYMENTS)
+    private readonly deployments?: DeploymentsService,
   ) {}
 
   private async audit(
@@ -311,20 +323,64 @@ export class AdminService {
   ) {
     const existing = await this.prisma.project.findUnique({
       where: { id: projectId },
-      select: { id: true, name: true },
+      select: {
+        id: true,
+        name: true,
+        status: true,
+        branch: true,
+        containerId: true,
+        containerIds: true,
+        archivedAt: true,
+      },
     });
     if (!existing) throw new NotFoundException('Project not found.');
+
+    const wantsStop = dto.status === 'STOPPED' || dto.archived === true;
+    const wantsStart = dto.status === 'ACTIVE' && dto.archived !== true;
+
+    if (wantsStop) {
+      // Actually stop containers and remove routing; never just flip a flag.
+      if (!this.appRunner) {
+        throw new BadRequestException(
+          'Container runtime is unavailable; project was not stopped.',
+        );
+      }
+      await this.appRunner.stopApp(
+        projectId,
+        existing.containerId,
+        existing.containerIds,
+      );
+      await this.appRunner.removeProjectProxyRoute(existing.name);
+    }
 
     const updated = await this.prisma.project.update({
       where: { id: projectId },
       data: {
         ...(dto.status ? { status: dto.status } : {}),
         ...(dto.archived !== undefined
-          ? { archivedAt: dto.archived ? new Date() : null }
+          ? {
+              archivedAt: dto.archived ? new Date() : null,
+              ...(dto.archived ? { status: 'ARCHIVED' } : {}),
+            }
           : {}),
+        ...(wantsStop ? { containerId: null, containerIds: [] } : {}),
       },
       select: { id: true, name: true, status: true, archivedAt: true },
     });
+
+    let deploymentId: string | undefined;
+    if (wantsStart && !existing.containerId) {
+      if (!this.deployments) {
+        throw new BadRequestException(
+          'Deployment runtime is unavailable; project was not started.',
+        );
+      }
+      const deployment = await this.deployments.triggerDeployment(projectId, {
+        branch: existing.branch || 'main',
+        commitMessage: 'Started by platform super admin',
+      });
+      deploymentId = deployment.id;
+    }
 
     await this.audit(
       adminId,
@@ -334,7 +390,7 @@ export class AdminService {
       `${updated.name}: status=${updated.status}${dto.archived !== undefined ? `, archived=${dto.archived}` : ''}`,
     );
 
-    return updated;
+    return { ...updated, ...(deploymentId ? { deploymentId } : {}) };
   }
 
   // 4. Platform Resource Monitoring (FR-ADM-003)
@@ -791,6 +847,13 @@ export class AdminService {
     adminEmail: string | undefined,
     dto: CreateAnnouncementDto,
   ) {
+    if (
+      dto.startsAt &&
+      dto.endsAt &&
+      new Date(dto.endsAt) <= new Date(dto.startsAt)
+    ) {
+      throw new BadRequestException('Announcement end must be after its start.');
+    }
     const created = await this.prisma.platformAnnouncement.create({
       data: {
         title: dto.title.trim(),
@@ -1083,6 +1146,10 @@ export class AdminService {
       raw = inspect(value);
     }
 
+    // Neutralize spreadsheet formula injection (=, +, -, @, tab/CR prefixes).
+    if (/^[=+\-@\t\r]/.test(raw)) {
+      raw = `'${raw}`;
+    }
     if (/[",\r\n]/.test(raw) || raw.trim() !== raw) {
       return `"${raw.replace(/"/g, '""')}"`;
     }

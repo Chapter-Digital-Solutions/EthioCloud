@@ -21,7 +21,7 @@ export function PageHeader({
           </p>
         )}
       </div>
-      {action && <div className="shrink-0">{action}</div>}
+      {action && <div className="flex min-w-0 flex-wrap items-center gap-2">{action}</div>}
     </section>
   );
 }

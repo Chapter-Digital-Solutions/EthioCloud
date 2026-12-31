@@ -49,9 +49,12 @@ describe('EncryptionService & Secret Resolution', () => {
     process.env.JWT_SECRET = 'semay-super-secret-key-2026';
     expect(() => resolveJwtSecret()).toThrow(/JWT_SECRET/);
 
-    process.env.JWT_SECRET = 'real-prod-jwt-secret-99887766';
-    process.env.ENCRYPTION_KEY = 'real-prod-encryption-key-112233';
-    expect(resolveJwtSecret()).toBe('real-prod-jwt-secret-99887766');
-    expect(resolveEncryptionSecret()).toBe('real-prod-encryption-key-112233');
+    process.env.JWT_SECRET = 'too-short';
+    expect(() => resolveJwtSecret()).toThrow(/too short/);
+
+    process.env.JWT_SECRET = 'real-prod-jwt-secret-99887766-extra-long';
+    process.env.ENCRYPTION_KEY = 'real-prod-encryption-key-112233-extra';
+    expect(resolveJwtSecret()).toBe('real-prod-jwt-secret-99887766-extra-long');
+    expect(resolveEncryptionSecret()).toBe('real-prod-encryption-key-112233-extra');
   });
 });

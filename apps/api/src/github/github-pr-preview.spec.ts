@@ -172,7 +172,7 @@ describe('GitHub PR Preview Lifecycle & Cleanup', () => {
     expect(mockQueue.getJob).toHaveBeenCalledWith('dep-queued-2');
     expect(mockQueueJobRemove).toHaveBeenCalledTimes(1);
     expect(execSpy).toHaveBeenCalledWith(
-      'docker rm -f preview-ctr-1',
+      ['docker', 'rm', '-f', 'preview-ctr-1'],
       expect.any(String),
     );
     expect(removeRouteMock).toHaveBeenCalledWith('sheger-api-pr-42.localhost');

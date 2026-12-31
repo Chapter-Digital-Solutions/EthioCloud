@@ -18,6 +18,7 @@ interface CachedEntry {
   storedAt: number;
   expiresAt: number;
   host: string;
+  path: string;
 }
 
 interface HostStats {
@@ -46,6 +47,8 @@ export class EdgeCacheService implements OnModuleInit, OnModuleDestroy {
   private readonly maxBodyBytes = 5 * 1024 * 1024;
   private readonly maxEntries = 1000;
   private readonly defaultTtlMs = 5 * 60 * 1000;
+  /** Stats are in-memory counters; this is when they started counting. */
+  private readonly startedAt = new Date();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -104,12 +107,65 @@ export class EdgeCacheService implements OnModuleInit, OnModuleDestroy {
     );
   }
 
+  /**
+   * TTL from the origin's own headers. s-maxage (shared caches) wins over
+   * max-age; an explicit 0 means "revalidate every time", so the response
+   * is not stored at all (returning 0). No artificial floor: caching
+   * something longer than the origin allowed serves stale files after a
+   * deploy. The 1h cap is Semay's, and is disclosed in the UI.
+   */
   private resolveTtlMs(cacheControl: string): number {
-    const match = cacheControl.match(/max-age=(\d+)/);
+    const match =
+      cacheControl.match(/s-maxage=(\d+)/) ||
+      cacheControl.match(/max-age=(\d+)/);
     if (!match) return this.defaultTtlMs;
     const seconds = Number(match[1]);
-    if (!Number.isFinite(seconds)) return this.defaultTtlMs;
-    return Math.min(3600_000, Math.max(30_000, seconds * 1000));
+    if (!Number.isFinite(seconds) || seconds <= 0) return 0;
+    return Math.min(3600_000, seconds * 1000);
+  }
+
+  /**
+   * A response that varies on anything we do not key on (language,
+   * user-agent, ...) must not be stored: the next visitor would get
+   * someone else's variant. Accept-Encoding is fine because we strip it
+   * upstream and only ever store the identity encoding.
+   */
+  private variesOnUnkeyedHeader(vary: string | string[] | undefined): boolean {
+    if (!vary) return false;
+    const names = (Array.isArray(vary) ? vary.join(',') : vary)
+      .split(',')
+      .map((v) => v.trim().toLowerCase())
+      .filter(Boolean);
+    return names.some((name) => name !== 'accept-encoding');
+  }
+
+  private isFreshForClient(
+    req: http.IncomingMessage,
+    hit: CachedEntry,
+  ): boolean {
+    const etag = hit.headers['etag'];
+    const ifNoneMatch = req.headers['if-none-match'];
+    if (etag && ifNoneMatch) {
+      const normalize = (v: string) => v.trim().replace(/^W\//, '');
+      const candidates = String(ifNoneMatch).split(',').map(normalize);
+      if (
+        candidates.includes('*') ||
+        candidates.includes(normalize(String(etag)))
+      ) {
+        return true;
+      }
+      return false;
+    }
+    const lastModified = hit.headers['last-modified'];
+    const ifModifiedSince = req.headers['if-modified-since'];
+    if (lastModified && ifModifiedSince) {
+      const since = Date.parse(String(ifModifiedSince));
+      const modified = Date.parse(String(lastModified));
+      if (Number.isFinite(since) && Number.isFinite(modified)) {
+        return modified <= since;
+      }
+    }
+    return false;
   }
 
   private bump(host: string, kind: 'hit' | 'miss', bytes = 0) {
@@ -153,6 +209,29 @@ export class EdgeCacheService implements OnModuleInit, OnModuleDestroy {
     res.end('Edge cache proxy could not reach the app.');
   }
 
+  /**
+   * The only legitimate upstreams are app containers published on this
+   * host, dialled by Caddy as host.docker.internal:<port>. Anything else
+   * in x-semay-upstream is rejected so the proxy can never be used as an
+   * SSRF relay to internal or external services.
+   */
+  private parseUpstream(raw: string): { host: string; port: number } | null {
+    const [rawHost, portPart, ...rest] = String(raw).trim().split(':');
+    if (rest.length > 0) return null;
+    const host = (rawHost || '').toLowerCase();
+    if (
+      host !== 'host.docker.internal' &&
+      host !== '127.0.0.1' &&
+      host !== 'localhost'
+    ) {
+      return null;
+    }
+    const port = Number(portPart);
+    if (!Number.isInteger(port) || port < 1024 || port > 65535) return null;
+    if (port === this.port) return null;
+    return { host: this.resolveConnectHost(host), port };
+  }
+
   private resolveConnectHost(host: string): string {
     if (host === 'host.docker.internal') {
       return process.env.EDGE_CACHE_UPSTREAM_HOST || '127.0.0.1';
@@ -166,10 +245,7 @@ export class EdgeCacheService implements OnModuleInit, OnModuleDestroy {
     return current % total;
   }
 
-  private handleRequest(
-    req: http.IncomingMessage,
-    res: http.ServerResponse,
-  ) {
+  private handleRequest(req: http.IncomingMessage, res: http.ServerResponse) {
     const rawHeader = req.headers['x-semay-upstream'];
     const raw = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
     if (!raw) {
@@ -192,18 +268,48 @@ export class EdgeCacheService implements OnModuleInit, OnModuleDestroy {
       .toLowerCase()
       .split(':')[0];
     const urlPath = req.url || '/';
-    const upstream = upstreams[this.nextUpstream(`${hostHeader}|${urlPath}`, upstreams.length)];
-    const [rawUpstreamHost, portPart] = upstream.split(':');
-    const upstreamHost = this.resolveConnectHost(rawUpstreamHost);
-    const upstreamPort = Number(portPart || 80);
+    const upstream =
+      upstreams[
+        this.nextUpstream(`${hostHeader}|${urlPath}`, upstreams.length)
+      ];
+    const parsedUpstream = this.parseUpstream(upstream);
+    if (!parsedUpstream) {
+      res.writeHead(400, { 'content-type': 'text/plain' });
+      res.end('Edge cache proxy: invalid upstream.');
+      return;
+    }
+    const upstreamHost = parsedUpstream.host;
+    const upstreamPort = parsedUpstream.port;
     const method = (req.method || 'GET').toUpperCase();
     const isRead = method === 'GET' || method === 'HEAD';
     const cacheKey = `${upstream}|${hostHeader}|${urlPath}`;
+    const personalized = Boolean(
+      req.headers.authorization || req.headers.cookie,
+    );
+    // Range requests want a slice, not the whole stored body; forward
+    // them (and never store a 206) instead of answering 200 from cache.
+    const isRange = Boolean(req.headers.range);
 
-    if (isRead) {
+    if (isRead && !personalized && !isRange) {
       const hit = this.cache.get(cacheKey);
       if (hit && hit.expiresAt > Date.now()) {
         this.bump(hostHeader, 'hit', hit.body.length);
+        if (this.isFreshForClient(req, hit)) {
+          const headers304: http.OutgoingHttpHeaders = {
+            'x-semay-cache': 'HIT',
+            age: String(
+              Math.max(0, Math.floor((Date.now() - hit.storedAt) / 1000)),
+            ),
+          };
+          if (hit.headers['etag'])
+            headers304['etag'] = String(hit.headers['etag']);
+          if (hit.headers['cache-control']) {
+            headers304['cache-control'] = String(hit.headers['cache-control']);
+          }
+          res.writeHead(304, headers304);
+          res.end();
+          return;
+        }
         const headers: http.OutgoingHttpHeaders = { ...hit.headers };
         headers['x-semay-cache'] = 'HIT';
         headers['age'] = String(
@@ -230,6 +336,13 @@ export class EdgeCacheService implements OnModuleInit, OnModuleDestroy {
         continue;
       }
       headers[key] = value;
+    }
+
+    if (isRead) {
+      // A miss is any read we had to forward to the app — including
+      // HTML/API/personalized responses we never store. Counting only
+      // cacheable misses would inflate the hit ratio.
+      this.bump(hostHeader, 'miss');
     }
 
     if (!isRead) {
@@ -268,10 +381,18 @@ export class EdgeCacheService implements OnModuleInit, OnModuleDestroy {
         const cacheControl = String(
           upRes.headers['cache-control'] || '',
         ).toLowerCase();
+        const ttlMs = this.resolveTtlMs(cacheControl);
         const cacheable =
+          // Only GET populates the cache. Storing a HEAD response would
+          // cache an empty body and serve it to the next GET.
+          method === 'GET' &&
+          !isRange &&
+          !personalized &&
           status === 200 &&
           this.isCacheableType(contentType) &&
-          !/no-store|private|no-cache/.test(cacheControl) &&
+          !/no-store|private|no-cache|must-revalidate/.test(cacheControl) &&
+          ttlMs > 0 &&
+          !this.variesOnUnkeyedHeader(upRes.headers['vary']) &&
           !upRes.headers['set-cookie'];
 
         if (!cacheable) {
@@ -285,7 +406,6 @@ export class EdgeCacheService implements OnModuleInit, OnModuleDestroy {
           return;
         }
 
-        this.bump(hostHeader, 'miss');
         const chunks: Buffer[] = [];
         let total = 0;
         let overflow = false;
@@ -331,8 +451,9 @@ export class EdgeCacheService implements OnModuleInit, OnModuleDestroy {
             headers: storedHeaders,
             body,
             storedAt,
-            expiresAt: storedAt + this.resolveTtlMs(cacheControl),
+            expiresAt: storedAt + ttlMs,
             host: hostHeader,
+            path: urlPath.split('?')[0],
           });
           this.evictIfNeeded();
           this.addServedBytes(hostHeader, body.length);
@@ -341,7 +462,7 @@ export class EdgeCacheService implements OnModuleInit, OnModuleDestroy {
           outHeaders['content-length'] = String(body.length);
           outHeaders['age'] = '0';
           res.writeHead(status, outHeaders);
-          res.end(method === 'HEAD' ? undefined : body);
+          res.end(body); // cacheable implies GET
         });
 
         upRes.on('error', (err) => {
@@ -365,9 +486,12 @@ export class EdgeCacheService implements OnModuleInit, OnModuleDestroy {
       socket.destroy();
       return;
     }
-    const [rawHost, portPart] = upstream.split(':');
-    const host = this.resolveConnectHost(rawHost);
-    const target = net.connect(Number(portPart || 80), host, () => {
+    const parsedUpstream = this.parseUpstream(upstream);
+    if (!parsedUpstream) {
+      socket.destroy();
+      return;
+    }
+    const target = net.connect(parsedUpstream.port, parsedUpstream.host, () => {
       const lines = [`${req.method} ${req.url} HTTP/${req.httpVersion}`];
       for (let i = 0; i < req.rawHeaders.length; i += 2) {
         const key = req.rawHeaders[i];
@@ -391,6 +515,100 @@ export class EdgeCacheService implements OnModuleInit, OnModuleDestroy {
       purged: true,
       entriesPurged,
       purgedAt: new Date().toISOString(),
+    };
+  }
+
+  private hostsForProjects(
+    projects: Array<{
+      name: string;
+      domains?: Array<{ domain: string }> | null;
+    }>,
+  ): Set<string> {
+    const hosts = new Set<string>();
+    for (const project of projects) {
+      hosts.add(this.proxy.getSubdomainHost(project.name).toLowerCase());
+      for (const domain of project.domains || []) {
+        hosts.add(domain.domain.toLowerCase());
+      }
+    }
+    return hosts;
+  }
+
+  private evictHosts(hosts: Set<string>, pathPrefix?: string): number {
+    let entriesPurged = 0;
+    for (const [key, entry] of this.cache) {
+      if (!hosts.has(entry.host)) continue;
+      if (pathPrefix && !(entry.path || '').startsWith(pathPrefix)) continue;
+      this.cache.delete(key);
+      entriesPurged += 1;
+    }
+    return entriesPurged;
+  }
+
+  /** Evict only the calling workspace's project hosts. */
+  async purgeForWorkspace(
+    userId: string,
+    organizationId?: string,
+  ): Promise<{ purged: boolean; entriesPurged: number; purgedAt: string }> {
+    const projects = await this.prisma.project.findMany({
+      where: workspaceWhere(userId, organizationId),
+      select: {
+        name: true,
+        domains: { select: { domain: true } },
+      },
+    });
+    const entriesPurged = this.evictHosts(this.hostsForProjects(projects));
+    return {
+      purged: true,
+      entriesPurged,
+      purgedAt: new Date().toISOString(),
+    };
+  }
+
+  /**
+   * Evict one project's entries, optionally only under a path prefix
+   * (e.g. "/assets/"). The project must belong to the caller's
+   * workspace; other tenants' entries are never touched.
+   */
+  async purgeForProject(
+    userId: string,
+    organizationId: string | undefined,
+    projectId: string,
+    pathPrefix?: string,
+  ): Promise<{
+    purged: boolean;
+    entriesPurged: number;
+    purgedAt: string;
+    projectId: string;
+    pathPrefix: string | null;
+  }> {
+    const project = await this.prisma.project.findFirst({
+      where: { id: projectId, ...workspaceWhere(userId, organizationId) },
+      select: {
+        id: true,
+        name: true,
+        domains: { select: { domain: true } },
+      },
+    });
+    if (!project) {
+      return {
+        purged: false,
+        entriesPurged: 0,
+        purgedAt: new Date().toISOString(),
+        projectId,
+        pathPrefix: pathPrefix ?? null,
+      };
+    }
+    const entriesPurged = this.evictHosts(
+      this.hostsForProjects([project]),
+      pathPrefix,
+    );
+    return {
+      purged: true,
+      entriesPurged,
+      purgedAt: new Date().toISOString(),
+      projectId,
+      pathPrefix: pathPrefix ?? null,
     };
   }
 
@@ -468,11 +686,13 @@ export class EdgeCacheService implements OnModuleInit, OnModuleDestroy {
     }
 
     const ratio = (hits: number, misses: number) =>
-      hits + misses > 0
-        ? Math.round((hits / (hits + misses)) * 1000) / 10
-        : 0;
+      hits + misses > 0 ? Math.round((hits / (hits + misses)) * 1000) / 10 : 0;
 
     return {
+      // Counters live in API memory and reset on restart; say since when.
+      statsSince: this.startedAt.toISOString(),
+      maxTtlSeconds: 3600,
+      maxEntries: this.maxEntries,
       cacheHits: totalHits,
       cacheMisses: totalMisses,
       hitRatioPercent: ratio(totalHits, totalMisses),

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { motion, useMotionValue, useSpring } from "framer-motion";
+import { motion, useMotionValue, useReducedMotion, useSpring } from "framer-motion";
 
 const GLYPHS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/·";
 
@@ -18,6 +18,14 @@ export function ScrambleLabel({
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const runScramble = () => {
+    // No scramble for reduced-motion users or non-Latin (e.g. Amharic) labels.
+    if (
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches ||
+      /[^\x00-\x7F]/.test(text)
+    ) {
+      setDisplay(text);
+      return;
+    }
     if (timerRef.current) clearInterval(timerRef.current);
     let iteration = 0;
     timerRef.current = setInterval(() => {
@@ -48,8 +56,8 @@ export function ScrambleLabel({
   }, [text, triggerKey]);
 
   return (
-    <span onMouseEnter={runScramble} className={`font-mono ${className}`}>
-      {display}
+    <span onMouseEnter={runScramble} className={`font-mono ${className}`} aria-label={text}>
+      <span aria-hidden="true">{display}</span>
     </span>
   );
 }
@@ -70,6 +78,10 @@ export function Magnetic({
   const sy = useSpring(y, { stiffness: 260, damping: 20 });
 
   const onMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    // Magnetic drift is a fine-pointer nicety only: never fight touch
+    // scrolling or reduced-motion preferences.
+    if (e.pointerType !== "mouse") return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     const el = ref.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
@@ -106,6 +118,7 @@ export function KineticHeadline({
   className?: string;
   immediate?: boolean;
 }) {
+  const reduceMotion = useReducedMotion();
   return (
     <span className={`inline-flex flex-wrap gap-x-[0.26em] gap-y-1 ${className}`}>
       {words.map((word, idx) => {
@@ -113,7 +126,7 @@ export function KineticHeadline({
         return (
           <span key={`${word}-${idx}`} className="inline-block overflow-hidden align-bottom py-0.5">
             <motion.span
-              initial={{ y: "110%", rotateX: 38, opacity: 0 }}
+              initial={reduceMotion ? false : { y: "110%", rotateX: 38, opacity: 0 }}
               animate={immediate ? { y: "0%", rotateX: 0, opacity: 1 } : undefined}
               whileInView={!immediate ? { y: "0%", rotateX: 0, opacity: 1 } : undefined}
               viewport={{ once: true, amount: 0.4 }}
@@ -123,7 +136,7 @@ export function KineticHeadline({
                 ease: [0.22, 1, 0.36, 1],
               }}
               className={`inline-block origin-bottom ${
-                isItalic ? "font-serif italic font-normal text-[#10B981] pr-1" : "font-display font-bold"
+                isItalic ? "font-serif italic font-normal semay-accent-text pr-1" : "font-display font-bold"
               }`}
             >
               {word}

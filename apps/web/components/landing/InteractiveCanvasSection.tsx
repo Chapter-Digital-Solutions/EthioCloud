@@ -24,7 +24,7 @@ export function InteractiveCanvasSection() {
           <div className="col-span-12 lg:col-span-8 space-y-3">
             <ScrambleLabel
               text="SECTION 04 · DATABASE, STORAGE & AUTO-LINKING"
-              className="text-xs uppercase tracking-[0.22em] text-[#10B981] block"
+              className="text-xs uppercase tracking-[0.22em] semay-accent-text block"
             />
             <h2
               className="text-[var(--text-primary)] leading-[0.98]"
@@ -36,14 +36,14 @@ export function InteractiveCanvasSection() {
               />
             </h2>
           </div>
-          <div className="col-span-12 lg:col-span-4 font-mono text-xs text-[#10B981] lg:text-right">
-            ENGINE: {tab.toUpperCase()} · PRIVATE MESH
+          <div className="col-span-12 lg:col-span-4 font-mono text-xs semay-accent-text lg:text-right">
+            ENGINE: {tab.toUpperCase()} · EXAMPLE CONFIGURATION
           </div>
         </div>
 
         {/* Open Asymmetric Split (No Boxed Cards) */}
         <div className="grid grid-cols-12 gap-10 lg:gap-14 items-start font-mono text-xs">
-          <div className="col-span-12 lg:col-span-4 border-t border-[var(--border-hairline)]">
+          <div className="col-span-12 lg:col-span-4 border-t border-[var(--border-hairline)]" role="tablist" aria-label="Database and storage options">
             {TABS.map((item) => {
               const Icon = item.icon;
               const active = tab === item.id;
@@ -51,10 +51,12 @@ export function InteractiveCanvasSection() {
                 <button
                   key={item.id}
                   type="button"
+                  role="tab"
+                  aria-selected={active}
                   onClick={() => setTab(item.id)}
-                  className={`w-full py-4 border-b border-[var(--border-hairline)] flex items-center justify-between cursor-pointer transition-colors ${
+                  className={`w-full min-h-11 py-4 border-b semay-focusable border-[var(--border-hairline)] flex items-center justify-between cursor-pointer transition-colors ${
                     active
-                      ? "text-[#10B981] font-semibold"
+                      ? "semay-accent-text font-semibold"
                       : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                   }`}
                 >
@@ -80,16 +82,16 @@ export function InteractiveCanvasSection() {
                 >
                   <div className="flex justify-between">
                     <span className="font-display text-xl font-bold text-[var(--text-primary)]">
-                      PostgreSQL 16.4 · TLS 1.3 Enforced
+                      PostgreSQL 16 · connection string example
                     </span>
-                    <span className="text-[#10B981]">3.1ms INTERNAL RTT</span>
+                    <span className="semay-accent-text">EXAMPLE CONFIG</span>
                   </div>
                   <div className="py-3 border-y border-[var(--border-hairline)] text-[var(--text-primary)] break-all">
-                    postgresql://semay_app:••••••@pg-addis.internal:5432/shegerpay_prod
+                    postgresql://app_user:••••••@internal-host:5432/your_database
                   </div>
                   <div className="flex flex-wrap justify-between gap-4 text-[var(--text-muted)]">
-                    <span>WAL Snapshots: Daily to MinIO S3</span>
-                    <span>Connection Pool: 12 / 50 Active</span>
+                    <span>Backup &amp; restore from the console</span>
+                    <span>Credentials masked until you reveal them</span>
                   </div>
                 </motion.div>
               )}
@@ -104,16 +106,16 @@ export function InteractiveCanvasSection() {
                 >
                   <div className="flex justify-between">
                     <span className="font-display text-xl font-bold text-[var(--text-primary)]">
-                      MongoDB 7 · WiredTiger Replica Set
+                      MongoDB 7 · connection string example
                     </span>
-                    <span className="text-[#10B981]">3.6ms INTERNAL RTT</span>
+                    <span className="semay-accent-text">EXAMPLE CONFIG</span>
                   </div>
                   <div className="py-3 border-y border-[var(--border-hairline)] text-[var(--text-primary)] break-all">
-                    mongodb://semay_doc:••••••@mongo-addis.internal:27017/shegerpay_events
+                    mongodb://app_user:••••••@internal-host:27017/your_database
                   </div>
                   <div className="flex flex-wrap justify-between gap-4 text-[var(--text-muted)]">
-                    <span>Storage: NVMe SSD Volume</span>
-                    <span>Automated mongodump Archive: Active</span>
+                    <span>Per-workspace database instances</span>
+                    <span>Backup &amp; restore from the console</span>
                   </div>
                 </motion.div>
               )}
@@ -128,16 +130,16 @@ export function InteractiveCanvasSection() {
                 >
                   <div className="flex justify-between">
                     <span className="font-display text-xl font-bold text-[var(--text-primary)]">
-                      MinIO S3 Object Storage · AES-256
+                      MinIO S3 Object Storage
                     </span>
-                    <span className="text-[#10B981]">18.4 GB / 100 GB</span>
+                    <span className="semay-accent-text">QUOTA BY PLAN</span>
                   </div>
                   <div className="py-3 border-y border-[var(--border-hairline)] text-[var(--text-primary)]">
-                    bucket://shegerpay-receipts · Presigned PUT/GET (60s TTL)
+                    bucket://your-bucket · presigned PUT/GET URLs
                   </div>
                   <div className="flex flex-wrap justify-between gap-4 text-[var(--text-muted)]">
-                    <span>S3 SDK Compatible (AWS v4 Signer)</span>
-                    <span>Zero Egress Fees Inside Addis Edge</span>
+                    <span>S3-compatible API for standard SDKs</span>
+                    <span>Storage counted against your plan quota</span>
                   </div>
                 </motion.div>
               )}
@@ -154,14 +156,14 @@ export function InteractiveCanvasSection() {
                     <span className="font-display text-xl font-bold text-[var(--text-primary)]">
                       Backend-to-Frontend Auto-Linking
                     </span>
-                    <span className="text-[#10B981]">SYNCED ON DEPLOY</span>
+                    <span className="semay-accent-text">SYNCED ON DEPLOY</span>
                   </div>
                   <div className="py-3 border-y border-[var(--border-hairline)] space-y-1.5 text-[var(--text-primary)]">
-                    <div>NEXT_PUBLIC_API_URL=https://api.shegerpay.et</div>
-                    <div>INTERNAL_API_HOST=http://shegerpay-api:3001</div>
+                    <div>NEXT_PUBLIC_API_URL=https://api.your-app.example</div>
+                    <div>INTERNAL_API_HOST=http://your-api:3001</div>
                   </div>
-                  <div className="text-[#10B981]">
-                    ✓ Zero manual .env copy-pasting between frontend and backend services
+                  <div className="semay-accent-text">
+                    ✓ Frontend and backend services are linked without manual .env copy-pasting
                   </div>
                 </motion.div>
               )}

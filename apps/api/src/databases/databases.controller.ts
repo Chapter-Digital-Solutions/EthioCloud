@@ -33,13 +33,22 @@ export class DatabasesController {
   @Get()
   @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
   findAll(@Request() req: any) {
-    return this.databasesService.findAll(req.user.id, req.organizationId);
+    return this.databasesService.findAll(
+      req.user.id,
+      req.organizationId,
+      req.orgRole,
+    );
   }
 
   @Get(':id')
   @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
   findOne(@Request() req: any, @Param('id') id: string) {
-    return this.databasesService.findOne(req.user.id, id, req.organizationId);
+    return this.databasesService.findOne(
+      req.user.id,
+      id,
+      req.organizationId,
+      req.orgRole,
+    );
   }
 
   @Get(':id/metrics')

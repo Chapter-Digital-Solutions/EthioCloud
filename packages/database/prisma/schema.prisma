@@ -18,6 +18,7 @@ model User {
   twoFactorEnabled      Boolean        @default(false) @map("two_factor_enabled")
   twoFactorSecret       String?        @map("two_factor_secret") @db.Text
   twoFactorBackupCodes  String[]       @default([]) @map("two_factor_backup_codes")
+  lastTotpStep          Int?           @map("last_totp_step")
   role                  String         @db.VarChar(50) // 'USER' | 'SUPER_ADMIN'
   status         String         @db.VarChar(50) // e.g., ACTIVE, INACTIVE
   emailVerified  Boolean        @default(false) @map("email_verified")
@@ -98,6 +99,8 @@ model Organization {
   description   String?                  @db.Text
   logoUrl       String?                  @map("logo_url") @db.Text
   require2fa    Boolean                  @default(false) @map("require_2fa")
+  monthlySpendCapEtb Int?                @map("monthly_spend_cap_etb")
+  spendGuardAutoPause Boolean            @default(true) @map("spend_guard_auto_pause")
   webhookUrl    String?                  @map("webhook_url") @db.Text
   webhookEvents String[]                 @default([]) @map("webhook_events")
   createdAt     DateTime                 @default(now()) @map("created_at")
@@ -150,7 +153,8 @@ model Project {
   id               String       @id @default(uuid())
   ownerId          String       @map("owner_id")
   organizationId   String?      @map("organization_id")
-  name             String       @unique @db.VarChar(150)
+  name             String       @unique @db.VarChar(150) // global slug: used as subdomain/proxy route
+  displayName      String?      @map("display_name") @db.VarChar(150) // human label; may repeat across orgs
   framework        String       @db.VarChar(50)
   appType          String       @default("BACKEND") @map("app_type") @db.VarChar(50) // BACKEND, FRONTEND_STATIC, FULLSTACK_SSR, DOCKER, WORKER, CRON_JOB
   cpuLimit         Float        @default(0.5) @map("cpu_limit")
@@ -303,6 +307,7 @@ model DatabaseInstance {
 model DatabaseBackup {
   id         String           @id @default(uuid())
   databaseId String           @map("database_id")
+  kind       String           @default("manual") @map("kind") @db.VarChar(20) // 'manual' | 'scheduled'; retention prunes scheduled only
   name       String?          @db.VarChar(150)
   status     String           @default("COMPLETED") @db.VarChar(50) // 'PENDING', 'COMPLETED', 'FAILED'
   storageKey String           @map("storage_key") @db.VarChar(255)
@@ -362,6 +367,7 @@ model Plan {
   maxCpu        Float                @default(0.5) @map("max_cpu")
   maxStorageMb  Int                  @map("max_storage_mb") // total MinIO storage quota in MB
   maxDatabases  Int                  @map("max_databases") // -1 means unlimited
+  maxDomains    Int      @default(2) @map("max_domains") // -1 means unlimited
   description   String?              @db.Text
   createdAt     DateTime             @default(now()) @map("created_at")
   updatedAt     DateTime             @updatedAt @map("updated_at")
@@ -653,15 +659,28 @@ model BackgroundWorker {
 }
 
 model DurablePipeline {
-  id             String   @id @default(uuid())
-  organizationId String?  @map("organization_id")
-  name           String   @db.VarChar(150)
-  status         String   @db.VarChar(30) // 'SUCCEEDED' | 'FAILED' | 'RETRYING'
+  id             String    @id @default(uuid())
+  organizationId String?   @map("organization_id")
+  name           String    @db.VarChar(150)
+  status         String    @db.VarChar(30) // 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED' | 'RETRYING'
   steps          Json
-  createdAt      DateTime @default(now()) @map("created_at")
-  updatedAt      DateTime @updatedAt @map("updated_at")
+  // Job meta lives in Postgres (disk run.json is only a fallback for rows
+  // created before these columns existed). Artifacts stay on disk.
+  jobType        String?   @map("job_type") @db.VarChar(40)
+  targetId       String?   @map("target_id") @db.VarChar(500)
+  config         Json?
+  result         Json?
+  // Real cron scheduling: 5-field expression in Africa/Addis_Ababa time.
+  // A row with scheduleCron set is the schedule definition; the scheduler
+  // spawns a fresh run row (without a schedule) at each fire time.
+  scheduleCron   String?   @map("schedule_cron") @db.VarChar(120)
+  nextRunAt      DateTime? @map("next_run_at")
+  lastRunAt      DateTime? @map("last_run_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
 
   @@index([organizationId, createdAt])
+  @@index([nextRunAt])
   @@map("durable_pipelines")
 }
 
@@ -733,4 +752,31 @@ model SystemSetting {
   updatedAt   DateTime @updatedAt @map("updated_at")
 
   @@map("system_settings")
+}
+
+model WebhookDelivery {
+  id         String   @id @default(uuid())
+  provider   String   @db.VarChar(50) // 'github'
+  deliveryId String   @map("delivery_id") @db.VarChar(150)
+  event      String?  @db.VarChar(100)
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@unique([provider, deliveryId])
+  @@index([createdAt])
+  @@map("webhook_deliveries")
+}
+
+model CopilotMessage {
+  id             String   @id @default(uuid())
+  userId         String   @map("user_id")
+  organizationId String?  @map("organization_id")
+  role           String   @db.VarChar(20) // 'user' | 'assistant'
+  content        String   @db.Text
+  kind           String   @default("data") @db.VarChar(30) // 'data' | 'ai' | 'heuristic' | 'diagnosis'
+  sources        Json?
+  actions        Json?
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@index([userId, organizationId, createdAt])
+  @@map("copilot_messages")
 }

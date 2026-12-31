@@ -3,7 +3,8 @@
 import { useEffect, useState, useCallback } from "react";
 import Link from "next/link";
 import { Activity, Database, Globe, Rocket } from "lucide-react";
-import { api } from "../../lib/api";
+import { api, getApiErrorMessage } from "../../lib/api";
+import { formatRelativeTime } from "../../lib/format";
 import { StatCard } from "../console/StatCard";
 import type { OverviewMetrics } from "./types";
 
@@ -27,6 +28,7 @@ export function SystemSummaryReport({ metrics: initialMetrics, loading: initialL
   const [metrics, setMetrics] = useState<OverviewMetrics | null>(initialMetrics);
   const [loading, setLoading] = useState(initialLoading);
   const [transitioning, setTransitioning] = useState(false);
+  const [rangeError, setRangeError] = useState("");
 
   // Sync when parent finishes its initial load (even if initialMetrics is null)
   useEffect(() => {
@@ -39,13 +41,15 @@ export function SystemSummaryReport({ metrics: initialMetrics, loading: initialL
   const fetchRange = useCallback(
     async (r: Range) => {
       setTransitioning(true);
+      setRangeError("");
       try {
         const res = await api.get<OverviewMetrics>(
           `/projects/metrics/overview?range=${r}`
         );
         if (res?.data) setMetrics(res.data);
-      } catch {
-        // Keep stale data on error
+      } catch (err) {
+        setRangeError(getApiErrorMessage(err, "Could not refresh this report; showing the previous range."));
+        throw err;
       } finally {
         setTransitioning(false);
       }
@@ -54,8 +58,9 @@ export function SystemSummaryReport({ metrics: initialMetrics, loading: initialL
   );
 
   const handleRange = (r: Range) => {
+    const previous = range;
     setRange(r);
-    fetchRange(r);
+    fetchRange(r).catch(() => setRange(previous));
   };
 
   const mon = metrics?.monitoring;
@@ -81,11 +86,13 @@ export function SystemSummaryReport({ metrics: initialMetrics, loading: initialL
               <button
                 key={key}
                 onClick={() => handleRange(key)}
+                aria-pressed={active}
+                type="button"
                 className={[
-                  "px-3 py-1 font-mono text-[11px] transition-colors",
+                  "px-3 py-2 min-h-10 font-mono text-xs transition-colors cursor-pointer",
                   "border-b-2",
                   active
-                    ? "border-[#0EA5E9] text-[var(--text-primary)] font-semibold"
+                    ? "border-[#10B981] text-[var(--text-primary)] font-semibold"
                     : "border-transparent text-[var(--text-muted)] hover:text-[var(--text-secondary)]",
                 ].join(" ")}
               >
@@ -95,9 +102,12 @@ export function SystemSummaryReport({ metrics: initialMetrics, loading: initialL
           })}
         </div>
 
+        {rangeError && (
+          <span role="alert" className="text-xs text-[#EF4444]">{rangeError}</span>
+        )}
         <Link
           href="/monitoring"
-          className="text-xs text-[#0EA5E9] hover:underline shrink-0"
+          className="text-xs text-[#10B981] hover:underline shrink-0"
         >
           Full telemetry &rarr;
         </Link>
@@ -113,28 +123,50 @@ export function SystemSummaryReport({ metrics: initialMetrics, loading: initialL
       >
         <StatCard
           label="Deploy success rate"
-          value={`${successRate}%`}
+          value={metrics === null ? "—" : totalDeploys > 0 ? `${successRate}%` : "—"}
           dotColor={successRate >= 80 && totalDeploys > 0 ? "emerald" : "grey"}
-          sublabel={`${totalDeploys} total builds`}
+          sublabel={
+            metrics === null
+              ? "metrics unavailable"
+              : totalDeploys > 0
+                ? `${totalDeploys} builds in range`
+                : "no builds in range"
+          }
           loading={loading}
         />
         <StatCard
           label="Failed deployments"
-          value={failedDeploys}
-          sublabel={failedDeploys > 0 ? "Needs attention" : "All builds healthy"}
+          value={metrics === null ? "—" : failedDeploys}
+          sublabel={
+            metrics === null
+              ? "metrics unavailable"
+              : failedDeploys > 0
+                ? "Needs attention"
+                : totalDeploys > 0
+                  ? "No failures in range"
+                  : "No builds in range"
+          }
           loading={loading}
         />
         <StatCard
           label="Active containers"
-          value={mon?.activeContainers ?? 0}
+          value={metrics === null ? "—" : (mon?.activeContainers ?? 0)}
           dotColor={(mon?.activeContainers ?? 0) > 0 ? "emerald" : "grey"}
-          sublabel="Running workloads"
+          sublabel={metrics === null ? "metrics unavailable" : "Running workloads"}
           loading={loading}
         />
         <StatCard
           label="Avg container memory"
-          value={`${avgMem} MB`}
-          sublabel={`Avg CPU ${mon?.avgCpuPercent ?? 0}%`}
+          value={
+            metrics === null || (mon?.activeContainers ?? 0) === 0 ? "—" : `${avgMem} MB`
+          }
+          sublabel={
+            metrics === null
+              ? "metrics unavailable"
+              : (mon?.activeContainers ?? 0) === 0
+                ? "no running containers"
+                : `Avg CPU ${mon?.avgCpuPercent ?? 0}%`
+          }
           loading={loading}
         />
       </div>
@@ -145,7 +177,7 @@ export function SystemSummaryReport({ metrics: initialMetrics, loading: initialL
           <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
             Recent platform activity
           </h2>
-          <Link href="/audit-logs" className="text-xs text-[#0EA5E9] hover:underline">
+          <Link href="/audit-logs" className="text-xs text-[#10B981] hover:underline">
             Audit logs &rarr;
           </Link>
         </div>
@@ -184,11 +216,17 @@ export function SystemSummaryReport({ metrics: initialMetrics, loading: initialL
                         <p className="font-medium text-[var(--text-primary)] truncate">
                           {item.title}
                         </p>
-                        <p className="font-mono text-[11px] text-[var(--text-muted)] truncate">
+                        <p className="font-mono text-xs text-[var(--text-muted)] truncate">
                           {item.subtitle}
                         </p>
                       </div>
                     </div>
+                    <span
+                      className="font-mono text-xs text-[var(--text-muted)] shrink-0"
+                      title={new Date(item.createdAt).toLocaleString()}
+                    >
+                      {formatRelativeTime(item.createdAt)}
+                    </span>
                   </div>
                 );
               })}

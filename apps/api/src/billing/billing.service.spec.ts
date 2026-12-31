@@ -352,7 +352,7 @@ describe('BillingService (Plan Limits & Chapa Sandbox Webhook)', () => {
     ).rejects.toThrow(ForbiddenException);
   });
 
-  it('cancels an active paid subscription and reverts effective workspace limits to Free', async () => {
+  it('cancels at period end: paid quotas survive until the paid period ends', async () => {
     await expect(
       service.cancelSubscription('user-1', 'org-1'),
     ).rejects.toThrow();
@@ -367,16 +367,25 @@ describe('BillingService (Plan Limits & Chapa Sandbox Webhook)', () => {
     const cancelled = await service.cancelSubscription('user-1', 'org-1');
     expect(cancelled).toMatchObject({
       cancelled: true,
+      cancelAtPeriodEnd: true,
       previousPlanId: 'pro',
-      effectivePlanId: 'free',
+      effectivePlanId: 'pro',
     });
 
+    // Days already paid for are not confiscated.
     const summary = await service.getSubscriptionSummary('user-1', 'org-1');
-    expect(summary.subscription.status).toBe('CANCELLED');
-    expect(summary.plan.id).toBe('free');
+    expect(summary.subscription.cancelAtPeriodEnd).toBe(true);
+    expect(summary.plan.id).toBe('pro');
     await expect(
       service.assertCanCreateProject('user-1', 1024, 0.5, 'org-1'),
-    ).rejects.toThrow(ForbiddenException);
+    ).resolves.toBeUndefined();
+
+    // Double-cancel is rejected; resume undoes the scheduled cancellation.
+    await expect(service.cancelSubscription('user-1', 'org-1')).rejects.toThrow();
+    const resumed = await service.resumeSubscription('user-1', 'org-1');
+    expect(resumed).toMatchObject({ resumed: true, planId: 'pro' });
+    const after = await service.getSubscriptionSummary('user-1', 'org-1');
+    expect(after.subscription.cancelAtPeriodEnd).toBe(false);
   });
 
   it('transitions expired ACTIVE subscriptions to PAST_DUE with 3-day grace, then downgrades after expiry', async () => {

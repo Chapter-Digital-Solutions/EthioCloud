@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { Database, HardDrive, Link2, CheckCircle2 } from "lucide-react";
-import { api } from "../../lib/api";
+import { api, getApiErrorMessage } from "../../lib/api";
 
 interface DbOption {
   id: string;
@@ -38,16 +38,19 @@ export function ProjectStorageTab({
 
   const load = useCallback(async () => {
     setLoading(true);
-    try {
-      const [dbRes, bRes] = await Promise.all([
-        api.get<DbOption[]>("/databases").catch(() => ({ data: [] as DbOption[] })),
-        api.get<BucketOption[]>("/storage/buckets").catch(() => ({ data: [] as BucketOption[] })),
-      ]);
-      setDbs(Array.isArray(dbRes.data) ? dbRes.data : []);
-      setBuckets(Array.isArray(bRes.data) ? bRes.data : []);
-    } finally {
-      setLoading(false);
-    }
+    const failed: string[] = [];
+    const [dbRes, bRes] = await Promise.all([
+      api.get<DbOption[]>("/databases").catch(() => { failed.push("databases"); return { data: [] as DbOption[] }; }),
+      api.get<BucketOption[]>("/storage/buckets").catch(() => { failed.push("storage buckets"); return { data: [] as BucketOption[] }; }),
+    ]);
+    setDbs(Array.isArray(dbRes.data) ? dbRes.data : []);
+    setBuckets(Array.isArray(bRes.data) ? bRes.data : []);
+    setErrMsg(
+      failed.length > 0
+        ? `Could not load ${failed.join(" and ")} — those lists may be incomplete, not empty.`
+        : "",
+    );
+    setLoading(false);
   }, []);
 
   useEffect(() => {
@@ -55,6 +58,7 @@ export function ProjectStorageTab({
   }, [load]);
 
   const attachDb = async (db: DbOption) => {
+    if (!window.confirm(`Connect database "${db.name}" to this project? Its connection env vars will be injected.`)) return;
     setAttachingId(db.id);
     setMsg("");
     setErrMsg("");
@@ -62,14 +66,31 @@ export function ProjectStorageTab({
       const res = await api.post(`/databases/${db.id}/attach`, { projectId });
       setMsg(res.data?.message || `Attached ${db.name} to project.`);
       onAttached();
-    } catch (err: any) {
-      setErrMsg(err?.response?.data?.message || "Failed to attach database.");
+    } catch (err) {
+      setErrMsg(getApiErrorMessage(err, "Failed to attach database."));
+    } finally {
+      setAttachingId(null);
+    }
+  };
+
+  const detachDb = async (db: DbOption) => {
+    if (!window.confirm(`Disconnect database "${db.name}" from this project? Its injected connection env vars will be removed; the database itself is not deleted.`)) return;
+    setAttachingId(db.id);
+    setMsg("");
+    setErrMsg("");
+    try {
+      const res = await api.post(`/databases/${db.id}/detach`, { projectId });
+      setMsg(res.data?.message || `Disconnected ${db.name}. Redeploy for the change to take effect.`);
+      onAttached();
+    } catch (err) {
+      setErrMsg(getApiErrorMessage(err, "Failed to disconnect database."));
     } finally {
       setAttachingId(null);
     }
   };
 
   const attachBucket = async (b: BucketOption) => {
+    if (!window.confirm(`Connect bucket "${b.name}" to this project? Its storage env vars will be injected.`)) return;
     setAttachingId(b.id);
     setMsg("");
     setErrMsg("");
@@ -79,8 +100,8 @@ export function ProjectStorageTab({
       });
       setMsg(res.data?.message || `Attached bucket ${b.name} to project.`);
       onAttached();
-    } catch (err: any) {
-      setErrMsg(err?.response?.data?.message || "Failed to attach bucket.");
+    } catch (err) {
+      setErrMsg(getApiErrorMessage(err, "Failed to attach bucket."));
     } finally {
       setAttachingId(null);
     }
@@ -94,7 +115,13 @@ export function ProjectStorageTab({
         </h3>
         <p className="text-xs text-[var(--text-muted)]">
           Connect workspace Postgres, Redis, MySQL, MongoDB, or S3 storage buckets directly to inject connection env vars and join private Docker networks.
+          Changes apply on the next deployment. The API does not report which resources are already attached, so check Env &amp; Linking for DATABASE_URL / S3_* keys.
         </p>
+        {!canMutate && (
+          <p className="text-xs text-[var(--text-muted)] mt-1">
+            Read-only VIEWER access: connecting or disconnecting resources needs an Owner or Developer.
+          </p>
+        )}
       </div>
 
       {msg && (
@@ -104,8 +131,9 @@ export function ProjectStorageTab({
         </div>
       )}
       {errMsg && (
-        <div className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-400">
-          {errMsg}
+        <div role="alert" className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-400 flex flex-wrap items-center gap-2">
+          <span>{errMsg}</span>
+          <button type="button" onClick={() => void load()} className="underline font-semibold cursor-pointer min-h-10 px-2">Retry</button>
         </div>
       )}
 
@@ -114,39 +142,51 @@ export function ProjectStorageTab({
         <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden">
           <div className="px-4 py-3 border-b border-[var(--border-hairline)] flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <Database className="w-4 h-4 text-[#0EA5E9]" />
+              <Database className="w-4 h-4 text-[#10B981]" />
               <span className="text-xs font-semibold text-[var(--text-primary)]">
                 Managed Databases
               </span>
             </div>
-            <Link href="/databases/new" className="text-xs text-[#0EA5E9] hover:underline">
-              + New DB
-            </Link>
+            {canMutate && (
+              <Link href="/databases/new" className="text-xs text-[#10B981] hover:underline">
+                + New DB
+              </Link>
+            )}
           </div>
           {loading ? (
             <p className="p-4 text-xs text-[var(--text-muted)]">Loading databases...</p>
           ) : dbs.length === 0 ? (
-            <p className="p-4 text-xs text-[var(--text-muted)]">No databases in this workspace yet.</p>
+            <p className="p-4 text-sm text-[var(--text-muted)]">No databases in this workspace yet.{canMutate ? " Use \u201c+ New DB\u201d above to provision one." : ""}</p>
           ) : (
             <div className="divide-y divide-[var(--border-hairline)]">
               {dbs.map((db) => (
                 <div key={db.id} className="px-4 py-3 flex items-center justify-between gap-3">
                   <div className="min-w-0">
                     <p className="text-xs font-medium text-[var(--text-primary)] truncate">{db.name}</p>
-                    <p className="font-mono text-[10px] text-[var(--text-muted)]">
+                    <p className="font-mono text-xs text-[var(--text-muted)]">
                       {db.type} · {db.status}
                     </p>
                   </div>
                   {canMutate && (
-                    <button
-                      type="button"
-                      disabled={attachingId === db.id}
-                      onClick={() => attachDb(db)}
-                      className="semay-btn-secondary h-7 px-2.5 rounded text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                    >
-                      <Link2 className="w-3 h-3 text-[#0EA5E9]" />
-                      {attachingId === db.id ? "Attaching..." : "Connect"}
-                    </button>
+                    <span className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={attachingId === db.id}
+                        onClick={() => attachDb(db)}
+                        className="semay-btn-secondary min-h-10 px-3 rounded text-xs font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                      >
+                        <Link2 className="w-3 h-3 text-[#10B981]" />
+                        {attachingId === db.id ? "Working..." : "Connect"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={attachingId === db.id}
+                        onClick={() => detachDb(db)}
+                        className="min-h-10 px-3 rounded border border-[var(--border-hairline)] text-xs text-[var(--text-muted)] hover:text-rose-400 cursor-pointer disabled:opacity-50"
+                      >
+                        Disconnect
+                      </button>
+                    </span>
                   )}
                 </div>
               ))}
@@ -158,26 +198,26 @@ export function ProjectStorageTab({
         <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden">
           <div className="px-4 py-3 border-b border-[var(--border-hairline)] flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <HardDrive className="w-4 h-4 text-[#0EA5E9]" />
+              <HardDrive className="w-4 h-4 text-[#10B981]" />
               <span className="text-xs font-semibold text-[var(--text-primary)]">
                 S3 Storage Buckets
               </span>
             </div>
-            <Link href="/storage" className="text-xs text-[#0EA5E9] hover:underline">
+            <Link href="/storage" className="text-xs text-[#10B981] hover:underline">
               Manage buckets
             </Link>
           </div>
           {loading ? (
             <p className="p-4 text-xs text-[var(--text-muted)]">Loading buckets...</p>
           ) : buckets.length === 0 ? (
-            <p className="p-4 text-xs text-[var(--text-muted)]">No storage buckets in this workspace yet.</p>
+            <p className="p-4 text-sm text-[var(--text-muted)]">No storage buckets in this workspace yet.{canMutate ? " Use \u201cManage buckets\u201d above to create one." : ""}</p>
           ) : (
             <div className="divide-y divide-[var(--border-hairline)]">
               {buckets.map((b) => (
                 <div key={b.id} className="px-4 py-3 flex items-center justify-between gap-3">
                   <div className="min-w-0">
                     <p className="text-xs font-medium text-[var(--text-primary)] truncate">{b.name}</p>
-                    <p className="font-mono text-[10px] text-[var(--text-muted)]">
+                    <p className="font-mono text-xs text-[var(--text-muted)]">
                       {b.usedMb} / {b.sizeMb} MB
                     </p>
                   </div>
@@ -186,15 +226,20 @@ export function ProjectStorageTab({
                       type="button"
                       disabled={attachingId === b.id}
                       onClick={() => attachBucket(b)}
-                      className="semay-btn-secondary h-7 px-2.5 rounded text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                      className="semay-btn-secondary min-h-10 px-3 rounded text-xs font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
                     >
-                      <Link2 className="w-3 h-3 text-[#0EA5E9]" />
+                      <Link2 className="w-3 h-3 text-[#10B981]" />
                       {attachingId === b.id ? "Attaching..." : "Connect"}
                     </button>
                   )}
                 </div>
               ))}
             </div>
+          )}
+          {buckets.length > 0 && (
+            <p className="px-4 py-3 text-xs text-[var(--text-muted)] border-t border-[var(--border-hairline)]">
+              Bucket disconnect is not available yet (no API endpoint) — remove the S3_* env vars in Env &amp; Linking and redeploy to detach manually.
+            </p>
           )}
         </section>
       </div>

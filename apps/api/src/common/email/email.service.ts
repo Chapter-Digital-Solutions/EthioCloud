@@ -48,7 +48,7 @@ export class EmailService {
       secure: this.smtpSecure,
       auth: { user, pass },
       tls: {
-        rejectUnauthorized: process.env.NODE_ENV === 'production',
+        rejectUnauthorized: process.env.SMTP_TLS_REJECT_UNAUTHORIZED !== 'false',
         ...(tlsServername ? { servername: tlsServername } : {}),
       },
     });
@@ -99,11 +99,13 @@ export class EmailService {
   }
 
   private async sendEmail(
-    to: string,
-    subject: string,
+    rawTo: string,
+    rawSubject: string,
     html: string,
     mockNote: string,
   ) {
+    const to = rawTo.replace(/[\r\n]+/g, '').trim();
+    const subject = rawSubject.replace(/[\r\n]+/g, ' ').slice(0, 200);
     if (this.transporter) {
       const fromEmail = process.env.EMAIL_FROM || process.env.SMTP_USER;
       const from = fromEmail?.includes('<')
@@ -129,6 +131,17 @@ export class EmailService {
       return;
     }
 
+    if (process.env.NODE_ENV === 'production') {
+      // Fail closed: silently "sending" verification/reset/invite mail that
+      // never arrives strands users and logs live OTPs/tokens. Surface the
+      // misconfiguration as an honest error instead.
+      this.logger.error(
+        'Email delivery attempted in production with no SMTP or RESEND_API_KEY configured.',
+      );
+      throw new Error(
+        'Email delivery is not configured on this server. Contact the platform administrator.',
+      );
+    }
     this.logger.log(
       `[MOCK EMAIL] To: ${to} | Subject: ${subject} | ${mockNote}`,
     );
@@ -160,7 +173,7 @@ export class EmailService {
   }
 
   async sendVerificationEmail(email: string, otp: string) {
-    const verificationUrl = `${process.env.FRONTEND_URL || 'http://localhost:3000'}/verify-email?token=${otp}&email=${encodeURIComponent(email)}`;
+    const verificationUrl = `${this.frontendBaseUrl()}/verify-email?token=${otp}&email=${encodeURIComponent(email)}`;
     const subject = 'Your Semay Verification Code';
     const html = `
       <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px;">
@@ -178,7 +191,7 @@ export class EmailService {
   }
 
   async sendPasswordResetEmail(email: string, otp: string) {
-    const resetUrl = `${process.env.FRONTEND_URL || 'http://localhost:3000'}/reset-password?token=${otp}&email=${encodeURIComponent(email)}`;
+    const resetUrl = `${this.frontendBaseUrl()}/reset-password?token=${otp}&email=${encodeURIComponent(email)}`;
     const subject = 'Your Semay Password Reset Code';
     const html = `
       <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px;">
@@ -193,21 +206,37 @@ export class EmailService {
     await this.sendEmail(email, subject, html, `Password Reset OTP: ${otp}`);
   }
 
+  private frontendBaseUrl(): string {
+    const first = (process.env.FRONTEND_URL || 'http://localhost:3000')
+      .split(',')[0]
+      .trim()
+      .replace(/\/+$/, '');
+    try {
+      const parsed = new URL(first);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return parsed.origin + parsed.pathname.replace(/\/+$/, '');
+      }
+    } catch {
+      // fall through
+    }
+    return 'http://localhost:3000';
+  }
+
   async sendOrganizationInviteEmail(
     email: string,
     orgName: string,
     role: string,
     token: string,
   ) {
-    const acceptUrl = `${process.env.FRONTEND_URL || 'http://localhost:3000'}/invite/accept?token=${encodeURIComponent(token)}`;
-    const subject = `You are invited to join ${orgName} on Semay`;
+    const acceptUrl = `${this.frontendBaseUrl()}/invite/accept?token=${encodeURIComponent(token)}`;
+    const subject = `You are invited to join ${orgName.replace(/[\r\n]+/g, ' ').slice(0, 120)} on Semay`;
     const html = `
       <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px;">
         <h2 style="color: #10B981; margin-top: 0;">Workspace Invitation</h2>
-        <p>You have been invited to join <strong>${orgName}</strong> on Semay as a <strong>${role}</strong>.</p>
+        <p>You have been invited to join <strong>${this.escapeHtml(orgName)}</strong> on Semay as a <strong>${this.escapeHtml(role)}</strong>.</p>
         <p>Accept the invitation in your Settings page or use token:</p>
         <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 14px; text-align: center; margin: 16px 0;">
-          <code style="font-size: 14px; color: #0f172a;">${token}</code>
+          <code style="font-size: 14px; color: #0f172a;">${this.escapeHtml(token)}</code>
         </div>
         <p><a href="${acceptUrl}">${acceptUrl}</a></p>
       </div>
@@ -243,7 +272,7 @@ export class EmailService {
       process.env.SUPPORT_EMAIL ||
       process.env.EMAIL_FROM ||
       process.env.SMTP_USER ||
-      'support@semay.et';
+      'atoradepuda694@gmail.com';
     const subject = `[Semay Contact] ${payload.subject.trim()}`;
     const html = `
       <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px;">

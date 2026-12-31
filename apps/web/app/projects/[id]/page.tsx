@@ -31,15 +31,25 @@ import {
   Scale,
   X,
 } from "lucide-react";
-import { api, clearClientSessionStorage } from "../../../lib/api";
+import { api, clearClientSessionStorage, getApiErrorMessage } from "../../../lib/api";
+import { copyTextWithFallback, COPY_FAILED_MESSAGE } from "../../../components/console/clipboard";
 import { ConsoleShell } from "../../../components/console/ConsoleShell";
 import { useOrgRole } from "../../../hooks/useOrgRole";
 import { formatRelativeTime } from "../../../lib/format";
+import {
+  isValidHostname,
+  sslStatusLabel,
+  sslStatusTone,
+  SSL_TONE_CLASSES,
+  downloadTextFile,
+  PROJECT_NAME_RE,
+} from "../../../components/dashboard/shared";
 import { ProjectAnalyticsTab } from "../../../components/projects/ProjectAnalyticsTab";
 import { ProjectSpeedInsightsTab } from "../../../components/projects/ProjectSpeedInsightsTab";
 import { ProjectRuntimeLogsTab } from "../../../components/projects/ProjectRuntimeLogsTab";
 import { ProjectStorageTab } from "../../../components/projects/ProjectStorageTab";
 import { ProjectFirewallTab } from "../../../components/projects/ProjectFirewallTab";
+import { DeploymentProtectionPanel } from "./deployment-protection-panel";
 
 interface Deployment {
   id: string;
@@ -144,7 +154,7 @@ const PROJECT_SECTIONS: Array<{ id: TabKey; label: string }> = [
 
 function statusMeta(raw?: string) {
   const s = (raw ?? "").toUpperCase();
-  if (s === "READY" || s === "LIVE" || s === "ACTIVE") {
+  if (s === "READY" || s === "LIVE") {
     return {
       label: "LIVE",
       dot: "bg-[#10B981]",
@@ -186,6 +196,13 @@ function statusMeta(raw?: string) {
       badge: "border-[#EF4444]/35 bg-[#EF4444]/10 text-[#EF4444]",
     };
   }
+  if (s === "ACTIVE") {
+    return {
+      label: "NOT DEPLOYED",
+      dot: "bg-[var(--text-muted)]",
+      badge: "border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-muted)]",
+    };
+  }
   return {
     label: s || "IDLE",
     dot: "bg-[var(--text-muted)]",
@@ -204,6 +221,14 @@ export default function ProjectDashboard({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [activeTab, setActiveTab] = useState<TabKey>("overview");
+
+  // Deep links (e.g. GitHub commit-status target URLs) may carry ?tab=.
+  useEffect(() => {
+    const tab = new URLSearchParams(window.location.search).get("tab");
+    if (tab && PROJECT_SECTIONS.some((s) => s.id === tab)) {
+      setActiveTab(tab as TabKey);
+    }
+  }, []);
 
   const [redeploying, setRedeploying] = useState(false);
   const [redeployingVersionId, setRedeployingVersionId] = useState<string | null>(null);
@@ -260,6 +285,7 @@ export default function ProjectDashboard({
   const [redirectTargetInput, setRedirectTargetInput] = useState("");
   const [redirectStatusInput, setRedirectStatusInput] = useState<301 | 302>(301);
   const [savingRedirect, setSavingRedirect] = useState(false);
+  const [domainActionId, setDomainActionId] = useState<string | null>(null);
   const [actionMsg, setActionMsg] = useState("");
   const [newTagInput, setNewTagInput] = useState("");
   const [savingTag, setSavingTag] = useState(false);
@@ -275,10 +301,23 @@ export default function ProjectDashboard({
     architectureNotes?: string[];
   } | null>(null);
   const [uploadingZip, setUploadingZip] = useState(false);
+  const [depSearch, setDepSearch] = useState("");
+  const [depStatusFilter, setDepStatusFilter] = useState("ALL");
+  const [depEnvFilter, setDepEnvFilter] = useState("ALL");
+  const [depVisible, setDepVisible] = useState(15);
+  const [rotatingSecret, setRotatingSecret] = useState(false);
+  const [envSearch, setEnvSearch] = useState("");
+  const [bulkEnvText, setBulkEnvText] = useState("");
+  const [showBulkEnv, setShowBulkEnv] = useState(false);
+  const [importingEnv, setImportingEnv] = useState(false);
   const scalingInitializedRef = useRef(false);
   const settingsDirtyRef = useRef(false);
 
-  const webhookUrl = `${API_URL}/github/webhook`;
+  const webhookUrl = API_URL.startsWith("http")
+    ? `${API_URL}/github/webhook`
+    : typeof window !== "undefined"
+      ? `${window.location.origin}${API_URL}/github/webhook`
+      : `${API_URL}/github/webhook`;
 
   const fetchProject = useCallback(async () => {
     const user = localStorage.getItem("user");
@@ -318,7 +357,9 @@ export default function ProjectDashboard({
         .then((sRes) => {
           if (sRes.data) setScalingInfo(sRes.data);
         })
-        .catch(() => {});
+        .catch(() => {
+          setScalingInfo(null);
+        });
       const targetDep = selectedDeploymentIdRef.current
         ? proj?.deployments?.find((d) => d.id === selectedDeploymentIdRef.current)
         : proj?.deployments?.[0];
@@ -343,7 +384,9 @@ export default function ProjectDashboard({
               setLiveLogs(logRes.data.logs);
             }
           })
-          .catch(() => { });
+          .catch(() => {
+            setLiveLogs((prev) => prev || "Build logs could not be loaded — open Deployments and click Logs to retry.");
+          });
       }
     } catch (err: unknown) {
       const e = err as { response?: { status?: number; data?: { message?: string } } };
@@ -371,7 +414,9 @@ export default function ProjectDashboard({
           if (others.length > 0) setLinkTargetId(others[0].id);
         }
       })
-      .catch(() => { });
+      .catch((err) => {
+        setError((prev) => prev || getApiErrorMessage(err, "Could not load other projects for service linking."));
+      });
 
     api
       .get("/databases")
@@ -381,9 +426,13 @@ export default function ProjectDashboard({
           if (res.data.length > 0) setSelectedDbId(res.data[0].id);
         }
       })
-      .catch(() => { });
+      .catch((err) => {
+        setError((prev) => prev || getApiErrorMessage(err, "Could not load databases for attaching."));
+      });
 
-    const interval = setInterval(fetchProject, 5000);
+    const interval = setInterval(() => {
+      if (document.visibilityState === "visible") void fetchProject();
+    }, 5000);
     return () => clearInterval(interval);
   }, [resolvedParams.id, fetchProject]);
 
@@ -416,10 +465,13 @@ export default function ProjectDashboard({
     };
   }, [activeDeploymentId, fetchProject]);
 
-  const copyValue = (text: string, id: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedKey(id);
-    setTimeout(() => setCopiedKey(null), 2000);
+  const copyValue = async (text: string, id: string) => {
+    if (await copyTextWithFallback(text)) {
+      setCopiedKey(id);
+      setTimeout(() => setCopiedKey(null), 2000);
+    } else {
+      setError(COPY_FAILED_MESSAGE);
+    }
   };
 
   const handleSelectDeploymentLogs = async (dep: Deployment) => {
@@ -428,12 +480,18 @@ export default function ProjectDashboard({
     if (dep.buildLogs) {
       setLiveLogs(dep.buildLogs);
     } else {
+      setLiveLogs("Loading logs for this deployment…");
       try {
         const res = await api.get(`/deployments/${dep.id}/logs`);
-        if (typeof res.data?.logs === "string") {
-          setLiveLogs(res.data.logs);
-        }
-      } catch { }
+        setLiveLogs(
+          typeof res.data?.logs === "string" && res.data.logs
+            ? res.data.logs
+            : "No build logs recorded for this deployment.",
+        );
+      } catch (err) {
+        setLiveLogs("");
+        setError(getApiErrorMessage(err, "Could not load logs for that deployment."));
+      }
     }
   };
 
@@ -448,6 +506,7 @@ export default function ProjectDashboard({
 
   const handleCancelDeployment = async (depId: string) => {
     if (cancellingId) return;
+    if (!confirm("Cancel this deployment? The build will be stopped.")) return;
     setCancellingId(depId);
     setActionMsg("");
     try {
@@ -541,6 +600,7 @@ export default function ProjectDashboard({
 
   const handleStop = async () => {
     if (!project || stopping) return;
+    if (!confirm(`Stop ${project.name}? The live app will go offline until you start it again.`)) return;
     setStopping(true);
     setActionMsg("");
     try {
@@ -576,6 +636,22 @@ export default function ProjectDashboard({
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!project || savingSettings) return;
+    if (!settingName.trim()) {
+      setError("Service name cannot be empty.");
+      return;
+    }
+    if (!PROJECT_NAME_RE.test(settingName.trim())) {
+      setError("Service name becomes your subdomain: 2–63 lowercase letters, numbers, or hyphens.");
+      return;
+    }
+    if (!Number.isInteger(Number(settingPort)) || Number(settingPort) < 1 || Number(settingPort) > 65535) {
+      setError("Container port must be a whole number between 1 and 65535.");
+      return;
+    }
+    if (settingHealthCheckPath.trim() && !settingHealthCheckPath.trim().startsWith("/")) {
+      setError("Health check path must start with / (for example /health).");
+      return;
+    }
     setSavingSettings(true);
     setError("");
     setActionMsg("");
@@ -598,7 +674,7 @@ export default function ProjectDashboard({
         restartPolicy: settingRestartPolicy,
       });
       settingsDirtyRef.current = false;
-      setActionMsg("Application settings saved successfully.");
+      setActionMsg("Settings saved. Build, runtime, resource, and port changes apply on the next deployment — redeploy to apply them.");
       await fetchProject();
     } catch (err: unknown) {
       const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
@@ -611,6 +687,7 @@ export default function ProjectDashboard({
 
   const handleRollback = async (deploymentId: string) => {
     if (rollingBackId) return;
+    if (!confirm("Roll production back to this deployment? The current live version will be replaced.")) return;
     setRollingBackId(deploymentId);
     try {
       await api.post(`/deployments/${deploymentId}/rollback`, {});
@@ -630,7 +707,11 @@ export default function ProjectDashboard({
     const confirmName = prompt(
       `Permanently delete '${project.name}'? Type "${project.name}" to confirm:`,
     );
-    if (confirmName !== project.name) return;
+    if (confirmName === null) return;
+    if (confirmName !== project.name) {
+      setError(`Project not deleted — you typed "${confirmName}", not "${project.name}".`);
+      return;
+    }
     setDeletingProject(true);
     try {
       await api.delete(`/projects/${project.id}`);
@@ -645,17 +726,31 @@ export default function ProjectDashboard({
 
   const handleAddEnvVar = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newEnvKey.trim() || !newEnvVal.trim() || !project) return;
+    if (!project) return;
+    if (!newEnvKey.trim()) {
+      setError("Enter an env var key. The value may be empty.");
+      return;
+    }
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(newEnvKey.trim())) {
+      setError("Env var keys must start with a letter or underscore and contain only letters, numbers and underscores.");
+      return;
+    }
+    setError("");
     setSavingEnv(true);
     try {
-      await api.post(`/projects/${project.id}/env`, {
+      const res = await api.post(`/projects/${project.id}/env`, {
         key: newEnvKey.trim(),
-        value: newEnvVal.trim(),
+        value: newEnvVal,
         isSecret: true,
         environment: newEnvEnv,
       });
       setNewEnvKey("");
       setNewEnvVal("");
+      const warnings: string[] = Array.isArray(res.data?.warnings) ? res.data.warnings : [];
+      setActionMsg(
+        `Saved ${newEnvKey.trim()} — it applies on the next deployment, not to the running container.` +
+          (warnings.length > 0 ? ` ${warnings.join(" ")}` : ""),
+      );
       await fetchProject();
     } catch (err: unknown) {
       const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
@@ -664,6 +759,79 @@ export default function ProjectDashboard({
     } finally {
       setSavingEnv(false);
     }
+  };
+
+  const handleBulkEnvImport = async () => {
+    if (!project || importingEnv) return;
+    const entries: Array<{ key: string; value: string }> = [];
+    const badLines: string[] = [];
+    for (const rawLine of bulkEnvText.split("\n")) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith("#")) continue;
+      const eq = line.indexOf("=");
+      if (eq <= 0) {
+        badLines.push(line.slice(0, 40));
+        continue;
+      }
+      const key = line.slice(0, eq).trim().replace(/^export\s+/, "");
+      let value = line.slice(eq + 1).trim();
+      if (
+        (value.startsWith('"') && value.endsWith('"')) ||
+        (value.startsWith("'") && value.endsWith("'"))
+      ) {
+        value = value.slice(1, -1);
+      }
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
+        badLines.push(line.slice(0, 40));
+        continue;
+      }
+      entries.push({ key, value });
+    }
+    if (entries.length === 0) {
+      setError("No valid KEY=value lines found. Paste .env contents, one variable per line.");
+      return;
+    }
+    if (
+      !confirm(
+        `Import ${entries.length} env var${entries.length === 1 ? "" : "s"} into ${newEnvEnv} scope? Existing keys with the same name and scope will be overwritten.`,
+      )
+    ) {
+      return;
+    }
+    setImportingEnv(true);
+    setError("");
+    const failures: string[] = [];
+    for (const entry of entries) {
+      try {
+        await api.post(`/projects/${project.id}/env`, {
+          key: entry.key,
+          value: entry.value,
+          isSecret: true,
+          environment: newEnvEnv,
+        });
+      } catch (err: unknown) {
+        failures.push(`${entry.key} (${getApiErrorMessage(err, "failed")})`);
+      }
+    }
+    setImportingEnv(false);
+    if (failures.length > 0 || badLines.length > 0) {
+      setError(
+        [
+          failures.length ? `Failed: ${failures.join("; ")}` : "",
+          badLines.length ? `Skipped invalid lines: ${badLines.join(", ")}` : "",
+        ]
+          .filter(Boolean)
+          .join(" "),
+      );
+    }
+    if (failures.length < entries.length) {
+      setActionMsg(
+        `Imported ${entries.length - failures.length} env var(s) — they apply on the next deployment.`,
+      );
+      setBulkEnvText("");
+      setShowBulkEnv(false);
+    }
+    await fetchProject();
   };
 
   const handleDeleteEnvVar = async (key: string, environment?: string) => {
@@ -705,11 +873,18 @@ export default function ProjectDashboard({
   const handleAddDomain = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!project || !newDomain.trim()) return;
+    const candidate = newDomain.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/$/, "");
+    if (!isValidHostname(candidate)) {
+      setError(`"${newDomain.trim()}" is not a valid hostname. Use e.g. api.your-domain.example (no scheme, path, or port).`);
+      return;
+    }
     setAddingDomain(true);
+    setError("");
     try {
       await api.post(`/domains/project/${project.id}`, {
-        domain: newDomain.trim().toLowerCase(),
+        domain: candidate,
       });
+      setActionMsg(`Added '${candidate}'. Add the DNS records below, then Verify DNS.`);
       setNewDomain("");
       await fetchProject();
     } catch (err: unknown) {
@@ -782,6 +957,14 @@ export default function ProjectDashboard({
   const handleScaleProject = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!project || scalingBusy) return;
+    if (scalingMin > scalingMax) {
+      setError("Min replicas cannot be greater than max replicas.");
+      return;
+    }
+    if (scalingTarget < scalingMin || scalingTarget > scalingMax) {
+      setError(`Desired replicas (${scalingTarget}) must be between min (${scalingMin}) and max (${scalingMax}).`);
+      return;
+    }
     setScalingBusy(true);
     setError("");
     setActionMsg("");
@@ -808,6 +991,15 @@ export default function ProjectDashboard({
 
   const handleArchiveRedeploy = async (file: File | null) => {
     if (!project || !file || uploadingZip) return;
+    if (!/\.zip$/i.test(file.name)) {
+      setError("Only .zip archives can be deployed this way.");
+      return;
+    }
+    if (file.size > 100 * 1024 * 1024) {
+      setError("That archive is larger than 100 MB.");
+      return;
+    }
+    if (!confirm(`Deploy ${file.name} over the current production version?`)) return;
     setUploadingZip(true);
     setError("");
     setActionMsg("");
@@ -829,6 +1021,29 @@ export default function ProjectDashboard({
     }
   };
 
+  const handleRotateWebhookSecret = async () => {
+    if (!project || rotatingSecret) return;
+    if (
+      !confirm(
+        "Rotate the webhook secret? The old secret stops working immediately — update it in your GitHub webhook settings or auto-deploy will fail.",
+      )
+    ) {
+      return;
+    }
+    setRotatingSecret(true);
+    setError("");
+    try {
+      await api.post(`/projects/${project.id}/webhook-secret/rotate`);
+      setShowWebhookSecret(true);
+      setActionMsg("Webhook secret rotated. Copy the new secret into your GitHub webhook settings now.");
+      await fetchProject();
+    } catch (err: unknown) {
+      setError(getApiErrorMessage(err, "Failed to rotate webhook secret."));
+    } finally {
+      setRotatingSecret(false);
+    }
+  };
+
   const latestDeploy = project?.deployments?.[0];
   const effectiveStatus =
     project?.archivedAt || (project?.status || "").toUpperCase() === "ARCHIVED"
@@ -837,15 +1052,19 @@ export default function ProjectDashboard({
         ? "STOPPED"
         : (latestDeploy?.status ?? project?.status);
   const st = statusMeta(effectiveStatus);
-  const baseDomain = process.env.NEXT_PUBLIC_APP_BASE_DOMAIN;
-  const projectSlug = project ? project.name.toLowerCase().replace(/[^a-z0-9-]/g, "-") : "";
-  const liveUrl =
-    latestDeploy?.url ||
-    (project
-      ? baseDomain
-        ? `https://${projectSlug}.${baseDomain}`
-        : `http://${projectSlug}.localhost:8080`
-      : "");
+  // Production URL = latest READY production deployment only. A failed,
+  // queued, or preview deployment's URL is not the live app.
+  const productionDeploy = project?.deployments?.find(
+    (d) =>
+      (d.status || "").toUpperCase() === "READY" &&
+      (d.environment || "PRODUCTION").toUpperCase() === "PRODUCTION",
+  );
+  const liveUrl = productionDeploy?.url || "";
+  const isLive =
+    Boolean(liveUrl) &&
+    effectiveStatus !== "STOPPED" &&
+    effectiveStatus !== "ARCHIVED" &&
+    (latestDeploy?.status || "").toUpperCase() !== "ERROR";
 
   return (
     <ConsoleShell
@@ -872,12 +1091,21 @@ export default function ProjectDashboard({
           <p className="font-mono text-xs text-rose-400">
             {error || "Project not found."}
           </p>
-          <Link
-            href="/dashboard"
-            className="inline-flex h-9 px-4 rounded-md semay-btn-secondary items-center text-xs font-mono"
-          >
-            &larr; Back to Overview
-          </Link>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => { setLoading(true); setError(""); void fetchProject(); }}
+              className="inline-flex min-h-10 px-4 rounded-md semay-btn-primary items-center text-xs font-semibold cursor-pointer"
+            >
+              Retry
+            </button>
+            <Link
+              href="/projects"
+              className="inline-flex min-h-10 px-4 rounded-md semay-btn-secondary items-center text-xs font-mono"
+            >
+              &larr; Back to Projects
+            </Link>
+          </div>
         </div>
       ) : (
         <div className="space-y-8">
@@ -886,21 +1114,21 @@ export default function ProjectDashboard({
             <div className="space-y-2">
               <div className="flex flex-wrap items-center gap-2.5">
                 <span
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border font-mono text-[11px] ${st.badge}`}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border font-mono text-xs ${st.badge}`}
                 >
                   <span className={`w-1.5 h-1.5 rounded-full ${st.dot}`} />
                   <span>{st.label}</span>
                 </span>
-                <span className="font-mono text-[11px] px-2 py-0.5 rounded-md border border-[var(--border-hairline)] text-[var(--text-muted)]">
+                <span className="font-mono text-xs px-2 py-0.5 rounded-md border border-[var(--border-hairline)] text-[var(--text-muted)]">
                   {project.appType || "BACKEND"} · {project.framework}
                 </span>
                 {project.port && (
-                  <span className="font-mono text-[11px] px-2 py-0.5 rounded-md border border-[var(--border-hairline)] text-[var(--text-muted)]">
+                  <span className="font-mono text-xs px-2 py-0.5 rounded-md border border-[var(--border-hairline)] text-[var(--text-muted)]">
                     Port: {project.port}
                   </span>
                 )}
                 {project.healthCheckPath && project.healthCheckPath !== "/" && (
-                  <span className="font-mono text-[11px] px-2 py-0.5 rounded-md border border-[var(--border-hairline)] text-[var(--text-muted)]">
+                  <span className="font-mono text-xs px-2 py-0.5 rounded-md border border-[var(--border-hairline)] text-[var(--text-muted)]">
                     Health: {project.healthCheckPath}
                   </span>
                 )}
@@ -916,20 +1144,30 @@ export default function ProjectDashboard({
                 {project.name}
               </h1>
 
-              <a
-                href={liveUrl.startsWith("http") ? liveUrl : `https://${liveUrl}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 font-mono text-xs text-[#10B981] hover:underline"
-              >
-                <span>{liveUrl}</span>
-                <ExternalLink className="w-3 h-3" />
-              </a>
+              {liveUrl ? (
+                <a
+                  href={liveUrl.startsWith("http") ? liveUrl : `https://${liveUrl}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 min-h-10 font-mono text-xs text-[#10B981] hover:underline break-all"
+                >
+                  <span>{liveUrl}</span>
+                  <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                </a>
+              ) : (
+                <p className="font-mono text-xs text-[var(--text-muted)]">
+                  No live URL yet — deploy this project to get one.
+                </p>
+              )}
             </div>
 
             {canMutate ? (
               <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-                {project.status === "STOPPED" ? (
+                {project.archivedAt ? (
+                  <span className="font-mono text-xs text-amber-400">
+                    Archived — unarchive to deploy or run this project.
+                  </span>
+                ) : project.status === "STOPPED" ? (
                   <button
                     type="button"
                     onClick={handleStart}
@@ -974,6 +1212,7 @@ export default function ProjectDashboard({
                       </button>
                     )}
 
+                    {(project.containerId || (project.containerIds?.length ?? 0) > 0) && (
                     <button
                       type="button"
                       onClick={handleRestart}
@@ -983,7 +1222,9 @@ export default function ProjectDashboard({
                       <RotateCw className={`w-3.5 h-3.5 ${restarting ? "animate-spin" : ""}`} />
                       <span>{restarting ? "Restarting..." : "Restart"}</span>
                     </button>
+                    )}
 
+                    {(project.containerId || (project.containerIds?.length ?? 0) > 0) && (
                     <button
                       type="button"
                       onClick={handleStop}
@@ -993,6 +1234,7 @@ export default function ProjectDashboard({
                       <Power className="w-3.5 h-3.5" />
                       <span>{stopping ? "Stopping..." : "Stop"}</span>
                     </button>
+                    )}
                   </>
                 )}
 
@@ -1007,16 +1249,18 @@ export default function ProjectDashboard({
                 </button>
               </div>
             ) : (
-              <span className="font-mono text-[11px] px-2.5 py-1 rounded border border-[var(--border-hairline)] text-[var(--text-muted)] shrink-0">
+              <span className="font-mono text-xs px-2.5 py-1 rounded border border-[var(--border-hairline)] text-[var(--text-muted)] shrink-0">
                 Viewer (Read-Only)
               </span>
             )}
           </section>
 
           {error && (
-            <div className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-400 flex items-center gap-2.5">
+            <div role="alert" className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-400 flex flex-wrap items-center gap-2.5">
               <AlertCircle className="w-4 h-4 shrink-0" />
               <span>{error}</span>
+              <button type="button" onClick={() => { setError(""); void fetchProject(); }} className="underline font-semibold cursor-pointer min-h-10 px-2">Retry</button>
+              <button type="button" onClick={() => setError("")} className="underline cursor-pointer min-h-10 px-2">Dismiss</button>
             </div>
           )}
 
@@ -1033,7 +1277,7 @@ export default function ProjectDashboard({
                   type="button"
                   disabled={archiving}
                   onClick={handleToggleArchive}
-                  className="h-8 px-3 rounded-md border border-amber-400/50 bg-amber-500/20 text-amber-200 font-mono text-xs cursor-pointer hover:bg-amber-500/30 disabled:opacity-50"
+                  className="min-h-10 px-3 rounded-md border border-amber-400/50 bg-amber-500/20 text-amber-200 font-mono text-xs cursor-pointer hover:bg-amber-500/30 disabled:opacity-50"
                 >
                   {archiving ? "Restoring..." : "Unarchive Project"}
                 </button>
@@ -1042,7 +1286,7 @@ export default function ProjectDashboard({
           )}
 
           {actionMsg && (
-            <div className="rounded-md border border-[#10B981]/35 bg-[#10B981]/10 px-4 py-3 text-xs font-mono text-[#10B981]">
+            <div role="status" className="rounded-md border border-[#10B981]/35 bg-[#10B981]/10 px-4 py-3 text-xs font-mono text-[#10B981]">
               {actionMsg}
             </div>
           )}
@@ -1086,40 +1330,63 @@ export default function ProjectDashboard({
 
                 <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="min-w-0 space-y-1">
-                    <p className="text-[11px] font-medium text-[var(--text-muted)]">
+                    <p className="text-xs font-medium text-[var(--text-muted)]">
                       Active Production URL
                     </p>
+                    {liveUrl ? (
+                      <a
+                        href={liveUrl.startsWith("http") ? liveUrl : `https://${liveUrl}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="block break-all font-mono text-sm text-[#10B981] hover:underline"
+                      >
+                        {liveUrl}
+                      </a>
+                    ) : (
+                      <p className="font-mono text-sm text-[var(--text-muted)]">
+                        Not deployed yet — no URL assigned.
+                      </p>
+                    )}
+                  </div>
+                  {liveUrl && (
                     <a
-                      href={liveUrl}
+                      href={liveUrl.startsWith("http") ? liveUrl : `https://${liveUrl}`}
                       target="_blank"
                       rel="noreferrer"
-                      className="block truncate font-mono text-sm text-[#0EA5E9] hover:underline"
+                      className="inline-flex items-center gap-1.5 min-h-10 px-3 rounded-md semay-btn-primary text-xs font-semibold shrink-0"
                     >
-                      {liveUrl}
+                      <span>Visit Live App</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
                     </a>
-                  </div>
-                  <a
-                    href={liveUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md semay-btn-primary text-xs font-semibold shrink-0"
-                  >
-                    <span>Visit Live App</span>
-                    <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2 border-t border-[var(--border-hairline)] text-xs">
                   <div>
                     <p className="text-[var(--text-muted)]">Git Repository</p>
-                    <p className="mt-1 font-mono text-[var(--text-primary)] truncate">
-                      {project.gitRepoUrl || "Manual / Template"}
-                    </p>
+                    {project.repositoryUrl ? (
+                      <a
+                        href={project.repositoryUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="mt-1 block font-mono text-[#10B981] hover:underline truncate"
+                      >
+                        {project.repositoryUrl.replace(/^https:\/\/(www\.)?github\.com\//, "")}
+                      </a>
+                    ) : (
+                      <p className="mt-1 font-mono text-[var(--text-primary)] truncate">
+                        {project.sourceType === "ARCHIVE"
+                          ? "ZIP archive upload"
+                          : project.sourceType === "TEMPLATE"
+                            ? "Starter template"
+                            : "No repository linked"}
+                      </p>
+                    )}
                   </div>
                   <div>
                     <p className="text-[var(--text-muted)]">Branch</p>
                     <p className="mt-1 font-mono text-[var(--text-primary)]">
-                      {project.branch || "main"}
+                      {project.branch || "—"}
                     </p>
                   </div>
                   <div>
@@ -1132,12 +1399,18 @@ export default function ProjectDashboard({
 
                 <div className="pt-3 border-t border-[var(--border-hairline)] space-y-2.5">
                   <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-mono uppercase tracking-wider text-[var(--text-muted)] inline-flex items-center gap-1.5">
-                      <Tag className="w-3.5 h-3.5 text-[#0EA5E9]" />
+                    <span className="text-xs font-mono uppercase tracking-wider text-[var(--text-muted)] inline-flex items-center gap-1.5">
+                      <Tag className="w-3.5 h-3.5 text-[#10B981]" />
                       Project Tags
                     </span>
-                    <span className="font-mono text-[10px] text-[var(--text-muted)]">
-                      {project.sourceType === "ARCHIVE" ? "Source: ZIP Archive" : "Source: Git"}
+                    <span className="font-mono text-xs text-[var(--text-muted)]">
+                      {project.sourceType === "ARCHIVE"
+                        ? "Source: ZIP Archive"
+                        : project.sourceType === "TEMPLATE"
+                          ? "Source: Starter template"
+                          : project.repositoryUrl
+                            ? "Source: Git"
+                            : "Source: —"}
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -1147,14 +1420,14 @@ export default function ProjectDashboard({
                       (project.tags || []).map((t) => (
                         <span
                           key={t}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-[11px] text-[var(--text-primary)]"
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
                         >
                           <span>#{t}</span>
                           {canMutate && (
                             <button
                               type="button"
                               onClick={() => void handleRemoveTag(t)}
-                              className="text-[var(--text-muted)] hover:text-rose-400 cursor-pointer"
+                              className="text-[var(--text-muted)] hover:text-rose-400 cursor-pointer min-w-8 min-h-8 inline-flex items-center justify-center"
                               aria-label={`Remove tag ${t}`}
                             >
                               <X className="w-3 h-3" />
@@ -1176,7 +1449,7 @@ export default function ProjectDashboard({
                       <button
                         type="submit"
                         disabled={savingTag || !newTagInput.trim()}
-                        className="h-8 px-3 rounded-md semay-btn-secondary text-xs font-mono cursor-pointer disabled:opacity-50"
+                        className="min-h-10 px-3 rounded-md semay-btn-secondary text-xs font-mono cursor-pointer disabled:opacity-50"
                       >
                         {savingTag ? "..." : "Add Tag"}
                       </button>
@@ -1196,7 +1469,7 @@ export default function ProjectDashboard({
                       <p className="mt-0.5 font-medium text-[var(--text-primary)]">
                         {latestDeploy.commitMessage || "Manual deployment"}
                       </p>
-                      <p className="font-mono text-[11px] text-[var(--text-muted)]">
+                      <p className="font-mono text-xs text-[var(--text-muted)]">
                         {latestDeploy.commitHash?.slice(0, 7) || latestDeploy.id.slice(0, 8)}
                       </p>
                     </div>
@@ -1214,14 +1487,14 @@ export default function ProjectDashboard({
                       <button
                         type="button"
                         onClick={() => setActiveTab("deployments")}
-                        className="h-8 px-3 rounded-md semay-btn-secondary text-xs font-medium cursor-pointer"
+                        className="min-h-10 px-3 rounded-md semay-btn-secondary text-xs font-medium cursor-pointer"
                       >
                         View Build Logs
                       </button>
                       <button
                         type="button"
                         onClick={() => setActiveTab("logs")}
-                        className="h-8 px-3 rounded-md semay-btn-secondary text-xs font-medium cursor-pointer"
+                        className="min-h-10 px-3 rounded-md semay-btn-secondary text-xs font-medium cursor-pointer"
                       >
                         Runtime Logs
                       </button>
@@ -1243,7 +1516,8 @@ export default function ProjectDashboard({
                       <span>Horizontal Scaling &amp; Load Balancing</span>
                     </h3>
                     <p className="text-xs text-[var(--text-muted)] mt-0.5">
-                      Multi-replica Docker containers with Caddy {scalingInfo?.loadBalancer?.policy || "round_robin"} balancing and HTTP health probes.
+                      Multi-replica Docker containers with Caddy load balancing and HTTP health probes.
+                      {!scalingInfo && " Live replica health is unavailable right now; counts below come from the project record."}
                     </p>
                   </div>
                   <span className="font-mono text-xs px-2.5 py-1 rounded border border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]">
@@ -1253,25 +1527,25 @@ export default function ProjectDashboard({
 
                 <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
                   <div className="rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3">
-                    <p className="text-[var(--text-muted)] font-mono text-[10px] uppercase">Per-Replica Quota</p>
+                    <p className="text-[var(--text-muted)] font-mono text-xs uppercase">Per-Replica Quota</p>
                     <p className="mt-1 font-mono text-[var(--text-primary)] font-semibold">
                       {project.cpuLimit ?? 0.5} vCPU · {project.memoryLimitMb ?? 512} MB
                     </p>
                   </div>
                   <div className="rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3">
-                    <p className="text-[var(--text-muted)] font-mono text-[10px] uppercase">Total Allocated</p>
+                    <p className="text-[var(--text-muted)] font-mono text-xs uppercase">Total Allocated</p>
                     <p className="mt-1 font-mono text-[var(--text-primary)] font-semibold">
                       {Math.round((project.cpuLimit ?? 0.5) * (project.replicas ?? 1) * 100) / 100} vCPU · {(project.memoryLimitMb ?? 512) * (project.replicas ?? 1)} MB
                     </p>
                   </div>
                   <div className="rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3">
-                    <p className="text-[var(--text-muted)] font-mono text-[10px] uppercase">Load Balancer</p>
+                    <p className="text-[var(--text-muted)] font-mono text-xs uppercase">Load Balancer</p>
                     <p className="mt-1 font-mono text-[var(--text-primary)] font-semibold">
                       {scalingInfo?.loadBalancer?.provider || "Caddy"} ({scalingInfo?.loadBalancer?.policy || "single"})
                     </p>
                   </div>
                   <div className="rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3">
-                    <p className="text-[var(--text-muted)] font-mono text-[10px] uppercase">Replica Bounds</p>
+                    <p className="text-[var(--text-muted)] font-mono text-xs uppercase">Replica Bounds</p>
                     <p className="mt-1 font-mono text-[var(--text-primary)] font-semibold">
                       Min {project.minReplicas ?? 1} · Max {project.maxReplicas ?? 5}
                     </p>
@@ -1281,7 +1555,7 @@ export default function ProjectDashboard({
                 {canMutate && !project.archivedAt && (
                   <form onSubmit={handleScaleProject} className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end pt-2 border-t border-[var(--border-hairline)]">
                     <div className="space-y-1">
-                      <label className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                      <label className="block font-mono text-xs uppercase text-[var(--text-muted)]">
                         Desired Replicas
                       </label>
                       <input
@@ -1294,7 +1568,7 @@ export default function ProjectDashboard({
                       />
                     </div>
                     <div className="space-y-1">
-                      <label className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                      <label className="block font-mono text-xs uppercase text-[var(--text-muted)]">
                         Min Replicas
                       </label>
                       <input
@@ -1307,7 +1581,7 @@ export default function ProjectDashboard({
                       />
                     </div>
                     <div className="space-y-1">
-                      <label className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                      <label className="block font-mono text-xs uppercase text-[var(--text-muted)]">
                         Max Replicas
                       </label>
                       <input
@@ -1334,7 +1608,7 @@ export default function ProjectDashboard({
                     {scalingInfo.instances.map((inst) => (
                       <span
                         key={inst.containerId}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded border font-mono text-[11px] ${
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded border font-mono text-xs ${
                           inst.running
                             ? "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]"
                             : "border-rose-500/35 bg-rose-500/10 text-rose-400"
@@ -1354,15 +1628,22 @@ export default function ProjectDashboard({
           {/* Tab 1: Deployments & Live Logs */}
           {activeTab === "deployments" && (
             <div className="space-y-8">
+              <DeploymentProtectionPanel projectId={project.id} canMutate={canMutate} />
+              <p className="text-xs text-[var(--text-muted)] -mt-4">
+                Pull requests from the connected GitHub repository get an automatic preview
+                deployment, a commit status, and a PR comment with the preview link (posted with
+                the project owner&apos;s linked GitHub account). Fork PRs are never auto-deployed.
+                Previews are removed when the PR closes and expire after 7 days without a redeploy.
+              </p>
               {canMutate && !project.archivedAt && (
                 <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h3 className="font-display text-sm font-semibold text-[var(--text-primary)] inline-flex items-center gap-2">
-                      <Upload className="w-4 h-4 text-[#0EA5E9]" />
+                      <Upload className="w-4 h-4 text-[#10B981]" />
                       <span>Deploy New ZIP Archive Bundle</span>
                     </h3>
                     <p className="text-xs text-[var(--text-muted)]">
-                      Upload a validated .zip build source to trigger a zero-downtime deployment through the pipeline.
+                      Upload a validated .zip build source to trigger a deployment through the pipeline.
                     </p>
                   </div>
                   <label className="h-9 px-3.5 rounded-md semay-btn-secondary inline-flex items-center gap-2 text-xs font-mono cursor-pointer">
@@ -1381,17 +1662,17 @@ export default function ProjectDashboard({
 
               {/* Live Build Console */}
               <div className="rounded-md border border-[var(--border-hairline)] bg-[#070709] text-[#FAFAF9] overflow-hidden">
-                <div className="px-4 py-2.5 border-b border-white/10 flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-[#94A3B8]">
+                <div className="px-4 py-2.5 border-b border-white/10 flex flex-wrap items-center justify-between gap-2 font-mono text-xs text-[#94A3B8]">
                   <div className="flex items-center gap-2">
                     <Terminal className="w-3.5 h-3.5 text-[#10B981]" />
                     <span className="text-[var(--text-primary)] font-medium">
                       {selectedDeploymentId && selectedDeploymentId !== latestDeploymentId
-                        ? `Deployment ${selectedDeploymentId.slice(0, 8)} Logs`
-                        : "Live Build & Runtime Stream"}
+                        ? `Deployment ${selectedDeploymentId.slice(0, 8)} build logs`
+                        : "Latest deployment build logs"}
                     </span>
                     {activeDeployment && (
                       <span
-                        className={`px-2 py-0.5 rounded text-[10px] font-mono border ${activeDeployment.environment === "PREVIEW"
+                        className={`px-2 py-0.5 rounded text-xs font-mono border ${activeDeployment.environment === "PREVIEW"
                           ? "border-purple-500/35 bg-[#10B981]/10 text-[#10B981]"
                           : "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]"
                           }`}
@@ -1406,23 +1687,44 @@ export default function ProjectDashboard({
                       <button
                         type="button"
                         onClick={handleSwitchToLatest}
-                        className="px-2 py-1 rounded border border-white/20 text-[10px] text-zinc-300 hover:text-white hover:border-white/40 cursor-pointer"
+                        className="px-2 py-1 rounded border border-white/20 text-xs text-zinc-300 hover:text-white hover:border-white/40 cursor-pointer"
                       >
                         Switch to Latest
                       </button>
                     )}
-                    {(activeDeployment?.status === "BUILDING" || activeDeployment?.status === "QUEUED") && (
+                    {canMutate && (activeDeployment?.status === "BUILDING" || activeDeployment?.status === "QUEUED") && (
                       <button
                         type="button"
                         onClick={() => handleCancelDeployment(activeDeployment.id)}
                         disabled={cancellingId === activeDeployment.id}
-                        className="px-2 py-1 rounded border border-rose-500/40 bg-rose-500/20 text-[10px] text-rose-300 hover:bg-rose-500/30 cursor-pointer inline-flex items-center gap-1"
+                        className="px-2 py-1 rounded border border-rose-500/40 bg-rose-500/20 text-xs text-rose-300 hover:bg-rose-500/30 cursor-pointer inline-flex items-center gap-1"
                       >
                         <XCircle className="w-3 h-3" />
                         <span>{cancellingId === activeDeployment.id ? "Cancelling..." : "Cancel"}</span>
                       </button>
                     )}
                     <span>{activeDeployment ? `ID: ${activeDeployment.id.slice(0, 8)}` : "No deployments"}</span>
+                    <button
+                      type="button"
+                      disabled={!liveLogs}
+                      onClick={() => void copyValue(liveLogs, "build-logs")}
+                      className="px-2 py-1 rounded border border-white/20 text-xs text-zinc-300 hover:text-white cursor-pointer disabled:opacity-50"
+                    >
+                      {copiedKey === "build-logs" ? "Copied" : "Copy logs"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!liveLogs}
+                      onClick={() =>
+                        downloadTextFile(
+                          `build-logs-${(activeDeployment?.id || "latest").slice(0, 8)}.log`,
+                          liveLogs,
+                        )
+                      }
+                      className="px-2 py-1 rounded border border-white/20 text-xs text-zinc-300 hover:text-white cursor-pointer disabled:opacity-50"
+                    >
+                      Download
+                    </button>
                   </div>
                 </div>
                 <pre className="p-4 font-mono text-xs leading-relaxed max-h-80 overflow-y-auto whitespace-pre-wrap text-[#E2E8F0]">
@@ -1437,18 +1739,81 @@ export default function ProjectDashboard({
                     <History className="w-4 h-4 text-[var(--text-muted)]" />
                     <span>Deployment History ({project.deployments.length})</span>
                   </h2>
-                  <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                  <span className="font-mono text-xs text-[var(--text-muted)]">
                     Each version retains its own commit, logs, duration, status, and URL
                   </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    value={depSearch}
+                    onChange={(e) => setDepSearch(e.target.value)}
+                    placeholder="Search commit, branch, hash..."
+                    aria-label="Search deployments"
+                    className="h-10 w-full sm:w-64 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[#10B981]"
+                  />
+                  <label className="sr-only" htmlFor="proj-dep-status">Deployment status filter</label>
+                  <select id="proj-dep-status" value={depStatusFilter} onChange={(e) => setDepStatusFilter(e.target.value)}
+                    className="h-10 px-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)] cursor-pointer">
+                    <option value="ALL">All statuses</option>
+                    <option value="READY">Live (READY)</option>
+                    <option value="BUILDING">Building</option>
+                    <option value="QUEUED">Queued</option>
+                    <option value="ERROR">Failed</option>
+                    <option value="CANCELLED">Cancelled</option>
+                  </select>
+                  <label className="sr-only" htmlFor="proj-dep-env">Deployment environment filter</label>
+                  <select id="proj-dep-env" value={depEnvFilter} onChange={(e) => setDepEnvFilter(e.target.value)}
+                    className="h-10 px-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)] cursor-pointer">
+                    <option value="ALL">All environments</option>
+                    <option value="PRODUCTION">Production</option>
+                    <option value="PREVIEW">Preview</option>
+                  </select>
                 </div>
 
                 {project.deployments.length === 0 ? (
                   <p className="font-mono text-xs text-[var(--text-muted)]">
-                    No deployments recorded yet.
+                    No deployments recorded yet. Use Redeploy above to queue the first build.
                   </p>
-                ) : (
+                ) : (() => {
+                  const q = depSearch.trim().toLowerCase();
+                  const filteredDeps = project.deployments.filter((dep) => {
+                    if (depStatusFilter !== "ALL") {
+                      const raw = (dep.status || "").toUpperCase();
+                      const match =
+                        depStatusFilter === "ERROR"
+                          ? raw === "ERROR" || raw === "FAILED"
+                          : raw === depStatusFilter;
+                      if (!match) return false;
+                    }
+                    if (
+                      depEnvFilter !== "ALL" &&
+                      (dep.environment || "PRODUCTION").toUpperCase() !== depEnvFilter
+                    ) {
+                      return false;
+                    }
+                    if (!q) return true;
+                    return [dep.commitMessage, dep.commitHash, dep.branch, dep.id]
+                      .filter(Boolean)
+                      .join(" ")
+                      .toLowerCase()
+                      .includes(q);
+                  });
+                  if (filteredDeps.length === 0) {
+                    return (
+                      <p className="font-mono text-xs text-[var(--text-muted)]">
+                        No deployments match the current filters.{" "}
+                        <button type="button" className="underline text-[#10B981] cursor-pointer"
+                          onClick={() => { setDepSearch(""); setDepStatusFilter("ALL"); setDepEnvFilter("ALL"); }}>
+                          Clear filters
+                        </button>
+                      </p>
+                    );
+                  }
+                  return (
                   <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] divide-y divide-[var(--border-hairline)]">
-                    {project.deployments.map((dep, idx) => {
+                    {filteredDeps.slice(0, depVisible).map((dep) => {
+                      const idx = project.deployments.findIndex((d) => d.id === dep.id);
                       const dst = statusMeta(dep.status);
                       const isPreview = dep.environment === "PREVIEW";
                       const isBuilding = dep.status === "BUILDING" || dep.status === "QUEUED";
@@ -1460,14 +1825,14 @@ export default function ProjectDashboard({
                           <div className="space-y-1.5 min-w-0">
                             <div className="flex flex-wrap items-center gap-2">
                               <span
-                                className={`inline-flex items-center gap-1.5 font-mono text-[11px] px-2 py-0.5 rounded border ${dst.badge}`}
+                                className={`inline-flex items-center gap-1.5 font-mono text-xs px-2 py-0.5 rounded border ${dst.badge}`}
                               >
                                 <span className={`w-1.5 h-1.5 rounded-full ${dst.dot}`} />
                                 <span>{dst.label}</span>
                               </span>
 
                               <span
-                                className={`font-mono text-[10px] px-2 py-0.5 rounded border ${isPreview
+                                className={`font-mono text-xs px-2 py-0.5 rounded border ${isPreview
                                   ? "border-purple-500/35 bg-[#10B981]/10 text-[#10B981]"
                                   : "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]"
                                   }`}
@@ -1481,24 +1846,24 @@ export default function ProjectDashboard({
                             </div>
 
                             {(dep.status === "ERROR" || dep.status === "FAILED") && dep.failureReason && (
-                              <p className="font-mono text-[11px] text-rose-400 bg-rose-500/10 border border-rose-500/25 rounded px-2.5 py-1 inline-block">
+                              <p className="font-mono text-xs text-rose-400 bg-rose-500/10 border border-rose-500/25 rounded px-2.5 py-1 inline-block">
                                 {dep.failureReason}
                               </p>
                             )}
 
-                            <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-[var(--text-muted)]">
+                            <div className="flex flex-wrap items-center gap-3 font-mono text-xs text-[var(--text-muted)]">
                               <span className="inline-flex items-center gap-1">
                                 <GitBranch className="w-3 h-3" />
-                                {dep.branch || "main"}
+                                {dep.branch || "—"}
                               </span>
                               {dep.commitHash && (
-                                <span className="bg-[var(--bg-elevated)] px-1.5 py-0.5 rounded text-[10px]">
+                                <span className="bg-[var(--bg-elevated)] px-1.5 py-0.5 rounded text-xs">
                                   {dep.commitHash.slice(0, 7)}
                                 </span>
                               )}
                               {dep.duration && <span>{dep.duration}s</span>}
                               <span>{new Date(dep.createdAt).toLocaleString()}</span>
-                              {dep.url && (
+                              {dep.url && dep.status === "READY" && (
                                 <a
                                   href={dep.url.startsWith("http") ? dep.url : `http://${dep.url}`}
                                   target="_blank"
@@ -1516,7 +1881,7 @@ export default function ProjectDashboard({
                             <button
                               type="button"
                               onClick={() => handleSelectDeploymentLogs(dep)}
-                              className={`h-8 px-2.5 rounded-md border font-mono text-[11px] cursor-pointer transition-colors ${selectedDeploymentId === dep.id
+                              className={`min-h-10 px-2.5 rounded-md border font-mono text-xs cursor-pointer transition-colors ${selectedDeploymentId === dep.id
                                 ? "border-[#10B981] text-[#10B981] bg-[#10B981]/10"
                                 : "border-[var(--border-hairline)] semay-btn-secondary"
                                 }`}
@@ -1529,7 +1894,7 @@ export default function ProjectDashboard({
                                 type="button"
                                 onClick={() => handleCancelDeployment(dep.id)}
                                 disabled={cancellingId === dep.id}
-                                className="h-8 px-2.5 rounded-md border border-rose-500/35 bg-rose-500/10 text-rose-400 hover:bg-rose-500/20 font-mono text-[11px] cursor-pointer disabled:opacity-50 inline-flex items-center gap-1"
+                                className="min-h-10 px-2.5 rounded-md border border-rose-500/35 bg-rose-500/10 text-rose-400 hover:bg-rose-500/20 font-mono text-xs cursor-pointer disabled:opacity-50 inline-flex items-center gap-1"
                               >
                                 <XCircle className="w-3 h-3" />
                                 <span>{cancellingId === dep.id ? "..." : "Cancel"}</span>
@@ -1539,7 +1904,7 @@ export default function ProjectDashboard({
                                 type="button"
                                 onClick={() => handleRedeployVersion(dep.id)}
                                 disabled={redeployingVersionId === dep.id}
-                                className="h-8 px-2.5 rounded-md semay-btn-secondary font-mono text-[11px] cursor-pointer disabled:opacity-50 inline-flex items-center gap-1"
+                                className="min-h-10 px-2.5 rounded-md semay-btn-secondary font-mono text-xs cursor-pointer disabled:opacity-50 inline-flex items-center gap-1"
                                 title="Redeploy this exact version"
                               >
                                 <RotateCw
@@ -1549,12 +1914,12 @@ export default function ProjectDashboard({
                               </button>
                             ))}
 
-                            {canMutate && idx > 0 && !isPreview && (
+                            {canMutate && idx > 0 && !isPreview && dep.status === "READY" && (
                               <button
                                 type="button"
                                 onClick={() => handleRollback(dep.id)}
                                 disabled={rollingBackId === dep.id}
-                                className="h-8 px-2.5 rounded-md semay-btn-secondary font-mono text-[11px] cursor-pointer disabled:opacity-50"
+                                className="min-h-10 px-2.5 rounded-md semay-btn-secondary font-mono text-xs cursor-pointer disabled:opacity-50"
                                 title="Roll back production to this deployment"
                               >
                                 {rollingBackId === dep.id ? "..." : "Rollback"}
@@ -1564,23 +1929,32 @@ export default function ProjectDashboard({
                         </div>
                       );
                     })}
+                    {filteredDeps.length > depVisible && (
+                      <div className="py-3 text-center">
+                        <button type="button" onClick={() => setDepVisible((c) => c + 15)}
+                          className="inline-flex items-center min-h-10 px-4 rounded-md semay-btn-secondary text-xs font-semibold cursor-pointer">
+                          Show more ({filteredDeps.length - depVisible} remaining)
+                        </button>
+                      </div>
+                    )}
                   </div>
-                )}
+                  );
+                })()}
               </div>
 
               {/* GitHub Webhook Info */}
               <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 space-y-3 font-mono text-xs">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="min-w-0">
-                    <span className="text-[10px] uppercase tracking-wider text-[var(--text-muted)] block">
+                    <span className="text-xs uppercase tracking-wider text-[var(--text-muted)] block">
                       GitHub Auto-Deploy Webhook
                     </span>
                     <span className="text-[var(--text-primary)] break-all">{webhookUrl}</span>
                   </div>
                   <button
                     type="button"
-                    onClick={() => copyValue(webhookUrl, "webhook")}
-                    className="h-8 px-3 rounded-md semay-btn-secondary inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                    onClick={() => void copyValue(webhookUrl, "webhook")}
+                    className="min-h-10 px-3 rounded-md semay-btn-secondary inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
                   >
                     {copiedKey === "webhook" ? (
                       <Check className="w-3.5 h-3.5 text-[#10B981]" />
@@ -1591,10 +1965,10 @@ export default function ProjectDashboard({
                   </button>
                 </div>
 
-                {project.webhookSecret && (
+                {canMutate && project.webhookSecret && (
                   <div className="pt-3 border-t border-[var(--border-hairline)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div className="min-w-0">
-                      <span className="text-[10px] uppercase tracking-wider text-[var(--text-muted)] block">
+                      <span className="text-xs uppercase tracking-wider text-[var(--text-muted)] block">
                         Webhook Secret (HMAC-SHA256)
                       </span>
                       <span className="text-[var(--text-primary)] break-all">
@@ -1607,7 +1981,7 @@ export default function ProjectDashboard({
                       <button
                         type="button"
                         onClick={() => setShowWebhookSecret((prev) => !prev)}
-                        className="h-8 px-2.5 rounded-md semay-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
+                        className="min-h-10 px-2.5 rounded-md semay-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
                         aria-label={showWebhookSecret ? "Hide webhook secret" : "Reveal webhook secret"}
                       >
                         {showWebhookSecret ? (
@@ -1619,8 +1993,17 @@ export default function ProjectDashboard({
                       </button>
                       <button
                         type="button"
-                        onClick={() => copyValue(project.webhookSecret!, "webhook-secret")}
-                        className="h-8 px-3 rounded-md semay-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
+                        disabled={rotatingSecret}
+                        onClick={() => void handleRotateWebhookSecret()}
+                        className="min-h-10 px-3 rounded-md border border-amber-500/40 bg-amber-500/10 text-amber-300 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <RotateCw className={`w-3.5 h-3.5 ${rotatingSecret ? "animate-spin" : ""}`} />
+                        <span>{rotatingSecret ? "Rotating..." : "Rotate"}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void copyValue(project.webhookSecret!, "webhook-secret")}
+                        className="min-h-10 px-3 rounded-md semay-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
                       >
                         {copiedKey === "webhook-secret" ? (
                           <Check className="w-3.5 h-3.5 text-[#10B981]" />
@@ -1670,6 +2053,60 @@ export default function ProjectDashboard({
                 <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
                   Environment Variables ({project.envVars?.length || 0})
                 </h2>
+                <p className="text-xs text-[var(--text-muted)]">
+                  Values are encrypted at rest and write-only in this console (secrets are never shown back).
+                  Changes apply on the next deployment — redeploy after editing. To change a value, add the
+                  same key and scope again; it overwrites the old one. Scoping is real: production deploys
+                  inject All + Production, previews inject All + Preview (a scope-specific value wins over
+                  All), so a production secret never reaches a preview container. Development values are
+                  stored for local use only and are not injected into deployments. Keys starting with
+                  NEXT_PUBLIC_, VITE_, PUBLIC_ or REACT_APP_ are embedded in the browser bundle — never
+                  put a real secret in one.
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    value={envSearch}
+                    onChange={(e) => setEnvSearch(e.target.value)}
+                    placeholder="Search keys..."
+                    aria-label="Search environment variables"
+                    className="h-10 w-full sm:w-56 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[#10B981]"
+                  />
+                  {canMutate && (
+                    <button
+                      type="button"
+                      aria-expanded={showBulkEnv}
+                      onClick={() => setShowBulkEnv((v) => !v)}
+                      className="inline-flex items-center min-h-10 px-3 rounded-md semay-btn-secondary text-xs font-semibold cursor-pointer"
+                    >
+                      {showBulkEnv ? "Hide .env import" : "Import .env"}
+                    </button>
+                  )}
+                </div>
+                {canMutate && showBulkEnv && (
+                  <div className="space-y-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4">
+                    <label htmlFor="bulk-env" className="block text-xs font-medium text-[var(--text-primary)]">
+                      Paste .env contents (KEY=value per line, # comments allowed). Imports into the scope selected in the form below.
+                    </label>
+                    <textarea
+                      id="bulk-env"
+                      value={bulkEnvText}
+                      onChange={(e) => setBulkEnvText(e.target.value)}
+                      rows={6}
+                      spellCheck={false}
+                      placeholder={"DATABASE_URL=postgres://...\nAPI_KEY=..."}
+                      className="w-full px-3 py-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
+                    />
+                    <button
+                      type="button"
+                      disabled={importingEnv || !bulkEnvText.trim()}
+                      onClick={() => void handleBulkEnvImport()}
+                      className="inline-flex items-center min-h-10 px-4 rounded-md semay-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      {importingEnv ? "Importing..." : "Import variables"}
+                    </button>
+                  </div>
+                )}
 
                 {canMutate && (
                   <form
@@ -1678,13 +2115,16 @@ export default function ProjectDashboard({
                   >
                     <input
                       type="text"
+                      aria-label="Env var key"
                       value={newEnvKey}
                       onChange={(e) => setNewEnvKey(e.target.value)}
                       placeholder="KEY"
                       className="sm:w-1/4 h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono text-xs text-[var(--text-primary)]"
                     />
                     <input
-                      type="text"
+                      type="password"
+                      autoComplete="off"
+                      aria-label="Env var value"
                       value={newEnvVal}
                       onChange={(e) => setNewEnvVal(e.target.value)}
                       placeholder="VALUE"
@@ -1722,10 +2162,16 @@ export default function ProjectDashboard({
                 <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] divide-y divide-[var(--border-hairline)]">
                   {project.envVars?.length === 0 ? (
                     <p className="p-4 font-mono text-xs text-[var(--text-muted)]">
-                      No environment variables configured.
+                      No environment variables configured.{canMutate ? " Add one above or import a .env file." : ""}
+                    </p>
+                  ) : project.envVars.filter((ev) => !envSearch.trim() || ev.key.toLowerCase().includes(envSearch.trim().toLowerCase())).length === 0 ? (
+                    <p className="p-4 font-mono text-xs text-[var(--text-muted)]">
+                      No variables match \u201c{envSearch.trim()}\u201d.
                     </p>
                   ) : (
-                    project.envVars.map((ev) => {
+                    project.envVars
+                      .filter((ev) => !envSearch.trim() || ev.key.toLowerCase().includes(envSearch.trim().toLowerCase()))
+                      .map((ev) => {
                       const isMaskedSecret = Boolean(ev.masked || ev.isSecret);
                       const visible = !isMaskedSecret && Boolean(showEnvValues[ev.id]);
                       return (
@@ -1736,7 +2182,7 @@ export default function ProjectDashboard({
                           <div className="flex items-center gap-2.5 min-w-0 truncate">
                             <span className="text-[#10B981] font-medium">{ev.key}</span>
                             <span
-                              className={`px-1.5 py-0.5 rounded text-[10px] font-mono border ${ev.environment === "PRODUCTION"
+                              className={`px-1.5 py-0.5 rounded text-xs font-mono border ${ev.environment === "PRODUCTION"
                                 ? "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]"
                                 : ev.environment === "PREVIEW"
                                   ? "border-purple-500/35 bg-purple-500/10 text-purple-300"
@@ -1872,10 +2318,7 @@ export default function ProjectDashboard({
                               setActionMsg(res.data?.message || "Service linked.");
                               await fetchProject();
                             } catch (err: unknown) {
-                              const msg = (
-                                err as { response?: { data?: { message?: string } } }
-                              )?.response?.data?.message;
-                              setError(msg || "Failed to link service.");
+                              setError(getApiErrorMessage(err, "Failed to link service."));
                             } finally {
                               setLinkingService(false);
                             }
@@ -1900,31 +2343,41 @@ export default function ProjectDashboard({
                 <div className="space-y-1 min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <Globe className="w-4 h-4 text-[#10B981]" />
-                    <a
-                      href={liveUrl.startsWith("http") ? liveUrl : `https://${liveUrl}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="font-mono text-xs font-semibold text-[var(--text-primary)] hover:text-[#10B981] hover:underline truncate"
-                    >
-                      {liveUrl.replace(/^https?:\/\//, "")}
-                    </a>
-                    <span className="px-2 py-0.5 rounded border border-[#10B981]/35 bg-[#10B981]/10 font-mono text-[10px] text-[#10B981]">
-                      Active
+                    {liveUrl ? (
+                      <a
+                        href={liveUrl.startsWith("http") ? liveUrl : `https://${liveUrl}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="font-mono text-xs font-semibold text-[var(--text-primary)] hover:text-[#10B981] hover:underline break-all"
+                      >
+                        {liveUrl.replace(/^https?:\/\//, "")}
+                      </a>
+                    ) : (
+                      <span className="font-mono text-xs font-semibold text-[var(--text-muted)]">
+                        No automatic domain yet
+                      </span>
+                    )}
+                    <span className={`px-2 py-0.5 rounded border font-mono text-xs ${isLive ? "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]" : "border-[var(--border-hairline)] text-[var(--text-muted)]"}`}>
+                      {isLive ? "Active" : liveUrl ? "Assigned, not running" : "Pending deploy"}
                     </span>
                   </div>
-                  <p className="font-mono text-[11px] text-[var(--text-muted)]">
-                    Automatic Semay domain assigned to {project.name}
+                  <p className="font-mono text-xs text-[var(--text-muted)]">
+                    {liveUrl
+                      ? `Automatic Semay domain assigned to ${project.name}`
+                      : "Deploy this project and Semay assigns it an automatic domain."}
                   </p>
                 </div>
-                <a
-                  href={liveUrl.startsWith("http") ? liveUrl : `https://${liveUrl}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 font-mono text-xs text-[#0EA5E9] hover:underline shrink-0"
-                >
-                  <span>Visit</span>
-                  <ExternalLink className="w-3 h-3" />
-                </a>
+                {liveUrl && (
+                  <a
+                    href={liveUrl.startsWith("http") ? liveUrl : `https://${liveUrl}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 min-h-10 font-mono text-xs text-[#10B981] hover:underline shrink-0"
+                  >
+                    <span>Visit</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                )}
               </div>
 
               {canMutate && (
@@ -1933,7 +2386,7 @@ export default function ProjectDashboard({
                     type="text"
                     value={newDomain}
                     onChange={(e) => setNewDomain(e.target.value)}
-                    placeholder="api.shegerpay.et"
+                    placeholder="api.your-app.example"
                     className="flex-1 h-10 px-3.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono text-xs text-[var(--text-primary)]"
                   />
                   <button
@@ -1961,37 +2414,43 @@ export default function ProjectDashboard({
                             <span>{dom.domain}</span>
                           </span>
                           {dom.redirectTo && (
-                            <span className="px-2 py-0.5 rounded border border-[#0EA5E9]/35 bg-[#0EA5E9]/10 font-mono text-[10px] text-[#0EA5E9]">
+                            <span className="px-2 py-0.5 rounded border border-[#10B981]/35 bg-[#10B981]/10 font-mono text-xs text-[#10B981]">
                               {dom.redirectStatusCode || 301} &rarr; {dom.redirectTo}
                             </span>
                           )}
                         </div>
 
                         <span
-                          className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border font-mono text-[11px] w-fit ${dom.verified
-                            ? dom.sslStatus === "LOCAL_INTERNAL"
-                              ? "border-[#0EA5E9]/35 bg-[#0EA5E9]/10 text-[#0EA5E9]"
-                              : "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]"
-                            : "border-[#F59E0B]/35 bg-[#F59E0B]/10 text-[#F59E0B]"
-                            }`}
+                          className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border font-mono text-xs w-fit ${SSL_TONE_CLASSES[sslStatusTone(dom.sslStatus)]}`}
                         >
-                          {dom.verified
-                            ? dom.sslStatus === "LOCAL_INTERNAL"
-                              ? "ACTIVE · Local Internal TLS"
-                              : "ACTIVE · Caddy TLS 1.3"
-                            : "PENDING_DNS"}
+                          {dom.verified ? sslStatusLabel(dom.sslStatus, true) : "DNS pending"}
                         </span>
                       </div>
 
                       {!dom.verified && (
-                        <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3 font-mono text-[11px] text-[var(--text-muted)] space-y-1">
+                        <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3 font-mono text-xs text-[var(--text-muted)] space-y-1">
                           {dom.domain.endsWith(".localhost") || dom.domain.endsWith(".local") ? (
                             <p>Local dev domain — click Verify DNS to bind in Caddy.</p>
                           ) : (
                             <>
-                              <p>Add a TXT record at host <span className="text-[var(--text-primary)]">_semay.{dom.domain}</span> (or CNAME to <span className="text-[var(--text-primary)]">{project.name.toLowerCase()}.localhost</span>):</p>
-                              <p className="text-[var(--text-primary)] break-all">
-                                {dom.verificationToken}
+                              <p>
+                                Verify ownership with a TXT record, and point traffic with a CNAME to your
+                                project&apos;s Semay hostname (shown under Domains &amp; Edge Routing, or use
+                                the TXT record alone and verify — routing is synced after verification).
+                              </p>
+                              <p>
+                                TXT host <span className="text-[var(--text-primary)]">_semay.{dom.domain}</span>:
+                              </p>
+                              <p className="flex flex-wrap items-center gap-2">
+                                <span className="text-[var(--text-primary)] break-all">{dom.verificationToken}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => void copyValue(dom.verificationToken, `txt-${dom.id}`)}
+                                  className="inline-flex items-center gap-1 min-h-9 px-2 rounded border border-[var(--border-hairline)] text-[#10B981] cursor-pointer"
+                                >
+                                  {copiedKey === `txt-${dom.id}` ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                                  {copiedKey === `txt-${dom.id}` ? "Copied" : "Copy TXT value"}
+                                </button>
                               </p>
                             </>
                           )}
@@ -2004,7 +2463,7 @@ export default function ProjectDashboard({
                             type="text"
                             value={redirectTargetInput}
                             onChange={(e) => setRedirectTargetInput(e.target.value)}
-                            placeholder="www.shegerpay.et or https://app.example.com"
+                            placeholder="www.your-app.example or https://app.example.com"
                             className="flex-1 h-9 px-3 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono text-xs text-[var(--text-primary)]"
                           />
                           <select
@@ -2035,10 +2494,7 @@ export default function ProjectDashboard({
                                 setEditingRedirectDomainId(null);
                                 await fetchProject();
                               } catch (err: unknown) {
-                                const msg = (
-                                  err as { response?: { data?: { message?: string } } }
-                                )?.response?.data?.message;
-                                setError(msg || "Failed to configure redirect.");
+                                setError(getApiErrorMessage(err, "Failed to configure redirect."));
                               } finally {
                                 setSavingRedirect(false);
                               }
@@ -2062,20 +2518,58 @@ export default function ProjectDashboard({
                           {!dom.verified && (
                             <button
                               type="button"
+                              disabled={domainActionId === dom.id}
                               onClick={async () => {
+                                setDomainActionId(dom.id);
+                                setError("");
                                 try {
-                                  await api.post(`/domains/${dom.id}/verify`);
+                                  const res = await api.post(`/domains/${dom.id}/verify`);
+                                  const ssl = (res.data?.sslStatus || "").toUpperCase();
+                                  if (ssl === "PENDING_PROXY") {
+                                    setError(
+                                      `DNS verified for '${dom.domain}', but the Caddy route did not sync (app may not be deployed yet, or Caddy is unreachable). Deploy, then Sync Route.`,
+                                    );
+                                  } else if (ssl === "PROVISIONING") {
+                                    setActionMsg(`DNS verified for '${dom.domain}'. TLS certificate is still provisioning.`);
+                                  } else {
+                                    setActionMsg(`DNS verified for '${dom.domain}' (${sslStatusLabel(ssl, true)}).`);
+                                  }
                                   await fetchProject();
-                                } catch (err: unknown) {
-                                  const msg = (
-                                    err as { response?: { data?: { message?: string } } }
-                                  )?.response?.data?.message;
-                                  setError(msg || "Verification failed.");
+                                } catch (err) {
+                                  setError(getApiErrorMessage(err, "Verification failed."));
+                                } finally {
+                                  setDomainActionId(null);
                                 }
                               }}
-                              className="text-[#10B981] hover:underline cursor-pointer"
+                              className="text-[#10B981] hover:underline cursor-pointer min-h-10 px-1 disabled:opacity-50"
                             >
-                              Verify DNS
+                              {domainActionId === dom.id ? "Verifying…" : "Verify DNS"}
+                            </button>
+                          )}
+                          {dom.verified && (
+                            <button
+                              type="button"
+                              disabled={domainActionId === dom.id}
+                              onClick={async () => {
+                                setDomainActionId(dom.id);
+                                setError("");
+                                try {
+                                  const res = await api.post(`/domains/${dom.id}/sync`);
+                                  if (res.data?.proxySynced) {
+                                    setActionMsg(`Synced Caddy route for '${dom.domain}'.`);
+                                  } else {
+                                    setError(`Caddy did not confirm route sync for '${dom.domain}' — traffic may not reach the app yet.`);
+                                  }
+                                  await fetchProject();
+                                } catch (err) {
+                                  setError(getApiErrorMessage(err, "Failed to sync route."));
+                                } finally {
+                                  setDomainActionId(null);
+                                }
+                              }}
+                              className="text-[#10B981] hover:underline cursor-pointer min-h-10 px-1 disabled:opacity-50"
+                            >
+                              {domainActionId === dom.id ? "Syncing…" : "Sync Route"}
                             </button>
                           )}
                           {dom.verified && (
@@ -2086,7 +2580,7 @@ export default function ProjectDashboard({
                                 setRedirectTargetInput(dom.redirectTo || "");
                                 setRedirectStatusInput(dom.redirectStatusCode === 302 ? 302 : 301);
                               }}
-                              className="text-[#0EA5E9] hover:underline cursor-pointer"
+                              className="text-[#10B981] hover:underline cursor-pointer"
                             >
                               {dom.redirectTo ? "Edit Redirect" : "Configure Redirect"}
                             </button>
@@ -2096,16 +2590,14 @@ export default function ProjectDashboard({
                               type="button"
                               disabled={savingRedirect}
                               onClick={async () => {
+                                if (!confirm(`Clear the redirect on '${dom.domain}' and restore app routing?`)) return;
                                 setSavingRedirect(true);
                                 try {
                                   await api.delete(`/domains/${dom.id}/redirect`);
                                   setActionMsg(`Cleared redirect on '${dom.domain}'.`);
                                   await fetchProject();
                                 } catch (err: unknown) {
-                                  const msg = (
-                                    err as { response?: { data?: { message?: string } } }
-                                  )?.response?.data?.message;
-                                  setError(msg || "Failed to clear redirect.");
+                                  setError(getApiErrorMessage(err, "Failed to clear redirect."));
                                 } finally {
                                   setSavingRedirect(false);
                                 }
@@ -2117,13 +2609,24 @@ export default function ProjectDashboard({
                           )}
                           <button
                             type="button"
+                            disabled={domainActionId === dom.id}
                             onClick={async () => {
-                              await api.delete(`/domains/${dom.id}`);
-                              await fetchProject();
+                              if (!confirm(`Remove custom domain '${dom.domain}'? Traffic to it will stop routing to this project.`)) return;
+                              setDomainActionId(dom.id);
+                              setError("");
+                              try {
+                                await api.delete(`/domains/${dom.id}`);
+                                setActionMsg(`Removed custom domain '${dom.domain}'.`);
+                                await fetchProject();
+                              } catch (err) {
+                                setError(getApiErrorMessage(err, "Failed to remove domain."));
+                              } finally {
+                                setDomainActionId(null);
+                              }
                             }}
-                            className="text-rose-400 hover:underline cursor-pointer ml-auto"
+                            className="text-rose-400 hover:underline cursor-pointer ml-auto min-h-10 px-1 disabled:opacity-50"
                           >
-                            Remove
+                            {domainActionId === dom.id ? "Removing…" : "Remove"}
                           </button>
                         </div>
                       )}
@@ -2143,6 +2646,7 @@ export default function ProjectDashboard({
               }}
               className="space-y-6 max-w-3xl"
             >
+              <fieldset disabled={!canMutate} className="space-y-6 min-w-0 border-0 p-0 m-0">
               <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-6">
                 <div>
                   <h2 className="font-display text-sm font-semibold text-[var(--text-primary)] inline-flex items-center gap-2">
@@ -2151,12 +2655,14 @@ export default function ProjectDashboard({
                   </h2>
                   <p className="text-xs text-[var(--text-muted)] mt-1">
                     Manage service parameters, build commands, execution runtime, and compute resources.
+                    Changes apply on the next deployment. Renaming changes your automatic subdomain —
+                    the old URL stops working and custom domains must be re-verified.
                   </p>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-1.5">
-                    <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                    <label className="block font-mono text-xs uppercase tracking-wider text-[var(--text-muted)]">
                       Service Name
                     </label>
                     <input
@@ -2169,7 +2675,7 @@ export default function ProjectDashboard({
                   </div>
 
                   <div className="space-y-1.5">
-                    <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                    <label className="block font-mono text-xs uppercase tracking-wider text-[var(--text-muted)]">
                       Deployment Branch
                     </label>
                     <input
@@ -2184,7 +2690,7 @@ export default function ProjectDashboard({
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-1.5">
-                    <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                    <label className="block font-mono text-xs uppercase tracking-wider text-[var(--text-muted)]">
                       Framework Preset
                     </label>
                     <select
@@ -2214,7 +2720,7 @@ export default function ProjectDashboard({
                   </div>
 
                   <div className="space-y-1.5">
-                    <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                    <label className="block font-mono text-xs uppercase tracking-wider text-[var(--text-muted)]">
                       Runtime Architecture
                     </label>
                     <select
@@ -2227,7 +2733,7 @@ export default function ProjectDashboard({
                       <option value="FULLSTACK_SSR">FULLSTACK_SSR (Next.js SSR)</option>
                       <option value="DOCKER">DOCKER (Custom Dockerfile)</option>
                       <option value="WORKER">WORKER (Background Worker Process)</option>
-                      <option value="CRON_JOB">CRON_JOB (Scheduled Job)</option>
+                      <option value="CRON_JOB">CRON_JOB (long-running job — use Scheduled Jobs for cron)</option>
                     </select>
                   </div>
                 </div>
@@ -2239,7 +2745,7 @@ export default function ProjectDashboard({
                   </h3>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                     <div className="space-y-1">
-                      <label className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                      <label className="block font-mono text-xs uppercase text-[var(--text-muted)]">
                         Container Port
                       </label>
                       <input
@@ -2249,11 +2755,11 @@ export default function ProjectDashboard({
                         placeholder="3000"
                         className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
                       />
-                      <span className="text-[10px] text-[var(--text-muted)]">App listening port (e.g. 3000, 8000)</span>
+                      <span className="text-xs text-[var(--text-muted)]">App listening port (e.g. 3000, 8000)</span>
                     </div>
 
                     <div className="space-y-1">
-                      <label className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                      <label className="block font-mono text-xs uppercase text-[var(--text-muted)]">
                         Health Check Path
                       </label>
                       <input
@@ -2263,11 +2769,11 @@ export default function ProjectDashboard({
                         placeholder="/ or /health"
                         className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
                       />
-                      <span className="text-[10px] text-[var(--text-muted)]">HTTP readiness endpoint</span>
+                      <span className="text-xs text-[var(--text-muted)]">HTTP readiness endpoint</span>
                     </div>
 
                     <div className="space-y-1">
-                      <label className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                      <label className="block font-mono text-xs uppercase text-[var(--text-muted)]">
                         Restart Policy
                       </label>
                       <select
@@ -2280,13 +2786,13 @@ export default function ProjectDashboard({
                         <option value="always">Always Restart</option>
                         <option value="no">Never Restart Automatically</option>
                       </select>
-                      <span className="text-[10px] text-[var(--text-muted)]">Failure recovery behavior</span>
+                      <span className="text-xs text-[var(--text-muted)]">Failure recovery behavior</span>
                     </div>
                   </div>
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                  <label className="block font-mono text-xs uppercase tracking-wider text-[var(--text-muted)]">
                     Runtime Version
                   </label>
                   <select
@@ -2320,7 +2826,7 @@ export default function ProjectDashboard({
                   </h3>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div className="space-y-1">
-                      <label className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                      <label className="block font-mono text-xs uppercase text-[var(--text-muted)]">
                         Install Command
                       </label>
                       <input
@@ -2332,7 +2838,7 @@ export default function ProjectDashboard({
                       />
                     </div>
                     <div className="space-y-1">
-                      <label className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                      <label className="block font-mono text-xs uppercase text-[var(--text-muted)]">
                         Build Command
                       </label>
                       <input
@@ -2344,7 +2850,7 @@ export default function ProjectDashboard({
                       />
                     </div>
                     <div className="space-y-1">
-                      <label className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                      <label className="block font-mono text-xs uppercase text-[var(--text-muted)]">
                         Start Command
                       </label>
                       <input
@@ -2356,7 +2862,7 @@ export default function ProjectDashboard({
                       />
                     </div>
                     <div className="space-y-1">
-                      <label className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                      <label className="block font-mono text-xs uppercase text-[var(--text-muted)]">
                         Output Directory
                       </label>
                       <input
@@ -2368,7 +2874,7 @@ export default function ProjectDashboard({
                       />
                     </div>
                     <div className="space-y-1 sm:col-span-2">
-                      <label className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                      <label className="block font-mono text-xs uppercase text-[var(--text-muted)]">
                         Root Directory
                       </label>
                       <input
@@ -2389,7 +2895,7 @@ export default function ProjectDashboard({
                   </h3>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div className="space-y-1">
-                      <span className="text-[11px] font-mono text-[var(--text-muted)]">vCPU Limit:</span>
+                      <span className="text-xs font-mono text-[var(--text-muted)]">vCPU Limit:</span>
                       <select
                         value={settingCpuLimit}
                         onChange={(e) => setSettingCpuLimit(parseFloat(e.target.value))}
@@ -2402,7 +2908,7 @@ export default function ProjectDashboard({
                       </select>
                     </div>
                     <div className="space-y-1">
-                      <span className="text-[11px] font-mono text-[var(--text-muted)]">Memory (RAM) Limit:</span>
+                      <span className="text-xs font-mono text-[var(--text-muted)]">Memory (RAM) Limit:</span>
                       <select
                         value={settingMemoryLimitMb}
                         onChange={(e) => setSettingMemoryLimitMb(parseInt(e.target.value, 10))}
@@ -2452,6 +2958,7 @@ export default function ProjectDashboard({
                   )}
                 </div>
               </div>
+              </fieldset>
             </form>
           )}
         </div>

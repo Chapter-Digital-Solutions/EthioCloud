@@ -1,5 +1,7 @@
 import {
   IsBoolean,
+  IsEmail,
+  Matches,
   IsDateString,
   IsIn,
   IsInt,
@@ -43,6 +45,9 @@ export class AdminUpsertPlanDto {
   @IsString()
   @IsNotEmpty()
   @MaxLength(50)
+  @Matches(/^[a-z0-9][a-z0-9_-]*$/, {
+    message: 'Plan id must be lowercase letters, numbers, hyphens or underscores',
+  })
   id: string;
 
   @IsString()
@@ -228,7 +233,7 @@ export class UpdateSystemConfigDto {
   @IsOptional()
   defaultMemoryLimitMb?: number;
 
-  @IsString()
+  @IsEmail()
   @IsOptional()
   @MaxLength(150)
   supportEmail?: string;

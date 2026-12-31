@@ -18,6 +18,7 @@ import {
   IsNotEmpty,
   IsOptional,
   IsString,
+  MaxLength,
 } from 'class-validator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import {
@@ -31,6 +32,7 @@ import { OrganizationsService } from './organizations.service';
 class CreateOrgDto {
   @IsString()
   @IsNotEmpty()
+  @MaxLength(150)
   name: string;
 }
 
@@ -39,17 +41,19 @@ class InviteMemberDto {
   email: string;
 
   @IsString()
-  @IsIn(['OWNER', 'DEVELOPER', 'VIEWER'])
-  role: 'OWNER' | 'DEVELOPER' | 'VIEWER';
+  @IsIn(['DEVELOPER', 'VIEWER'])
+  role: 'DEVELOPER' | 'VIEWER';
 }
 
 class UpdateOrgDto {
   @IsString()
   @IsOptional()
+  @MaxLength(150)
   name?: string;
 
   @IsString()
   @IsOptional()
+  @MaxLength(150)
   slug?: string;
 
   @IsBoolean()
@@ -58,6 +62,7 @@ class UpdateOrgDto {
 
   @IsString()
   @IsOptional()
+  @MaxLength(2048)
   webhookUrl?: string;
 
   @IsArray()
@@ -112,6 +117,16 @@ export class OrganizationsController {
   @SkipOrgContext()
   acceptInvite(@Request() req: any, @Body() dto: AcceptInviteDto) {
     return this.orgsService.acceptInvitation(req.user.id, dto.token);
+  }
+
+  @Get(':id/export')
+  @OrgFromParam('id')
+  @RequireRole('OWNER')
+  exportOrg(@Request() req: any, @Param('id') id: string) {
+    return this.orgsService.exportOrganization(
+      this.resolveScopedOrgId(req, id),
+      req.user.id,
+    );
   }
 
   @Patch(':id')
@@ -170,13 +185,22 @@ export class OrganizationsController {
       this.resolveScopedOrgId(req, id),
       dto.email,
       dto.role,
+      { userId: req.user.id, email: req.user.email },
     );
   }
 
   @Post(':id/invitations/:inviteId/resend')
   @RequireRole('OWNER')
-  resendInvite(@Param('id') id: string, @Param('inviteId') inviteId: string) {
-    return this.orgsService.resendInvitation(id, inviteId);
+  resendInvite(
+    @Request() req: any,
+    @Param('id') id: string,
+    @Param('inviteId') inviteId: string,
+  ) {
+    return this.orgsService.resendInvitation(
+      this.resolveScopedOrgId(req, id),
+      inviteId,
+      { userId: req.user.id, email: req.user.email },
+    );
   }
 
   @Delete(':id/invitations/:inviteId')
@@ -190,6 +214,7 @@ export class OrganizationsController {
     return this.orgsService.revokeInvitation(
       this.resolveScopedOrgId(req, id),
       inviteId,
+      { userId: req.user.id, email: req.user.email },
     );
   }
 
@@ -206,6 +231,7 @@ export class OrganizationsController {
       this.resolveScopedOrgId(req, id),
       memberId,
       dto.role,
+      { userId: req.user.id, email: req.user.email },
     );
   }
 
@@ -220,6 +246,7 @@ export class OrganizationsController {
     return this.orgsService.removeMember(
       this.resolveScopedOrgId(req, id),
       memberId,
+      { userId: req.user.id, email: req.user.email },
     );
   }
 }

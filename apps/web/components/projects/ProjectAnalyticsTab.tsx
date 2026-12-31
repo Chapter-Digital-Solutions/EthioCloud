@@ -1,8 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { BarChart3, Copy, Check, Send } from "lucide-react";
-import { api } from "../../lib/api";
+import { BarChart3 } from "lucide-react";
+import { api, getApiErrorMessage } from "../../lib/api";
+import { AnalyticsSnippetPanel } from "../analytics/AnalyticsSnippetPanel";
 
 interface AnalyticsData {
   range: string;
@@ -24,8 +25,8 @@ export function ProjectAnalyticsTab({
   const [range, setRange] = useState<"24h" | "7d" | "30d">("7d");
   const [data, setData] = useState<AnalyticsData | null>(null);
   const [loading, setLoading] = useState(true);
-  const [copied, setCopied] = useState(false);
-  const [sendingTest, setSendingTest] = useState(false);
+  const [error, setError] = useState("");
+  void canMutate; // snippet copy is read-only; range switching is a read
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -34,8 +35,9 @@ export function ProjectAnalyticsTab({
         `/projects/${projectId}/analytics?range=${range}`,
       );
       setData(res.data);
-    } catch {
-      setData(null);
+      setError("");
+    } catch (err) {
+      setError(getApiErrorMessage(err, "Could not load analytics — the zeros below are not real data."));
     } finally {
       setLoading(false);
     }
@@ -45,27 +47,7 @@ export function ProjectAnalyticsTab({
     load();
   }, [load]);
 
-  const sendTestEvent = async () => {
-    setSendingTest(true);
-    try {
-      await api.post(`/projects/${projectId}/analytics/test-event`);
-      await load();
-    } finally {
-      setSendingTest(false);
-    }
-  };
 
-  const apiBase =
-    process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001/api/v1";
-  const snippet = `<script>
-fetch('${apiBase}/telemetry/pageview',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({projectId:'${projectId}',path:location.pathname,referrer:document.referrer})});
-</script>`;
-
-  const copySnippet = () => {
-    navigator.clipboard?.writeText(snippet);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
-  };
 
   return (
     <div className="space-y-6">
@@ -85,9 +67,10 @@ fetch('${apiBase}/telemetry/pageview',{method:'POST',headers:{'Content-Type':'ap
                 key={r}
                 type="button"
                 onClick={() => setRange(r)}
-                className={`px-3 py-1 font-mono text-[11px] border-b-2 cursor-pointer ${
+                aria-pressed={range === r}
+                className={`px-3 py-2 min-h-10 font-mono text-xs border-b-2 cursor-pointer ${
                   range === r
-                    ? "border-[#0EA5E9] text-[var(--text-primary)] font-semibold"
+                    ? "border-[#10B981] text-[var(--text-primary)] font-semibold"
                     : "border-transparent text-[var(--text-muted)]"
                 }`}
               >
@@ -95,41 +78,37 @@ fetch('${apiBase}/telemetry/pageview',{method:'POST',headers:{'Content-Type':'ap
               </button>
             ))}
           </div>
-          {canMutate && (
-            <button
-              type="button"
-              disabled={sendingTest}
-              onClick={sendTestEvent}
-              className="semay-btn-secondary h-8 px-3 rounded-md text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-            >
-              <Send className="w-3 h-3 text-[#0EA5E9]" />
-              {sendingTest ? "Recording..." : "Send test visit"}
-            </button>
-          )}
         </div>
       </div>
 
+      {error && (
+        <div role="alert" className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-400 flex flex-wrap items-center gap-2">
+          <span>{error}</span>
+          <button type="button" onClick={() => void load()} className="underline font-semibold cursor-pointer min-h-10 px-2">Retry</button>
+        </div>
+      )}
+
       <div className="grid grid-cols-2 md:grid-cols-4 border border-[var(--border-hairline)] rounded-md bg-[var(--bg-surface)] divide-y md:divide-y-0 md:divide-x divide-[var(--border-hairline)]">
         <div className="p-4">
-          <p className="text-[11px] text-[var(--text-muted)]">Page views</p>
+          <p className="text-xs text-[var(--text-muted)]">Page views</p>
           <p className="font-mono text-xl font-semibold text-[var(--text-primary)] mt-1">
-            {loading ? "—" : (data?.totalPageViews ?? 0).toLocaleString()}
+            {loading || !data ? "—" : data.totalPageViews.toLocaleString()}
           </p>
         </div>
         <div className="p-4">
-          <p className="text-[11px] text-[var(--text-muted)]">Unique visitors</p>
+          <p className="text-xs text-[var(--text-muted)]">Unique visitors</p>
           <p className="font-mono text-xl font-semibold text-[var(--text-primary)] mt-1">
-            {loading ? "—" : (data?.uniqueVisitors ?? 0).toLocaleString()}
+            {loading || !data ? "—" : data.uniqueVisitors.toLocaleString()}
           </p>
         </div>
         <div className="p-4">
-          <p className="text-[11px] text-[var(--text-muted)]">Top page</p>
+          <p className="text-xs text-[var(--text-muted)]">Top page</p>
           <p className="font-mono text-sm font-medium text-[var(--text-primary)] mt-2 truncate">
             {loading ? "—" : data?.topPages?.[0]?.path || "No data"}
           </p>
         </div>
         <div className="p-4">
-          <p className="text-[11px] text-[var(--text-muted)]">Top country</p>
+          <p className="text-xs text-[var(--text-muted)]">Top country</p>
           <p className="font-mono text-sm font-medium text-[var(--text-primary)] mt-2">
             {loading ? "—" : data?.countries?.[0]?.country || "No data"}
           </p>
@@ -147,7 +126,7 @@ fetch('${apiBase}/telemetry/pageview',{method:'POST',headers:{'Content-Type':'ap
             className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden"
           >
             <div className="px-4 py-2.5 border-b border-[var(--border-hairline)] flex items-center gap-2">
-              <BarChart3 className="w-3.5 h-3.5 text-[#0EA5E9]" />
+              <BarChart3 className="w-3.5 h-3.5 text-[#10B981]" />
               <span className="text-xs font-semibold text-[var(--text-primary)]">{box.title}</span>
             </div>
             {box.rows.length === 0 ? (
@@ -156,10 +135,10 @@ fetch('${apiBase}/telemetry/pageview',{method:'POST',headers:{'Content-Type':'ap
               <div className="divide-y divide-[var(--border-hairline)]">
                 {box.rows.map((row) => (
                   <div key={row.label} className="px-4 py-2 flex items-center justify-between text-xs">
-                    <span className="font-mono text-[11px] text-[var(--text-primary)] truncate">
+                    <span className="font-mono text-xs text-[var(--text-primary)] truncate">
                       {row.label}
                     </span>
-                    <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                    <span className="font-mono text-xs text-[var(--text-muted)]">
                       {row.views}
                     </span>
                   </div>
@@ -170,24 +149,31 @@ fetch('${apiBase}/telemetry/pageview',{method:'POST',headers:{'Content-Type':'ap
         ))}
       </div>
 
-      <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 space-y-2">
-        <div className="flex items-center justify-between">
+      {data && data.dailySeries.length > 0 && (
+        <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 space-y-3">
           <span className="text-xs font-semibold text-[var(--text-primary)]">
-            Tracking Beacon Snippet
+            Daily page views ({range})
           </span>
-          <button
-            type="button"
-            onClick={copySnippet}
-            className="inline-flex items-center gap-1 text-xs text-[#0EA5E9] hover:underline cursor-pointer"
-          >
-            {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-            {copied ? "Copied" : "Copy"}
-          </button>
-        </div>
-        <pre className="p-3 rounded bg-[var(--bg-canvas)] border border-[var(--border-hairline)] font-mono text-[11px] text-[var(--text-muted)] overflow-x-auto">
-          {snippet}
-        </pre>
-      </div>
+          <div className="flex items-end gap-1 h-20" role="img" aria-label={`Daily page views: ${data.dailySeries.map((d) => `${d.day} ${d.views}`).join(", ")}`}>
+            {data.dailySeries.map((d) => {
+              const max = Math.max(1, ...data.dailySeries.map((x) => x.views));
+              return (
+                <div key={d.day} className="flex-1 flex flex-col items-center gap-1 min-w-0">
+                  <span className="font-mono text-[11px] text-[var(--text-muted)]">{d.views}</span>
+                  <div
+                    className="w-full bg-[#10B981]/70 rounded-t"
+                    style={{ height: `${Math.max(2, (d.views / max) * 48)}px` }}
+                    title={`${d.day}: ${d.views} views, ${d.visitors} visitors`}
+                  />
+                  <span className="font-mono text-[11px] text-[var(--text-muted)] truncate w-full text-center">{d.day}</span>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      <AnalyticsSnippetPanel projectId={projectId} />
     </div>
   );
 }

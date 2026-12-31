@@ -14,10 +14,10 @@ export function StatCard({
   loading?: boolean;
 }) {
   return (
-    <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5 space-y-1.5">
+    <div className="border-l-2 border-l-[#10B981]/50 bg-transparent px-4 py-3 sm:px-5 space-y-1.5 min-w-0">
       <p className="text-xs font-medium text-[var(--text-muted)]">{label}</p>
       {loading ? (
-        <div className="h-7 w-16 rounded bg-[var(--bg-elevated)] animate-pulse" />
+        <div className="semay-skeleton h-7 w-16" aria-hidden="true" />
       ) : (
         <div className="flex items-baseline gap-2">
           {dotColor && (
@@ -27,11 +27,11 @@ export function StatCard({
               }`}
             />
           )}
-          <span className="font-display text-2xl font-semibold text-[var(--text-primary)]">
+          <span className="font-display text-2xl font-semibold tabular-nums text-[var(--text-primary)]">
             {value}
           </span>
           {sublabel && (
-            <span className="text-xs text-[var(--text-muted)]">{sublabel}</span>
+            <span className="text-xs text-[var(--text-muted)] break-words">{sublabel}</span>
           )}
         </div>
       )}

@@ -5,15 +5,32 @@ import {
   OnModuleInit,
   Optional,
 } from '@nestjs/common';
+import * as crypto from 'crypto';
 import * as http from 'http';
 import * as net from 'net';
 import * as path from 'path';
 import * as fs from 'fs';
-import { execFile, spawn } from 'child_process';
+import { spawn } from 'child_process';
 import { ProxyService } from '../domains/proxy.service';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { redactSecrets } from '../common/util/redact.util';
 import { ArchiveService } from './archive.service';
+import { DeploymentProtectionService } from './deployment-protection.service';
+import {
+  assertRepositoryHostResolvesPublic,
+  clampContainerPort,
+  clampCpuLimit,
+  clampMemoryMb,
+  isPlatformImageReference,
+  isValidContainerId,
+  normalizeHealthPath,
+  validateBranchName,
+  validateContainerId,
+  validateEnvVars,
+  validateRepositoryUrl,
+  validateSingleLineCommand,
+  validateUserImageReference,
+} from './deploy-input.validation';
 import {
   detectRuntimeKind,
   generateRuntimeDockerfile,
@@ -42,15 +59,59 @@ export interface DeployResult {
 
 const BUILD_TIMEOUT_MS = 10 * 60 * 1000; // 10 minutes
 const MAX_WORKSPACE_BYTES = 500 * 1024 * 1024; // 500 MB
+const MAX_CAPTURE_BYTES = 5 * 1024 * 1024;
+const MAX_LOG_LINE_CHARS = 8192;
+const PIDS_LIMIT = 128;
+/** Env vars safe to expose to a static-site build (they end up in the bundle). */
+const PUBLIC_BUILD_ENV_PREFIXES = ['NEXT_PUBLIC_', 'VITE_', 'PUBLIC_', 'REACT_APP_'];
+const BLOCKED_MOUNT_PATHS = [
+  '/',
+  '/etc',
+  '/usr',
+  '/bin',
+  '/sbin',
+  '/lib',
+  '/lib64',
+  '/proc',
+  '/sys',
+  '/dev',
+  '/boot',
+  '/root',
+  '/var/run',
+  '/run',
+];
 
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/**
+ * Runs tenant builds and containers. Security invariants:
+ * - every child process is spawned argv-only (never a shell string), so
+ *   branch names, repo URLs, container ids and image names cannot inject;
+ * - tenant containers get CPU/memory/pids caps, cap-drop=ALL,
+ *   no-new-privileges, log rotation, a per-project bridge network, and a
+ *   published port bound to the project-network gateway (or
+ *   TENANT_PORT_BIND_ADDRESS) instead of every host interface;
+ * - builds run on a separate per-project build network with CPU/memory
+ *   caps, so build steps cannot reach other tenants or runtime databases.
+ */
 @Injectable()
 export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(AppRunnerService.name);
   private runningApps: Map<string, RunningContainer> = new Map();
+  private reservedPorts = new Set<number>();
   private nextPort = 4001;
   private buildsDir: string;
+  private dataDir: string;
 
   private readonly archive: ArchiveService;
+  private readonly protection: DeploymentProtectionService | null;
 
   constructor(
     private readonly proxy: ProxyService,
@@ -58,6 +119,9 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
     @Optional() private readonly prisma?: PrismaService,
   ) {
     this.archive = archiveService || new ArchiveService();
+    this.protection = prisma
+      ? new DeploymentProtectionService(prisma)
+      : null;
     const rootDir =
       fs.existsSync(path.resolve(process.cwd(), 'package.json')) &&
       (fs
@@ -69,43 +133,99 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
         ? process.cwd()
         : path.resolve(__dirname, '../../..');
 
-    this.buildsDir = path.resolve(rootDir, 'builds');
+    // In production the API runs in a container while the Docker daemon is
+    // on the host: bind-mount sources (static builds, tenant volumes) are
+    // interpreted by the daemon on the host, so the API container and the
+    // host must see these directories at the SAME absolute path. Operators
+    // set SEMAY_BUILDS_DIR / SEMAY_DATA_DIR and bind-mount those paths
+    // identically (see docker-compose.prod.yml).
+    this.buildsDir = process.env.SEMAY_BUILDS_DIR
+      ? path.resolve(process.env.SEMAY_BUILDS_DIR)
+      : path.resolve(rootDir, 'builds');
+    this.dataDir = process.env.SEMAY_DATA_DIR
+      ? path.resolve(process.env.SEMAY_DATA_DIR)
+      : path.resolve(rootDir, 'data');
     if (!fs.existsSync(this.buildsDir)) {
       fs.mkdirSync(this.buildsDir, { recursive: true });
     }
   }
 
   getProjectNetworkName(projectId: string): string {
-    const clean = projectId.toLowerCase().replace(/[^a-z0-9_-]/g, '');
+    const clean = String(projectId)
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]/g, '');
     return `semay-net-${clean}`;
   }
 
-  async ensureProjectNetwork(projectId: string): Promise<string> {
-    const netName = this.getProjectNetworkName(projectId);
+  getBuildNetworkName(projectId: string): string {
+    const clean = String(projectId)
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]/g, '');
+    return `semay-build-net-${clean}`;
+  }
+
+  private async ensureNetwork(netName: string): Promise<string> {
     try {
-      await this.execCapture(
-        `docker network inspect ${netName}`,
-        this.buildsDir,
-      );
+      await this.execCapture(['docker', 'network', 'inspect', netName], this.buildsDir);
     } catch {
       await this.execCapture(
-        `docker network create --driver bridge ${netName}`,
+        [
+          'docker',
+          'network',
+          'create',
+          '--driver',
+          'bridge',
+          '--label',
+          'semay.managed=true',
+          netName,
+        ],
         this.buildsDir,
       );
-      this.logger.log(
-        `Created isolated per-project Docker network '${netName}'.`,
-      );
+      this.logger.log(`Created isolated Docker network '${netName}'.`);
     }
     return netName;
   }
 
+  async ensureProjectNetwork(projectId: string): Promise<string> {
+    return this.ensureNetwork(this.getProjectNetworkName(projectId));
+  }
+
+  async ensureBuildNetwork(projectId: string): Promise<string> {
+    return this.ensureNetwork(this.getBuildNetworkName(projectId));
+  }
+
   async removeProjectNetwork(projectId: string): Promise<void> {
-    const netName = this.getProjectNetworkName(projectId);
+    for (const netName of [
+      this.getProjectNetworkName(projectId),
+      this.getBuildNetworkName(projectId),
+    ]) {
+      try {
+        await this.execCapture(['docker', 'network', 'rm', netName], this.buildsDir);
+        this.logger.log(`Removed project Docker network '${netName}'.`);
+      } catch {
+        // ignore if already removed or still in use
+      }
+    }
+  }
+
+  /** Host IP of the project bridge gateway; tenant ports bind here. */
+  private async getNetworkGateway(netName: string): Promise<string | null> {
     try {
-      await this.execCapture(`docker network rm ${netName}`, this.buildsDir);
-      this.logger.log(`Removed project Docker network '${netName}'.`);
+      const out = await this.execCapture(
+        [
+          'docker',
+          'network',
+          'inspect',
+          '--format',
+          '{{(index .IPAM.Config 0).Gateway}}',
+          netName,
+        ],
+        this.buildsDir,
+      );
+      const gateway = out.trim();
+      return net.isIP(gateway) ? gateway : null;
     } catch {
-      // ignore if already removed or does not exist
+      return null;
     }
   }
 
@@ -141,13 +261,7 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
     );
 
     for (const containerId of idsToStop) {
-      try {
-        await this.execCapture(`docker rm -f ${containerId}`, this.buildsDir);
-      } catch (err: any) {
-        this.logger.warn(
-          `Failed to remove container ${containerId}: ${err.message}`,
-        );
-      }
+      await this.stopContainer(containerId);
     }
 
     if (
@@ -160,8 +274,17 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
 
   async stopContainer(containerId?: string | null): Promise<void> {
     if (!containerId) return;
+    if (!isValidContainerId(containerId)) {
+      this.logger.warn(
+        `Refusing to stop container with invalid identifier '${String(containerId).slice(0, 40)}'.`,
+      );
+      return;
+    }
     try {
-      await this.execCapture(`docker rm -f ${containerId}`, this.buildsDir);
+      await this.execCapture(
+        ['docker', 'rm', '-f', validateContainerId(containerId)],
+        this.buildsDir,
+      );
     } catch (err: any) {
       this.logger.warn(
         `Failed to remove container ${containerId}: ${err.message}`,
@@ -208,6 +331,35 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
 
     for (const host of hosts) {
       await this.proxy.removeRoute(host);
+      // The deployment-protection auth route is separate from the app
+      // route and is not pruned by the route reconciler; remove it too so
+      // a future project reusing this host is not gated by a stale hash.
+      await this.protection?.removeForHost(host).catch(() => false);
+    }
+  }
+
+  /**
+   * After registering an app route, (re)apply the deployment-protection
+   * Basic-Auth route for that host. registerRoute replaces the app route
+   * but never touches the separate auth route; this keeps enable/disable
+   * and password rotation effective on every deploy. A sync failure is
+   * logged into the deploy log — a protected URL that is actually open
+   * must never be silent.
+   */
+  private async syncProtectionRoute(
+    project: { id: string },
+    host: string,
+    kind: 'PREVIEW' | 'PRODUCTION',
+    onLog?: (msg: string) => void,
+  ): Promise<void> {
+    if (!this.protection || !project?.id) return;
+    const ok = await this.protection
+      .syncForDeploy(project.id, host, kind)
+      .catch(() => false);
+    if (!ok) {
+      const msg = `[WARN] Deployment protection could not be synced in Caddy for ${host}. If protection is enabled for this project, this URL may be reachable without a password until the next successful sync.`;
+      this.logger.error(msg);
+      onLog?.(msg);
     }
   }
 
@@ -225,31 +377,46 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
     return env;
   }
 
+  /** argv-only capture; output capped so a chatty child cannot OOM the API. */
   private execCapture(
-    command: string,
+    args: string[],
     cwd: string,
     env?: NodeJS.ProcessEnv,
+    timeoutMs = 120_000,
   ): Promise<string> {
     return new Promise((resolve, reject) => {
-      const child = spawn(command, {
+      const child = spawn(args[0], args.slice(1), {
         cwd,
-        shell: true,
-        stdio: 'pipe',
+        shell: false,
+        stdio: ['ignore', 'pipe', 'pipe'],
         env: env ?? process.env,
       });
       let out = '';
       let errOut = '';
-      child.stdout?.on('data', (d) => (out += d.toString()));
-      child.stderr?.on('data', (d) => (errOut += d.toString()));
-      child.on('error', reject);
+      const timer = setTimeout(() => {
+        child.kill('SIGKILL');
+        reject(new Error(`Command '${args[0]}' timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+      timer.unref?.();
+      child.stdout?.on('data', (d) => {
+        if (out.length < MAX_CAPTURE_BYTES) out += d.toString();
+      });
+      child.stderr?.on('data', (d) => {
+        if (errOut.length < MAX_CAPTURE_BYTES) errOut += d.toString();
+      });
+      child.on('error', (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
       child.on('close', (code) => {
+        clearTimeout(timer);
         if (code === 0) resolve(redactSecrets(out.trim()));
         else
           reject(
             new Error(
               redactSecrets(
                 errOut.trim() ||
-                  `Command '${command}' exited with code ${code}`,
+                  `Command '${args.join(' ')}' exited with code ${code}`,
               ),
             ),
           );
@@ -257,8 +424,9 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
+  /** argv-only streaming execution; abort kills the whole process tree. */
   private execCommand(
-    command: string,
+    args: string[],
     cwd: string,
     onLog: (msg: string) => void,
     signal?: AbortSignal,
@@ -266,51 +434,67 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
   ): Promise<void> {
     return new Promise((resolve, reject) => {
       if (signal?.aborted) {
-        return reject(new Error('Build aborted due to timeout.'));
+        return reject(new Error('Build aborted due to timeout or cancellation.'));
       }
-      const child = spawn(command, {
+      const child = spawn(args[0], args.slice(1), {
         cwd,
-        shell: true,
-        stdio: 'pipe',
+        shell: false,
+        stdio: ['ignore', 'pipe', 'pipe'],
         env: env ?? process.env,
+        detached: process.platform !== 'win32',
       });
+      let settled = false;
+      const settle = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        signal?.removeEventListener('abort', onAbort);
+        fn();
+      };
       const onAbort = () => {
         try {
           if (process.platform === 'win32' && child.pid) {
             spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
               stdio: 'ignore',
             });
-          } else {
-            child.kill('SIGKILL');
+          } else if (child.pid) {
+            process.kill(-child.pid, 'SIGKILL');
           }
-        } catch {}
-        reject(
-          new Error('Build exceeded 10-minute timeout and was terminated.'),
+        } catch {
+          try {
+            child.kill('SIGKILL');
+          } catch {}
+        }
+        settle(() =>
+          reject(
+            new Error('Build exceeded the time limit or was cancelled and was terminated.'),
+          ),
         );
       };
       signal?.addEventListener('abort', onAbort, { once: true });
 
-      child.stdout?.on('data', (d) => {
-        const text = d.toString().trim();
-        if (text) onLog(redactSecrets(text));
-      });
-      child.stderr?.on('data', (d) => {
-        const text = d.toString().trim();
-        if (text) onLog(redactSecrets(text));
-      });
-      child.on('error', (err) => {
-        signal?.removeEventListener('abort', onAbort);
-        reject(err);
-      });
+      const emit = (d: Buffer) => {
+        for (const line of d.toString().split(/\r?\n/)) {
+          const text = line.trim();
+          if (text) {
+            onLog(redactSecrets(text.slice(0, MAX_LOG_LINE_CHARS)));
+          }
+        }
+      };
+      child.stdout?.on('data', emit);
+      child.stderr?.on('data', emit);
+      child.on('error', (err) => settle(() => reject(err)));
       child.on('close', (code) => {
-        signal?.removeEventListener('abort', onAbort);
-        if (code === 0) resolve();
-        else
-          reject(
-            new Error(
-              redactSecrets(`Command '${command}' exited with code ${code}`),
-            ),
-          );
+        settle(() => {
+          if (code === 0) resolve();
+          else
+            reject(
+              new Error(
+                redactSecrets(
+                  `Command '${args[0]} ${args[1] || ''}' exited with code ${code}`,
+                ),
+              ),
+            );
+        });
       });
     });
   }
@@ -331,11 +515,68 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
     return total;
   }
 
+  /** Fail the deploy early, with a clear message, instead of filling the disk. */
+  private assertDiskSpace(dir: string): void {
+    const minFreeMb = Number(process.env.SEMAY_MIN_FREE_DISK_MB || 1024);
+    if (!Number.isFinite(minFreeMb) || minFreeMb <= 0) return;
+    try {
+      const stats = (fs as any).statfsSync?.(dir);
+      if (!stats) return;
+      const freeMb = (stats.bavail * stats.bsize) / (1024 * 1024);
+      if (freeMb < minFreeMb) {
+        throw new Error(
+          `Platform disk is nearly full (${Math.floor(freeMb)} MB free, ${minFreeMb} MB required). Deployment refused; contact the operator.`,
+        );
+      }
+    } catch (err: any) {
+      if (/nearly full/.test(err?.message || '')) throw err;
+      // statfs unsupported on this platform: do not block deploys.
+    }
+  }
+
+  /**
+   * A Git repository (unlike an uploaded archive, which rejects symlinks)
+   * can contain symlinks pointing anywhere on the host. Docker COPY follows
+   * symlinks in the build context, so `link -> /etc` plus `COPY . .` would
+   * bake host files into the tenant image. Reject escaping symlinks.
+   */
+  private assertNoEscapingSymlinks(workDir: string): void {
+    const root = fs.realpathSync(workDir);
+    let visited = 0;
+    const walk = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.name === '.git') continue;
+        if (++visited > 100_000) {
+          throw new Error('Repository contains too many files (limit 100000).');
+        }
+        const full = path.join(dir, entry.name);
+        if (entry.isSymbolicLink()) {
+          let target: string;
+          try {
+            target = fs.realpathSync(full);
+          } catch {
+            throw new Error(
+              `Repository contains a broken symlink '${path.relative(root, full)}'. Remove it and redeploy.`,
+            );
+          }
+          if (target !== root && !target.startsWith(`${root}${path.sep}`)) {
+            throw new Error(
+              `Repository contains a symlink '${path.relative(root, full)}' pointing outside the repository. Symlinks to host paths are not allowed.`,
+            );
+          }
+        } else if (entry.isDirectory()) {
+          walk(full);
+        }
+      }
+    };
+    walk(root);
+  }
+
   private async getUsedDockerHostPorts(): Promise<Set<number>> {
     const used = new Set<number>();
     try {
       const out = await this.execCapture(
-        'docker ps -a --format "{{.Ports}}"',
+        ['docker', 'ps', '-a', '--format', '{{.Ports}}'],
         this.buildsDir,
       );
       const matches = out.matchAll(/:(\d+)->/g);
@@ -344,7 +585,7 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
         if (Number.isFinite(p) && p > 0) used.add(p);
       }
     } catch {
-      // ignore if docker daemon check is mocked in unit tests
+      // docker daemon unreachable: bind probing below still applies
     }
     return used;
   }
@@ -362,51 +603,65 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
       });
 
     const isPortFree = async (port: number) => {
-      if (usedDockerPorts.has(port)) return false;
-      const bindAll = await canBind(port, '0.0.0.0');
-      if (!bindAll) return false;
-      return canBind(port, '127.0.0.1');
+      if (usedDockerPorts.has(port) || this.reservedPorts.has(port)) return false;
+      return canBind(port, '0.0.0.0');
     };
 
-    let port = startPort;
-    while (!(await isPortFree(port))) {
+    let port = Math.max(4001, startPort);
+    const ceiling = port + 2000;
+    while (port <= ceiling && !(await isPortFree(port))) {
       port += 1;
     }
+    if (port > ceiling) {
+      throw new Error(
+        'No free host port available for this deployment. The host port range is exhausted; contact the operator.',
+      );
+    }
+    // Reserve synchronously so concurrent deploys cannot pick the same port.
+    this.reservedPorts.add(port);
     this.nextPort = port + 1;
     return port;
   }
 
   private normalizeHealthPath(rawPath?: string | null): string {
-    if (!rawPath || typeof rawPath !== 'string') return '/';
-    const trimmed = rawPath.trim();
-    if (!trimmed) return '/';
-    return trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+    return normalizeHealthPath(rawPath);
   }
 
   private safeRestartPolicy(rawPolicy?: string | null): string {
-    const allowed = new Set(['unless-stopped', 'always', 'on-failure', 'no']);
     const p = (rawPolicy || '').trim().toLowerCase();
-    return allowed.has(p) ? p : 'unless-stopped';
+    // Cap crash loops: on-failure without a retry limit restarts forever.
+    if (p === 'on-failure') return 'on-failure:5';
+    if (p === 'unless-stopped' || p === 'always' || p === 'no') return p;
+    return 'unless-stopped';
   }
 
-  private async checkPortHealthy(
+  private checkPortHealthy(
     port: number,
     healthPath = '/',
+    hosts: string[] = ['127.0.0.1'],
   ): Promise<boolean> {
     const normalizedPath = this.normalizeHealthPath(healthPath);
-    return new Promise((resolve) => {
-      const req = http.get(
-        `http://localhost:${port}${normalizedPath}`,
-        (res) => {
-          resolve(res.statusCode !== undefined && res.statusCode < 500);
-        },
-      );
-      req.on('error', () => resolve(false));
-      req.setTimeout(1200, () => {
-        req.destroy();
-        resolve(false);
+    const probe = (host: string) =>
+      new Promise<boolean>((resolve) => {
+        const req = http.get(
+          { host, port, path: normalizedPath, timeout: 1200 },
+          (res) => {
+            res.resume();
+            resolve(res.statusCode !== undefined && res.statusCode < 500);
+          },
+        );
+        req.on('error', () => resolve(false));
+        req.on('timeout', () => {
+          req.destroy();
+          resolve(false);
+        });
       });
-    });
+    return (async () => {
+      for (const host of hosts) {
+        if (await probe(host)) return true;
+      }
+      return false;
+    })();
   }
 
   private async verifyContainerHealthy(
@@ -415,17 +670,20 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
     healthPath: string,
     appType: string | undefined,
     onLog: (msg: string) => void,
+    probeHosts: string[] = ['127.0.0.1'],
+    signal?: AbortSignal,
   ): Promise<boolean> {
     if (appType === 'WORKER' || appType === 'CRON_JOB') {
       onLog(
         `[HEALTH] Checking background ${appType} container process status...`,
       );
       for (let i = 0; i < 3; i++) {
+        if (signal?.aborted) return false;
         await new Promise((r) => setTimeout(r, 1000));
         try {
           const state = (
             await this.execCapture(
-              `docker inspect -f "{{.State.Running}}" ${containerId}`,
+              ['docker', 'inspect', '-f', '{{.State.Running}}', containerId],
               this.buildsDir,
             )
           )
@@ -441,10 +699,11 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
       return true;
     }
 
-    onLog(`[HEALTH] Probing http://localhost:${hostPort}${healthPath}...`);
+    onLog(`[HEALTH] Probing port ${hostPort}${healthPath}...`);
     for (let i = 0; i < 20; i++) {
+      if (signal?.aborted) return false;
       await new Promise((r) => setTimeout(r, 1000));
-      if (await this.checkPortHealthy(hostPort, healthPath)) {
+      if (await this.checkPortHealthy(hostPort, healthPath, probeHosts)) {
         return true;
       }
     }
@@ -454,6 +713,7 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
   async removeProjectProxyRoute(projectName: string): Promise<void> {
     const host = this.proxy.getSubdomainHost(projectName);
     await this.proxy.removeRoute(host).catch(() => {});
+    await this.protection?.removeForHost(host).catch(() => false);
   }
 
   async inspectReplicaRuntime(containerId: string): Promise<{
@@ -462,14 +722,16 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
     port: number | null;
   }> {
     let running = false;
-    try {
-      const state = await this.execCapture(
-        `docker inspect --format "{{.State.Running}}" ${containerId}`,
-        this.buildsDir,
-      );
-      running = state.trim().toLowerCase() === 'true';
-    } catch {
-      running = false;
+    if (isValidContainerId(containerId)) {
+      try {
+        const state = await this.execCapture(
+          ['docker', 'inspect', '--format', '{{.State.Running}}', containerId],
+          this.buildsDir,
+        );
+        running = state.trim().toLowerCase() === 'true';
+      } catch {
+        running = false;
+      }
     }
     const port = running ? await this.getContainerHostPort(containerId) : null;
     return { containerId, running, port };
@@ -507,6 +769,14 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
       hostPorts.length === 1 && !healthCheckPath ? hostPorts[0] : hostPorts,
       healthCheckPath ? { healthCheckPath } : undefined,
     );
+    await this.protection?.removeForHost(oldHost).catch(() => false);
+    if (routed) {
+      await this.syncProtectionRoute(
+        { id: projectId },
+        newHost,
+        'PRODUCTION',
+      );
+    }
     const existing = this.runningApps.get(projectId);
     if (existing) {
       existing.projectName = newName;
@@ -527,21 +797,33 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
     buildKey?: string,
     commitHash?: string,
     archiveKeyOverride?: string | null,
+    signal?: AbortSignal,
   ): Promise<string> {
-    const safeName = project.name.toLowerCase().replace(/[^a-z0-9_-]/g, '_');
+    const safeBranch = validateBranchName(branch || 'main');
+    const safeName = String(project.name || 'app')
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]/g, '_');
     const folderName = buildKey
       ? `${safeName}-${buildKey.replace(/[^a-z0-9_-]/gi, '')}`
       : safeName;
     const projectDir = path.resolve(this.buildsDir, folderName);
+    if (!projectDir.startsWith(`${this.buildsDir}${path.sep}`)) {
+      throw new Error('Invalid workspace path.');
+    }
+    this.assertDiskSpace(this.buildsDir);
 
     const effectiveArchiveKey =
       archiveKeyOverride ||
       (project.sourceType === 'ARCHIVE' ? project.archiveKey : null);
 
     if (effectiveArchiveKey) {
-      onLog(
-        `[ARCHIVE] Extracting validated ZIP bundle '${effectiveArchiveKey}' into isolated workspace...`,
-      );
+      // Archive keys are minted as "<projectId>/<uuid>.zip"; never let one
+      // project deploy (and thereby read) another project's archive.
+      const keyProject = String(effectiveArchiveKey).split('/')[0];
+      if (project.id && keyProject !== String(project.id).replace(/[^a-zA-Z0-9_-]/g, '')) {
+        throw new Error('Archive does not belong to this project.');
+      }
+      onLog('[ARCHIVE] Extracting validated ZIP bundle into isolated workspace...');
       if (fs.existsSync(projectDir)) {
         fs.rmSync(projectDir, { recursive: true, force: true });
       }
@@ -560,51 +842,60 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
     }
 
     // The access token must never be part of the clone URL: URLs leak into
-    // `ps`/argv, `git remote -v`, and error messages that are persisted as
-    // build logs. Git picks the credential up from its own config env instead.
-    const cloneUrl = project.repositoryUrl;
+    // `ps`/argv, `git remote -v`, and error messages persisted as build
+    // logs. Git picks the credential up from its own config env instead.
+    const cloneUrl = validateRepositoryUrl(project.repositoryUrl);
+    await assertRepositoryHostResolvesPublic(cloneUrl);
     const gitEnv = this.gitAuthEnv(gitToken);
-    const runGit = (args: string, cwd: string) =>
-      this.execCommand(args, cwd, onLog, undefined, gitEnv);
-
-    if (!fs.existsSync(projectDir)) {
-      onLog(
-        `[GIT] Cloning repository '${project.repositoryUrl}' (branch: ${branch})...`,
+    const runGit = (args: string[], cwd: string) =>
+      this.execCommand(['git', ...args], cwd, onLog, signal, gitEnv);
+    const clone = async (withBranch: boolean) => {
+      if (fs.existsSync(projectDir)) {
+        fs.rmSync(projectDir, { recursive: true, force: true });
+      }
+      await runGit(
+        [
+          'clone',
+          '--depth',
+          '1',
+          '--single-branch',
+          '--no-tags',
+          ...(withBranch ? ['-b', safeBranch] : []),
+          '--',
+          cloneUrl,
+          projectDir,
+        ],
+        this.buildsDir,
       );
+    };
+
+    if (!fs.existsSync(path.join(projectDir, '.git'))) {
+      onLog(`[GIT] Cloning repository (branch: ${safeBranch})...`);
       try {
-        await runGit(
-          `git clone --depth 1 -b ${branch} "${cloneUrl}" "${projectDir}"`,
-          this.buildsDir,
-        );
-      } catch {
-        onLog(
-          `[WARN] Branch '${branch}' clone failed, cloning default branch...`,
-        );
-        await runGit(
-          `git clone --depth 1 "${cloneUrl}" "${projectDir}"`,
-          this.buildsDir,
-        );
+        await clone(true);
+      } catch (err) {
+        if (signal?.aborted) throw err;
+        onLog(`[WARN] Branch '${safeBranch}' clone failed, cloning default branch...`);
+        await clone(false);
       }
     } else {
-      onLog(`[GIT] Syncing latest commits on '${branch}'...`);
+      onLog(`[GIT] Syncing latest commits on '${safeBranch}'...`);
       try {
         await runGit(
-          `git -C "${projectDir}" fetch --depth 1 origin ${branch}`,
+          ['-C', projectDir, 'fetch', '--depth', '1', '--no-tags', 'origin', safeBranch],
           projectDir,
         );
         await runGit(
-          `git -C "${projectDir}" reset --hard origin/${branch}`,
+          ['-C', projectDir, 'reset', '--hard', `origin/${safeBranch}`],
           projectDir,
+        );
+        await runGit(['-C', projectDir, 'clean', '-fdx'], projectDir).catch(
+          () => {},
         );
       } catch (err: any) {
-        onLog(
-          `[WARN] Git sync failed (${err.message}). Re-cloning workspace...`,
-        );
-        fs.rmSync(projectDir, { recursive: true, force: true });
-        await runGit(
-          `git clone --depth 1 "${cloneUrl}" "${projectDir}"`,
-          this.buildsDir,
-        );
+        if (signal?.aborted) throw err;
+        onLog(`[WARN] Git sync failed (${err.message}). Re-cloning workspace...`);
+        await clone(true).catch(() => clone(false));
       }
     }
 
@@ -613,29 +904,26 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
       /^[0-9a-fA-F]{7,40}$/.test(commitHash.trim()) &&
       fs.existsSync(path.join(projectDir, '.git'))
     ) {
-      const targetCommit = commitHash.trim();
+      const targetCommit = commitHash.trim().toLowerCase();
       onLog(`[GIT] Checking out pinned commit '${targetCommit}'...`);
       try {
         try {
           await runGit(
-            `git -C "${projectDir}" fetch --depth 1 origin ${targetCommit}`,
+            ['-C', projectDir, 'fetch', '--depth', '1', 'origin', targetCommit],
             projectDir,
           );
         } catch {
-          await runGit(
-            `git -C "${projectDir}" fetch --unshallow`,
-            projectDir,
-          ).catch(() =>
-            runGit(`git -C "${projectDir}" fetch origin`, projectDir),
+          await runGit(['-C', projectDir, 'fetch', '--unshallow'], projectDir).catch(
+            () => runGit(['-C', projectDir, 'fetch', 'origin'], projectDir),
           );
         }
         await runGit(
-          `git -C "${projectDir}" checkout --force ${targetCommit}`,
+          ['-C', projectDir, 'checkout', '--force', targetCommit],
           projectDir,
         );
       } catch {
         onLog(
-          `[WARN] Commit '${targetCommit}' is not in this repository. Building the head of '${branch}' instead.`,
+          `[WARN] Commit '${targetCommit}' is not in this repository. Building the head of '${safeBranch}' instead.`,
         );
       }
     }
@@ -655,17 +943,20 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
       fs.existsSync(path.resolve(projectDir, 'Dockerfile'));
     if (hasFiles) return;
 
+    const rawName = String(project.name || 'app');
+    const htmlName = escapeHtml(rawName);
+    const jsName = JSON.stringify(rawName);
     const fw = (project.framework || '').toLowerCase();
     if (project.appType === 'FRONTEND_STATIC' || fw === 'static') {
       fs.writeFileSync(
         path.resolve(projectDir, 'index.html'),
         `<!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><title>${project.name} · Semay</title></head>
+<head><meta charset="utf-8"><title>${htmlName} · Semay</title></head>
 <body style="font-family:system-ui;background:#070709;color:#f8fafc;display:grid;place-items:center;min-height:100vh;margin:0">
   <div style="text-align:center;border:1px solid #1e293b;padding:2rem 3rem;border-radius:8px">
     <p style="color:#10B981;font-family:monospace;font-size:12px">SEMAY STATIC EDGE</p>
-    <h1>${project.name}</h1>
+    <h1>${htmlName}</h1>
     <p style="color:#94a3b8">Deployed and running on Semay.</p>
   </div>
 </body>
@@ -700,7 +991,10 @@ if __name__ == "__main__":
       fs.writeFileSync(path.resolve(sitePkg, '__init__.py'), '');
       fs.writeFileSync(
         path.resolve(sitePkg, 'settings.py'),
-        `SECRET_KEY = "semay-starter-key"
+        // Per-project random secret, overridable via env; never a shared
+        // hardcoded key across tenants.
+        `import os
+SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY") or ${JSON.stringify(crypto.randomBytes(32).toString('hex'))}
 DEBUG = False
 ALLOWED_HOSTS = ["*"]
 ROOT_URLCONF = "semay_site.urls"
@@ -713,7 +1007,7 @@ WSGI_APPLICATION = "semay_site.wsgi.application"
 from django.urls import path
 
 def home(_request):
-    return JsonResponse({"status": "ok", "service": "${project.name}", "framework": "django", "platform": "Semay"})
+    return JsonResponse({"status": "ok", "service": ${jsName}, "framework": "django", "platform": "Semay"})
 
 urlpatterns = [path("", home)]
 `,
@@ -742,7 +1036,7 @@ app = FastAPI()
 
 @app.get("/")
 def root():
-    return {"status": "ok", "service": "${project.name}", "platform": "Semay"}
+    return {"status": "ok", "service": ${jsName}, "platform": "Semay"}
 `,
       );
       onLog('[TEMPLATE] Scaffolded FastAPI Python starter.');
@@ -754,7 +1048,7 @@ def root():
         path.resolve(projectDir, 'package.json'),
         JSON.stringify(
           {
-            name: project.name.toLowerCase().replace(/[^a-z0-9-]/g, '-'),
+            name: rawName.toLowerCase().replace(/[^a-z0-9-]/g, '-'),
             version: '1.0.0',
             private: true,
             scripts: {
@@ -778,7 +1072,7 @@ def root():
       fs.mkdirSync(path.resolve(projectDir, 'app'), { recursive: true });
       fs.writeFileSync(
         path.resolve(projectDir, 'app', 'layout.tsx'),
-        `export const metadata = { title: '${project.name} · Semay' };
+        `export const metadata = { title: ${JSON.stringify(`${rawName} · Semay`)} };
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return <html lang="en"><body style={{ margin: 0, background: '#070709', color: '#f8fafc', fontFamily: 'system-ui' }}>{children}</body></html>;
 }
@@ -791,7 +1085,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <main style={{ minHeight: '100vh', display: 'grid', placeItems: 'center' }}>
       <div style={{ textAlign: 'center', border: '1px solid #1e293b', padding: '2rem 3rem', borderRadius: 8 }}>
         <p style={{ color: '#10B981', fontFamily: 'monospace', fontSize: 12 }}>SEMAY NEXT.JS EDGE</p>
-        <h1>${project.name}</h1>
+        <h1>{${jsName}}</h1>
         <p style={{ color: '#94a3b8' }}>Running live on Semay Cloud.</p>
       </div>
     </main>
@@ -808,7 +1102,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       path.resolve(projectDir, 'package.json'),
       JSON.stringify(
         {
-          name: project.name.toLowerCase().replace(/[^a-z0-9-]/g, '-'),
+          name: rawName.toLowerCase().replace(/[^a-z0-9-]/g, '-'),
           version: '1.0.0',
           private: true,
           scripts: {
@@ -827,7 +1121,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
 const port = Number(process.env.PORT || 3000);
 const server = http.createServer((req, res) => {
   res.writeHead(200, { 'Content-Type': 'application/json' });
-  res.end(JSON.stringify({ status: 'ok', service: '${project.name}', path: req.url }));
+  res.end(JSON.stringify({ status: 'ok', service: ${jsName}, path: req.url }));
 });
 server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port));
 `,
@@ -839,15 +1133,22 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
     project: any,
     projectDir: string,
   ): string | null {
+    const root = path.resolve(projectDir);
+    const requested = project.outputDirectory
+      ? path.resolve(root, String(project.outputDirectory))
+      : null;
     const candidates = [
-      project.outputDirectory
-        ? path.resolve(projectDir, project.outputDirectory)
+      // A user-supplied output directory must stay inside the workspace;
+      // "../../etc" must never become a Dockerfile COPY source.
+      requested &&
+      (requested === root || requested.startsWith(`${root}${path.sep}`))
+        ? requested
         : null,
-      path.resolve(projectDir, 'dist'),
-      path.resolve(projectDir, 'build'),
-      path.resolve(projectDir, 'out'),
-      path.resolve(projectDir, 'public'),
-      projectDir,
+      path.resolve(root, 'dist'),
+      path.resolve(root, 'build'),
+      path.resolve(root, 'out'),
+      path.resolve(root, 'public'),
+      root,
     ].filter(Boolean) as string[];
 
     for (const dir of candidates) {
@@ -859,8 +1160,7 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
       }
     }
 
-    // Check subdirectories (e.g., Angular dist/<project-name>/browser or dist/<project-name>)
-    const distDir = path.resolve(projectDir, 'dist');
+    const distDir = path.resolve(root, 'dist');
     if (fs.existsSync(distDir)) {
       try {
         const subdirs = fs.readdirSync(distDir, { withFileTypes: true });
@@ -888,8 +1188,17 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
     staticRelPath: string,
     nginxConfRelPath: string,
   ): string {
+    for (const rel of [staticRelPath, nginxConfRelPath]) {
+      if (
+        rel.includes('..') ||
+        /["\\\r\n\x00]/.test(rel) ||
+        path.isAbsolute(rel)
+      ) {
+        throw new Error(`Unsafe static output path '${rel}'.`);
+      }
+    }
     return [
-      'FROM nginx:alpine',
+      'FROM nginx:1.27-alpine',
       `COPY "${staticRelPath}" /usr/share/nginx/html`,
       `COPY "${nginxConfRelPath}" /etc/nginx/conf.d/default.conf`,
       'EXPOSE 80',
@@ -912,9 +1221,10 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
   }
 
   async getContainerHostPort(containerId: string): Promise<number | null> {
+    if (!isValidContainerId(containerId)) return null;
     try {
       const portOut = await this.execCapture(
-        `docker port ${containerId}`,
+        ['docker', 'port', containerId],
         this.buildsDir,
       );
       const match = portOut.match(/:(\d+)\b/);
@@ -924,17 +1234,45 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
     }
   }
 
+  /** Write a docker --env-file with owner-only permissions. */
+  private writeEnvFile(
+    filePath: string,
+    vars: Array<{ key: string; value: string }>,
+  ): void {
+    const lines = vars.map((v) => `${v.key}=${v.value}`);
+    fs.writeFileSync(filePath, lines.join('\n'), { mode: 0o600 });
+    try {
+      fs.chmodSync(filePath, 0o600);
+    } catch {}
+  }
+
+  private buildResourceArgs(project: any): string[] {
+    // Builds get a floor above small runtime plans (a Next.js build does
+    // not fit in 512 MB) but are still hard-capped.
+    const cpu = Math.min(2, Math.max(1, clampCpuLimit(project.cpuLimit)));
+    const memoryMb = Math.min(
+      4096,
+      Math.max(2048, clampMemoryMb(project.memoryLimitMb)),
+    );
+    return [
+      `--cpu-period=100000`,
+      `--cpu-quota=${Math.round(cpu * 100000)}`,
+      `--memory=${memoryMb}m`,
+      `--memory-swap=${memoryMb}m`,
+    ];
+  }
+
   private async launchVerifiedReplicas(params: {
     project: any;
     imageName: string;
     replicaCount: number;
     containerPort: number;
     isStatic: boolean;
-    hasUserDockerfile: boolean;
     projectNetwork: string;
     envFilePath: string | null;
     containerNamePrefix: string;
     onLog: (msg: string) => void;
+    signal?: AbortSignal;
   }): Promise<{ containerIds: string[]; ports: number[] }> {
     const {
       project,
@@ -942,44 +1280,83 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
       replicaCount,
       containerPort,
       isStatic,
-      hasUserDockerfile,
       projectNetwork,
       envFilePath,
       containerNamePrefix,
       onLog,
+      signal,
     } = params;
 
-    const cpuLimit = project.cpuLimit || 0.5;
-    const memoryMb = project.memoryLimitMb || 512;
-    const pidsLimit = 128;
+    const cpuLimit = clampCpuLimit(project.cpuLimit);
+    const memoryMb = clampMemoryMb(project.memoryLimitMb);
     const restartPolicy = this.safeRestartPolicy(project.restartPolicy);
     const healthPath = this.normalizeHealthPath(project.healthCheckPath);
-    const envFileFlag = envFilePath ? ` --env-file "${envFilePath}"` : '';
-    const userFlag = !hasUserDockerfile && !isStatic ? '--user 1000:1000 ' : '';
 
-    let volumeFlags = '';
+    // Bind the published port to the project-network gateway (reachable by
+    // Caddy via host.docker.internal) rather than 0.0.0.0, so tenant apps
+    // are not directly reachable from the internet bypassing the proxy.
+    // Operators with a host-network proxy can set TENANT_PORT_BIND_ADDRESS.
+    const bindAddress =
+      process.env.TENANT_PORT_BIND_ADDRESS ||
+      (await this.getNetworkGateway(projectNetwork)) ||
+      '0.0.0.0';
+    if (bindAddress === '0.0.0.0') {
+      onLog(
+        '[WARN] Could not determine project network gateway; publishing container port on all host interfaces.',
+      );
+    }
+    const probeHosts = Array.from(
+      new Set(
+        [bindAddress, '127.0.0.1', 'host.docker.internal'].filter(
+          (h) => h && h !== '0.0.0.0',
+        ),
+      ),
+    );
+
+    const volumeArgs: string[] = [];
     if (this.prisma) {
       const attachedVolumes = await this.prisma.persistentVolume
         .findMany({ where: { attachedTo: `project:${project.id}` } })
         .catch(() => []);
+      const volumesRoot = path.resolve(
+        this.dataDir,
+        'compute',
+        'volumes',
+      );
       for (const vol of attachedVolumes) {
         const mountPath = path.posix.normalize(
-          (vol.mountPath || '/data').trim(),
+          String(vol.mountPath || '/data').trim(),
         );
         if (
           !mountPath.startsWith('/') ||
-          mountPath === '/' ||
-          mountPath.includes('..') ||
+          BLOCKED_MOUNT_PATHS.some(
+            (blocked) =>
+              mountPath === blocked || mountPath.startsWith(`${blocked}/`),
+          ) ||
           mountPath.includes(':') ||
           /[\s"'`$\\]/.test(mountPath)
         ) {
+          onLog(
+            `[WARN] Skipping persistent volume with unsafe mount path '${mountPath}'.`,
+          );
           continue;
         }
-        const hostPath =
-          vol.hostPath ||
-          path.resolve(process.cwd(), 'data', 'compute', 'volumes', vol.id);
+        // Host paths come from the DB; only ever mount from the platform
+        // volumes root, never an arbitrary host directory.
+        const hostPath = vol.hostPath
+          ? path.resolve(String(vol.hostPath))
+          : path.resolve(volumesRoot, String(vol.id));
+        if (
+          hostPath !== volumesRoot &&
+          !hostPath.startsWith(`${volumesRoot}${path.sep}`)
+        ) {
+          onLog(
+            '[WARN] Skipping persistent volume whose host path is outside the platform volumes directory.',
+          );
+          continue;
+        }
         fs.mkdirSync(hostPath, { recursive: true });
-        volumeFlags += ` -v "${hostPath.replace(/\\/g, '/')}:${mountPath}"`;
+        volumeArgs.push('-v', `${hostPath}:${mountPath}`);
       }
     }
 
@@ -988,36 +1365,113 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
 
     try {
       for (let idx = 0; idx < replicaCount; idx++) {
+        if (signal?.aborted) {
+          throw new Error('Deployment cancelled or timed out before launch completed.');
+        }
         const hostPort = await this.findFreePort(this.nextPort);
         const suffix = replicaCount > 1 ? `-r${idx + 1}` : '';
-        const containerName = `${containerNamePrefix}${suffix}-${Date.now().toString().slice(-4)}`;
+        const containerName = `${containerNamePrefix}${suffix}-${crypto.randomBytes(3).toString('hex')}`;
 
         onLog(
-          `[DOCKER] Starting hardened container ${containerName} (replica ${idx + 1}/${replicaCount}) on network ${projectNetwork} (${cpuLimit} vCPU / ${memoryMb}MB / PIDs ${pidsLimit})...`,
+          `[DOCKER] Starting hardened container ${containerName} (replica ${idx + 1}/${replicaCount}) on network ${projectNetwork} (${cpuLimit} vCPU / ${memoryMb}MB / PIDs ${PIDS_LIMIT})...`,
         );
 
-        const dockerCmd = isStatic
-          ? `docker run -d --name ${containerName} --network ${projectNetwork} --add-host=host.docker.internal:127.0.0.1 --cap-drop=ALL --cap-add=CHOWN --cap-add=SETGID --cap-add=SETUID --cap-add=DAC_OVERRIDE --security-opt=no-new-privileges:true --pids-limit=${pidsLimit} --memory=${memoryMb}m --memory-swap=${memoryMb}m --cpus=${cpuLimit} --read-only --tmpfs /var/cache/nginx:rw,noexec,nosuid --tmpfs /var/run:rw,noexec,nosuid --tmpfs /tmp:rw,noexec,nosuid --restart ${restartPolicy} -p ${hostPort}:${containerPort}${volumeFlags} ${imageName}`
-          : `docker run -d --name ${containerName} --network ${projectNetwork} --add-host=host.docker.internal:127.0.0.1 ${userFlag}--cap-drop=ALL --security-opt=no-new-privileges:true --pids-limit=${pidsLimit} --memory=${memoryMb}m --memory-swap=${memoryMb}m --cpus=${cpuLimit} --restart ${restartPolicy} -p ${hostPort}:${containerPort}${envFileFlag}${volumeFlags} ${imageName}`;
+        const args = [
+          'docker',
+          'run',
+          '-d',
+          '--name',
+          containerName,
+          '--network',
+          projectNetwork,
+          '--add-host=host.docker.internal:127.0.0.1',
+          '--label',
+          'semay.managed=true',
+          '--label',
+          `semay.project=${String(project.id || '')}`,
+          '--cap-drop=ALL',
+          ...(isStatic
+            ? [
+                '--cap-add=CHOWN',
+                '--cap-add=SETGID',
+                '--cap-add=SETUID',
+                '--cap-add=DAC_OVERRIDE',
+              ]
+            : ['--user', '1000:1000']),
+          '--security-opt=no-new-privileges:true',
+          `--pids-limit=${PIDS_LIMIT}`,
+          `--memory=${memoryMb}m`,
+          `--memory-swap=${memoryMb}m`,
+          `--cpus=${cpuLimit}`,
+          '--ulimit',
+          'nofile=4096:4096',
+          '--log-opt',
+          'max-size=10m',
+          '--log-opt',
+          'max-file=3',
+          ...(isStatic
+            ? [
+                '--read-only',
+                '--tmpfs',
+                '/var/cache/nginx:rw,noexec,nosuid,size=32m',
+                '--tmpfs',
+                '/var/run:rw,noexec,nosuid,size=16m',
+                '--tmpfs',
+                '/tmp:rw,noexec,nosuid,size=64m',
+              ]
+            : ['--tmpfs', '/tmp:rw,noexec,nosuid,size=128m']),
+          '--restart',
+          restartPolicy,
+          '-p',
+          `${bindAddress}:${hostPort}:${containerPort}`,
+          ...(envFilePath && !isStatic ? ['--env-file', envFilePath] : []),
+          ...volumeArgs,
+          imageName,
+        ];
 
         let cid: string;
         try {
-          cid = await this.execCapture(dockerCmd, this.buildsDir);
+          cid = await this.execCapture(args, this.buildsDir);
         } catch (runErr) {
-          await this.stopContainer(containerName);
+          // Only remove the container we just tried to create if Docker
+          // actually created it under our unique name; never blindly
+          // delete by a name another tenant might own.
+          const existing = await this.execCapture(
+            [
+              'docker',
+              'ps',
+              '-aq',
+              '--filter',
+              `name=^/${containerName}$`,
+              '--filter',
+              `label=semay.project=${String(project.id || '')}`,
+            ],
+            this.buildsDir,
+          ).catch(() => '');
+          if (existing.trim()) {
+            await this.stopContainer(existing.trim().split(/\s+/)[0]);
+          }
+          this.reservedPorts.delete(hostPort);
           throw runErr;
         }
-        launchedIds.push(cid);
+        launchedIds.push(cid.trim().split(/\s+/).pop() || cid);
         launchedPorts.push(hostPort);
 
         const healthy = await this.verifyContainerHealthy(
-          cid,
+          launchedIds[launchedIds.length - 1],
           hostPort,
           healthPath,
           project.appType,
           onLog,
+          probeHosts,
+          signal,
         );
         if (!healthy) {
+          const tail = await this.getContainerLogs(
+            launchedIds[launchedIds.length - 1],
+            30,
+          ).catch(() => [] as string[]);
+          for (const line of tail) onLog(`[CONTAINER] ${line}`);
           throw new Error(
             project.appType === 'WORKER' || project.appType === 'CRON_JOB'
               ? `Container ${project.appType} process failed stability check.`
@@ -1033,7 +1487,38 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
         await this.stopContainer(cid);
       }
       throw err;
+    } finally {
+      for (const port of launchedPorts) this.reservedPorts.delete(port);
     }
+  }
+
+  private projectSlug(project: any): string {
+    const slug =
+      String(project.name || 'app')
+        .toLowerCase()
+        .replace(/[^a-z0-9-]/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 40) || 'app';
+    const shortId = String(project.id || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '')
+      .slice(0, 8);
+    // Include the project id so two tenants with similar names can never
+    // collide on image or container names.
+    return shortId ? `${slug}-${shortId}` : slug;
+  }
+
+  private assertRoutedOrDev(routed: boolean, onLog: (m: string) => void): void {
+    if (routed) return;
+    const baseDomain = (process.env.BASE_DOMAIN || 'localhost').toLowerCase();
+    if (baseDomain !== 'localhost' && !baseDomain.endsWith('.localhost')) {
+      throw new Error(
+        'Container is healthy but the proxy route could not be registered, so the app would not be reachable. Deployment failed instead of reporting a dead URL.',
+      );
+    }
+    onLog(
+      '[WARN] Proxy route not registered (local development); app is reachable on its host port only.',
+    );
   }
 
   async deployApp(
@@ -1055,50 +1540,74 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
       () => controller.abort(),
       BUILD_TIMEOUT_MS,
     );
+    timeoutHandle.unref?.();
     const activeSignal = options?.signal || controller.signal;
+    // Validate env up front so a bad variable fails before any build work.
+    const envVars = validateEnvVars(project.envVars || []);
 
     const deployTag = options?.deploymentId
       ? options.deploymentId.slice(0, 12)
       : Date.now().toString();
-    const safeName = project.name.toLowerCase().replace(/[^a-z0-9_-]/g, '_');
+    const safeName = String(project.name || 'app')
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]/g, '_');
     const expectedIsolatedDir = path.resolve(
       this.buildsDir,
       `${safeName}-${deployTag.replace(/[^a-z0-9_-]/gi, '')}`,
     );
-    const workDir = await this.prepareProjectWorkspace(
-      project,
-      branch,
-      gitToken,
-      onLog,
-      deployTag,
-      options?.commitHash,
-      options?.archiveKey,
-    );
-    const workspaceBytes = this.getDirectorySizeBytes(workDir);
-    if (workspaceBytes > MAX_WORKSPACE_BYTES) {
-      if (workDir === expectedIsolatedDir && fs.existsSync(workDir)) {
-        fs.rmSync(workDir, { recursive: true, force: true });
-      }
+    let workDir: string;
+    try {
+      workDir = await this.prepareProjectWorkspace(
+        project,
+        branch,
+        gitToken,
+        onLog,
+        deployTag,
+        options?.commitHash,
+        options?.archiveKey,
+        activeSignal,
+      );
+    } catch (err) {
       clearTimeout(timeoutHandle);
-      throw new Error('Repository exceeds the 500 MB workspace size limit.');
+      throw err;
     }
-
-    const projectDir = project.rootDirectory
-      ? path.resolve(workDir, project.rootDirectory)
-      : workDir;
-    if (
-      projectDir !== workDir &&
-      !projectDir.startsWith(`${workDir}${path.sep}`)
-    ) {
+    const cleanupWorkspace = () => {
       clearTimeout(timeoutHandle);
-      throw new Error('Invalid rootDirectory outside repository workspace.');
+      if (workDir === expectedIsolatedDir && fs.existsSync(workDir)) {
+        try {
+          fs.rmSync(workDir, { recursive: true, force: true });
+        } catch {}
+      }
+    };
+    let projectDir: string;
+    try {
+      const workspaceBytes = this.getDirectorySizeBytes(workDir);
+      if (workspaceBytes > MAX_WORKSPACE_BYTES) {
+        throw new Error(
+          'Repository exceeds the 500 MB workspace size limit. Remove large files or use Git LFS pointers and redeploy.',
+        );
+      }
+      this.assertNoEscapingSymlinks(workDir);
+      projectDir = project.rootDirectory
+        ? path.resolve(workDir, String(project.rootDirectory))
+        : workDir;
+      if (
+        projectDir !== workDir &&
+        !projectDir.startsWith(`${workDir}${path.sep}`)
+      ) {
+        throw new Error('Invalid rootDirectory outside repository workspace.');
+      }
+    } catch (err) {
+      cleanupWorkspace();
+      throw err;
     }
 
     const projectNetwork = await this.ensureProjectNetwork(project.id);
+    const buildNetwork = await this.ensureBuildNetwork(project.id);
     const isPreview = options?.environment === 'PREVIEW';
     const previewTag = options?.prNumber
       ? `pr-${options.prNumber}`
-      : branch.replace(/[^a-z0-9-]/gi, '-');
+      : String(branch).replace(/[^a-z0-9-]/gi, '-');
     const oldContainerIds: string[] = Array.from(
       new Set(
         [project.containerId, ...(project.containerIds || [])].filter(
@@ -1109,22 +1618,21 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
     const replicaCount = isPreview
       ? 1
       : Math.max(1, Math.min(10, Number(project.replicas || 1)));
-    const safeSlug = project.name.toLowerCase().replace(/[^a-z0-9-]/g, '-');
+    const safeSlug = this.projectSlug(project);
     const containerPrefix = isPreview
-      ? `semay-${safeSlug}-preview-${previewTag}`
+      ? `semay-${safeSlug}-preview-${previewTag}`.slice(0, 60)
       : `semay-${safeSlug}`;
     const imageName = `semay/${safeSlug}:${isPreview ? `preview-${previewTag}-${deployTag}` : deployTag}`;
-    const cpuLimit = project.cpuLimit || 0.5;
-    const memoryMb = project.memoryLimitMb || 512;
-    const pidsLimit = 128;
+    const cpuLimit = clampCpuLimit(project.cpuLimit);
+    const memoryMb = clampMemoryMb(project.memoryLimitMb);
     const healthPath = this.normalizeHealthPath(project.healthCheckPath);
 
-    const envFilePath = path.resolve(projectDir, '.env.semay');
+    const envFilePath = path.resolve(
+      this.buildsDir,
+      `.env.semay.${safeSlug}.${crypto.randomBytes(4).toString('hex')}`,
+    );
     const semayDockerfile = path.resolve(projectDir, 'Dockerfile.semay');
     const nginxConf = path.resolve(projectDir, '.nginx.semay.conf');
-    const envLines = (project.envVars || []).map(
-      (v: { key: string; value: string }) => `${v.key}=${v.value}`,
-    );
 
     const hasUserDockerfile = fs.existsSync(
       path.resolve(projectDir, 'Dockerfile'),
@@ -1132,10 +1640,54 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
     const detectedRuntime = this.detectRuntime(project, projectDir);
     const isStaticFrontend = detectedRuntime === 'static' && !hasUserDockerfile;
 
-    let containerPort = Number(project.port) > 0 ? Number(project.port) : 3000;
+    let containerPort = clampContainerPort(project.port, 3000);
     let launched: { containerIds: string[]; ports: number[] } = {
       containerIds: [],
       ports: [],
+    };
+
+    const dockerBuild = async (dockerfile: string | null) => {
+      // Keep VCS metadata and local env files out of the build context
+      // (and therefore out of the image) even if the repo has no
+      // .dockerignore of its own. BuildKit reads <dockerfile>.dockerignore.
+      const ignorePath = `${dockerfile || path.resolve(projectDir, 'Dockerfile')}.dockerignore`;
+      const wroteIgnore = !fs.existsSync(ignorePath);
+      if (wroteIgnore) {
+        fs.writeFileSync(
+          ignorePath,
+          ['.git', '.env', '.env.*', '!.env.example', ''].join('\n'),
+        );
+      }
+      try {
+        await this.execCommand(
+        [
+          'docker',
+          'build',
+          '--network',
+          buildNetwork,
+          ...this.buildResourceArgs(project),
+          '--ulimit',
+          'nofile=4096:4096',
+          '--label',
+          'semay.managed=true',
+          '--label',
+          `semay.project=${String(project.id || '')}`,
+          ...(dockerfile ? ['-f', dockerfile] : []),
+          '-t',
+          imageName,
+          projectDir,
+        ],
+          projectDir,
+          onLog,
+          activeSignal,
+        );
+      } finally {
+        if (wroteIgnore) {
+          try {
+            fs.unlinkSync(ignorePath);
+          } catch {}
+        }
+      }
     };
 
     try {
@@ -1155,18 +1707,59 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
           const hasLockfile = fs.existsSync(
             path.resolve(projectDir, 'package-lock.json'),
           );
-          const requestedInstall =
-            project.installCommand || 'npm install --production=false';
+          const requestedInstall = validateSingleLineCommand(
+            project.installCommand || 'npm install --production=false',
+            'Install command',
+          );
           const installCmd =
-            requestedInstall.trim() === 'npm ci' && !hasLockfile
+            requestedInstall === 'npm ci' && !hasLockfile
               ? 'npm install --production=false'
               : requestedInstall;
-          const buildCmd = project.buildCommand || 'npm run build';
-          const buildEnvLines = [...envLines, `NODE_ENV=production`];
-          fs.writeFileSync(envFilePath, buildEnvLines.join('\n'));
+          const buildCmd = validateSingleLineCommand(
+            project.buildCommand || 'npm run build',
+            'Build command',
+          );
+          // Only public-prefixed vars reach a static build: anything else
+          // would be baked into (or leaked by) the shipped bundle.
+          const buildEnv = envVars.filter((v) =>
+            PUBLIC_BUILD_ENV_PREFIXES.some((prefix) =>
+              v.key.startsWith(prefix),
+            ),
+          );
+          this.writeEnvFile(envFilePath, [
+            ...buildEnv,
+            { key: 'NODE_ENV', value: 'production' },
+            { key: 'HOME', value: '/tmp' },
+            { key: 'npm_config_cache', value: '/tmp/.npm' },
+          ]);
           try {
             await this.execCommand(
-              `docker run --rm --cap-drop=ALL --security-opt=no-new-privileges:true --pids-limit=${pidsLimit} --memory=${memoryMb}m --memory-swap=${memoryMb}m --cpus=${cpuLimit} --env-file "${envFilePath}" -v "${projectDir}:/app" -w /app node:20-alpine sh -c "${installCmd} && ${buildCmd}"`,
+              [
+                'docker',
+                'run',
+                '--rm',
+                '--network',
+                buildNetwork,
+                '--cap-drop=ALL',
+                '--security-opt=no-new-privileges:true',
+                `--pids-limit=${PIDS_LIMIT}`,
+                `--memory=${Math.min(4096, Math.max(2048, memoryMb))}m`,
+                `--memory-swap=${Math.min(4096, Math.max(2048, memoryMb))}m`,
+                `--cpus=${Math.min(2, Math.max(1, cpuLimit))}`,
+                '--read-only',
+                '--tmpfs',
+                '/tmp:rw,noexec,nosuid,size=512m',
+                '--env-file',
+                envFilePath,
+                '-v',
+                `${projectDir}:/app`,
+                '-w',
+                '/app',
+                'node:20.18-alpine',
+                'sh',
+                '-c',
+                `${installCmd} && ${buildCmd}`,
+              ],
               projectDir,
               onLog,
               activeSignal,
@@ -1178,6 +1771,9 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
             );
             throw dockerBuildErr;
           }
+          // The build container had write access to the workspace; make
+          // sure it did not plant escaping symlinks for the COPY below.
+          this.assertNoEscapingSymlinks(workDir);
         }
 
         const staticDir = this.detectStaticOutputDir(project, projectDir);
@@ -1198,12 +1794,7 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
           semayDockerfile,
           this.generateStaticDockerfile(staticRel, '.nginx.semay.conf'),
         );
-        await this.execCommand(
-          `docker build -f "${semayDockerfile}" -t ${imageName} "${projectDir}"`,
-          projectDir,
-          onLog,
-          activeSignal,
-        );
+        await dockerBuild(semayDockerfile);
 
         containerPort = 80;
         launched = await this.launchVerifiedReplicas({
@@ -1212,20 +1803,20 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
           replicaCount,
           containerPort,
           isStatic: true,
-          hasUserDockerfile: false,
           projectNetwork,
           envFilePath: null,
           containerNamePrefix: containerPrefix,
           onLog,
+          signal: activeSignal,
         });
       } else {
-        let dockerfileFlag = '';
+        let dockerfile: string | null = null;
         if (!hasUserDockerfile) {
           fs.writeFileSync(
             semayDockerfile,
             this.generateDockerfile(project, projectDir, containerPort),
           );
-          dockerfileFlag = `-f "${semayDockerfile}"`;
+          dockerfile = semayDockerfile;
           onLog(
             `[DOCKER] Generated hardened non-root Dockerfile.semay (runtime: ${detectedRuntime}) for isolated container build.`,
           );
@@ -1233,16 +1824,13 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
           onLog('[DOCKER] Detected user Dockerfile. Building image...');
         }
 
-        await this.execCommand(
-          `docker build ${dockerfileFlag} -t ${imageName} "${projectDir}"`,
-          projectDir,
-          onLog,
-          activeSignal,
-        );
+        await dockerBuild(dockerfile);
 
-        envLines.push(`PORT=${containerPort}`);
-        envLines.push(`NODE_ENV=production`);
-        fs.writeFileSync(envFilePath, envLines.join('\n'));
+        this.writeEnvFile(envFilePath, [
+          ...envVars,
+          { key: 'PORT', value: String(containerPort) },
+          { key: 'NODE_ENV', value: 'production' },
+        ]);
 
         launched = await this.launchVerifiedReplicas({
           project,
@@ -1250,11 +1838,11 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
           replicaCount,
           containerPort,
           isStatic: false,
-          hasUserDockerfile,
           projectNetwork,
           envFilePath,
           containerNamePrefix: containerPrefix,
           onLog,
+          signal: activeSignal,
         });
       }
     } finally {
@@ -1271,6 +1859,11 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
           fs.rmSync(workDir, { recursive: true, force: true });
         } catch {}
       }
+    }
+
+    if (activeSignal.aborted) {
+      for (const cid of launched.containerIds) await this.stopContainer(cid);
+      throw new Error('Deployment cancelled or timed out after launch; new containers removed.');
     }
 
     const primaryContainerId = launched.containerIds[0];
@@ -1324,6 +1917,12 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
             healthCheckPath: healthPath,
           })
         : await this.proxy.registerRoute(subdomainHost, primaryPort);
+    try {
+      this.assertRoutedOrDev(routed, onLog);
+    } catch (err) {
+      for (const cid of launched.containerIds) await this.stopContainer(cid);
+      throw err;
+    }
     const publicUrl = routed
       ? isPreview
         ? this.proxy.getPreviewPublicUrl(project.name, previewTag, primaryPort)
@@ -1333,6 +1932,12 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
     if (routed) {
       onLog(
         `[PROXY] Live ${isPreview ? 'preview' : 'production'} subdomain routed: ${publicUrl} -> [${launched.ports.map((p) => `localhost:${p}`).join(', ')}]`,
+      );
+      await this.syncProtectionRoute(
+        project,
+        subdomainHost,
+        isPreview ? 'PREVIEW' : 'PRODUCTION',
+        onLog,
       );
       await this.syncCustomDomains(project, launched.ports, isPreview, onLog);
     }
@@ -1382,6 +1987,9 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
     const healthPath = this.normalizeHealthPath(project.healthCheckPath);
     for (const customDom of project.domains) {
       if (!customDom?.domain) continue;
+      // Never route an unverified domain, even if a caller loaded domains
+      // without the verified filter.
+      if (customDom.verified === false) continue;
       const customRouted = customDom.redirectTo
         ? await this.proxy.registerRedirect(
             customDom.domain,
@@ -1397,6 +2005,10 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
         onLog(
           `[PROXY] Synced custom domain: ${customDom.domain} -> [${ports.map((p) => `localhost:${p}`).join(', ')}]`,
         );
+      } else {
+        onLog(
+          `[WARN] Custom domain ${customDom.domain} could not be routed; check DNS and domain verification.`,
+        );
       }
     }
   }
@@ -1405,17 +2017,37 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
     imageTag: string,
     onLog: (msg: string) => void = () => {},
   ): Promise<void> {
-    const tag = (imageTag || '').trim();
-    if (!/^[a-zA-Z0-9][a-zA-Z0-9._/:@-]{1,199}$/.test(tag)) {
-      throw new Error('Invalid image tag.');
-    }
-    onLog(`[IMAGE] Pulling image '${tag}'...`);
+    const parsed = validateUserImageReference(imageTag);
+    this.assertDiskSpace(this.buildsDir);
+    onLog(`[IMAGE] Pulling image '${parsed.reference}'...`);
     await this.execCommand(
-      `docker pull ${tag}`,
+      ['docker', 'pull', parsed.reference],
       this.buildsDir,
       onLog,
+      undefined,
     );
-    onLog(`[IMAGE] Image '${tag}' pulled.`);
+    // Disk guardrail: refuse (and remove) absurdly large images.
+    const maxImageMb = Number(process.env.SEMAY_MAX_IMAGE_MB || 4096);
+    try {
+      const sizeOut = await this.execCapture(
+        ['docker', 'image', 'inspect', '--format', '{{.Size}}', parsed.reference],
+        this.buildsDir,
+      );
+      const sizeMb = Number(sizeOut.trim()) / (1024 * 1024);
+      if (Number.isFinite(sizeMb) && sizeMb > maxImageMb) {
+        await this.execCapture(
+          ['docker', 'image', 'rm', '-f', parsed.reference],
+          this.buildsDir,
+        ).catch(() => {});
+        throw new Error(
+          `Image '${parsed.reference}' is ${Math.round(sizeMb)} MB, over the ${maxImageMb} MB limit. Use a smaller base image.`,
+        );
+      }
+    } catch (err: any) {
+      if (/over the .* MB limit/.test(err?.message || '')) throw err;
+      // Size inspection is best-effort; pull itself already succeeded.
+    }
+    onLog(`[IMAGE] Image '${parsed.reference}' pulled.`);
   }
 
   async rollbackToImage(
@@ -1423,6 +2055,13 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
     imageName: string,
     onLog: (msg: string) => void = () => {},
   ): Promise<DeployResult> {
+    if (
+      !isPlatformImageReference(imageName) &&
+      !/^[a-zA-Z0-9][a-zA-Z0-9._/:@-]{1,254}$/.test(String(imageName || ''))
+    ) {
+      throw new Error('Invalid image reference for rollback.');
+    }
+    const envVars = validateEnvVars(project.envVars || []);
     const projectNetwork = await this.ensureProjectNetwork(project.id);
     const oldContainerIds: string[] = Array.from(
       new Set(
@@ -1435,27 +2074,24 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
       1,
       Math.min(10, Number(project.replicas || 1)),
     );
-    const safeSlug = project.name.toLowerCase().replace(/[^a-z0-9-]/g, '-');
+    const safeSlug = this.projectSlug(project);
     const isStatic = project.appType === 'FRONTEND_STATIC';
     const containerPort = isStatic
       ? 80
-      : Number(project.port) > 0
-        ? Number(project.port)
-        : 3000;
+      : clampContainerPort(project.port, 3000);
     const healthPath = this.normalizeHealthPath(project.healthCheckPath);
 
-    const envLines = (project.envVars || []).map(
-      (v: { key: string; value: string }) => `${v.key}=${v.value}`,
-    );
     let envFilePath: string | null = null;
     if (!isStatic) {
-      envLines.push(`PORT=${containerPort}`);
-      envLines.push(`NODE_ENV=production`);
       envFilePath = path.resolve(
         this.buildsDir,
-        `.env.semay.rb.${safeSlug}.${Date.now()}`,
+        `.env.semay.rb.${safeSlug}.${crypto.randomBytes(4).toString('hex')}`,
       );
-      fs.writeFileSync(envFilePath, envLines.join('\n'));
+      this.writeEnvFile(envFilePath, [
+        ...envVars,
+        { key: 'PORT', value: String(containerPort) },
+        { key: 'NODE_ENV', value: 'production' },
+      ]);
     }
 
     onLog(
@@ -1469,7 +2105,6 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
         replicaCount,
         containerPort,
         isStatic,
-        hasUserDockerfile: project.appType === 'DOCKER',
         projectNetwork,
         envFilePath,
         containerNamePrefix: `semay-${safeSlug}-rb`,
@@ -1523,11 +2158,23 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
             healthCheckPath: healthPath,
           })
         : await this.proxy.registerRoute(subdomainHost, primaryPort);
+    try {
+      this.assertRoutedOrDev(routed, onLog);
+    } catch (err) {
+      for (const cid of launched.containerIds) await this.stopContainer(cid);
+      throw err;
+    }
     const publicUrl = routed
       ? this.proxy.getPublicUrl(project.name, primaryPort)
       : `http://localhost:${primaryPort}`;
 
     if (routed) {
+      await this.syncProtectionRoute(
+        project,
+        subdomainHost,
+        'PRODUCTION',
+        onLog,
+      );
       await this.syncCustomDomains(project, launched.ports, false, onLog);
     }
 
@@ -1565,16 +2212,22 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
     targetReplicas: number,
     onLog: (msg: string) => void = () => {},
   ): Promise<DeployResult> {
+    if (
+      !isPlatformImageReference(imageName) &&
+      !/^[a-zA-Z0-9][a-zA-Z0-9._/:@-]{1,254}$/.test(String(imageName || ''))
+    ) {
+      throw new Error('Invalid image reference for scaling.');
+    }
+    const target = Math.max(1, Math.min(10, Math.floor(Number(targetReplicas) || 1)));
+    const envVars = validateEnvVars(project.envVars || []);
     const projectNetwork = await this.ensureProjectNetwork(project.id);
-    const safeSlug = project.name.toLowerCase().replace(/[^a-z0-9-]/g, '-');
+    const safeSlug = this.projectSlug(project);
     const isStatic = project.appType === 'FRONTEND_STATIC';
     const isBackgroundService =
       project.appType === 'WORKER' || project.appType === 'CRON_JOB';
     const containerPort = isStatic
       ? 80
-      : Number(project.port) > 0
-        ? Number(project.port)
-        : 3000;
+      : clampContainerPort(project.port, 3000);
     const healthPath = this.normalizeHealthPath(project.healthCheckPath);
 
     const existingIds: string[] = Array.from(
@@ -1598,24 +2251,23 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
     let finalIds: string[] = [];
     let finalPorts: number[] = [];
 
-    if (targetReplicas > healthyExisting.length) {
-      const delta = targetReplicas - healthyExisting.length;
+    if (target > healthyExisting.length) {
+      const delta = target - healthyExisting.length;
       onLog(
         `[SCALE] Scaling up by +${delta} replica(s) from image '${imageName}'...`,
       );
 
       let envFilePath: string | null = null;
       if (!isStatic) {
-        const envLines = (project.envVars || []).map(
-          (v: { key: string; value: string }) => `${v.key}=${v.value}`,
-        );
-        envLines.push(`PORT=${containerPort}`);
-        envLines.push(`NODE_ENV=production`);
         envFilePath = path.resolve(
           this.buildsDir,
-          `.env.semay.scale.${safeSlug}.${Date.now()}`,
+          `.env.semay.scale.${safeSlug}.${crypto.randomBytes(4).toString('hex')}`,
         );
-        fs.writeFileSync(envFilePath, envLines.join('\n'));
+        this.writeEnvFile(envFilePath, [
+          ...envVars,
+          { key: 'PORT', value: String(containerPort) },
+          { key: 'NODE_ENV', value: 'production' },
+        ]);
       }
 
       try {
@@ -1625,7 +2277,6 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
           replicaCount: delta,
           containerPort,
           isStatic,
-          hasUserDockerfile: project.appType === 'DOCKER',
           projectNetwork,
           envFilePath,
           containerNamePrefix: `semay-${safeSlug}-sc`,
@@ -1647,8 +2298,8 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
         }
       }
     } else {
-      const kept = healthyExisting.slice(0, targetReplicas);
-      const surplus = healthyExisting.slice(targetReplicas);
+      const kept = healthyExisting.slice(0, target);
+      const surplus = healthyExisting.slice(target);
       finalIds = kept.map((e) => e.containerId);
       finalPorts = kept.map((e) => e.port).filter((p) => p > 0);
 
@@ -1657,6 +2308,12 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
         await this.proxy.registerRoute(subdomainHost, finalPorts, {
           healthCheckPath: healthPath,
         });
+        await this.syncProtectionRoute(
+          project,
+          subdomainHost,
+          'PRODUCTION',
+          onLog,
+        );
         await this.syncCustomDomains(project, finalPorts, false, onLog);
       }
 
@@ -1698,10 +2355,17 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
     const routed = await this.proxy.registerRoute(subdomainHost, finalPorts, {
       healthCheckPath: healthPath,
     });
+    this.assertRoutedOrDev(routed, onLog);
     const publicUrl = routed
       ? this.proxy.getPublicUrl(project.name, finalPorts[0])
       : `http://localhost:${finalPorts[0]}`;
     if (routed) {
+      await this.syncProtectionRoute(
+        project,
+        subdomainHost,
+        'PRODUCTION',
+        onLog,
+      );
       await this.syncCustomDomains(project, finalPorts, false, onLog);
     }
 
@@ -1731,13 +2395,30 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
   async ensureContainerRunning(
     containerId: string,
   ): Promise<'HEALTHY' | 'RESTARTED' | 'FAILED'> {
+    if (!isValidContainerId(containerId)) return 'FAILED';
     try {
-      const running = await this.execCapture(
-        `docker inspect --format "{{.State.Running}}" ${containerId}`,
+      const raw = await this.execCapture(
+        [
+          'docker',
+          'inspect',
+          '--format',
+          '{{.State.Running}}|{{.RestartCount}}|{{.State.OOMKilled}}',
+          containerId,
+        ],
         this.buildsDir,
       );
+      const [running, restartCountRaw, oom] = raw.trim().split('|');
       if (running === 'true') return 'HEALTHY';
-      await this.execCapture(`docker restart ${containerId}`, this.buildsDir);
+      const restartCount = Number(restartCountRaw) || 0;
+      // Do not feed a crash loop: a container Docker already restarted
+      // repeatedly, or that was OOM-killed, needs a human / new deploy.
+      if (restartCount >= 5 || oom === 'true') {
+        this.logger.warn(
+          `Container ${containerId.slice(0, 12)} is crash-looping (restarts=${restartCount}, oom=${oom}); not restarting again.`,
+        );
+        return 'FAILED';
+      }
+      await this.execCapture(['docker', 'restart', containerId], this.buildsDir);
       this.logger.warn(
         `Auto-restarted stopped container ${containerId.slice(0, 12)}.`,
       );
@@ -1748,29 +2429,38 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
   }
 
   async getContainerLogs(containerId: string, tail = 80): Promise<string[]> {
-    const safeTail = Math.max(1, Math.min(500, Math.floor(tail)));
+    if (!isValidContainerId(containerId)) return [];
+    const safeTail = Math.max(1, Math.min(500, Math.floor(tail) || 80));
     try {
-      const { stdout, stderr } = await new Promise<{
-        stdout: string;
-        stderr: string;
-      }>((resolve, reject) => {
-        execFile(
+      const combined = await new Promise<string>((resolve, reject) => {
+        const child = spawn(
           'docker',
           ['logs', '--tail', String(safeTail), '--timestamps', containerId],
-          { timeout: 10_000, maxBuffer: 2 * 1024 * 1024 },
-          (err, out, errOut) => {
-            if (err && !out && !errOut) {
-              return reject(
-                err instanceof Error ? err : new Error('docker logs failed'),
-              );
-            }
-            resolve({ stdout: out || '', stderr: errOut || '' });
-          },
+          { shell: false, stdio: ['ignore', 'pipe', 'pipe'] },
         );
+        let out = '';
+        const timer = setTimeout(() => {
+          child.kill('SIGKILL');
+          reject(new Error('docker logs timed out'));
+        }, 10_000);
+        timer.unref?.();
+        child.stdout?.on('data', (d) => {
+          if (out.length < MAX_CAPTURE_BYTES) out += d.toString();
+        });
+        child.stderr?.on('data', (d) => {
+          if (out.length < MAX_CAPTURE_BYTES) out += d.toString();
+        });
+        child.on('error', (err) => {
+          clearTimeout(timer);
+          reject(err);
+        });
+        child.on('close', () => {
+          clearTimeout(timer);
+          resolve(out);
+        });
       });
-      const combined = [stdout, stderr].filter(Boolean).join('\n').trim();
-      if (!combined) return [];
-      return combined.split(/\r?\n/).slice(-safeTail);
+      if (!combined.trim()) return [];
+      return combined.trim().split(/\r?\n/).slice(-safeTail);
     } catch {
       return [];
     }
@@ -1793,9 +2483,17 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
     netRxMb: number;
     netTxMb: number;
   } | null> {
+    if (!isValidContainerId(containerId)) return null;
     try {
       const raw = await this.execCapture(
-        `docker stats --no-stream --format "{{.CPUPerc}}|{{.MemUsage}}|{{.NetIO}}" ${containerId}`,
+        [
+          'docker',
+          'stats',
+          '--no-stream',
+          '--format',
+          '{{.CPUPerc}}|{{.MemUsage}}|{{.NetIO}}',
+          containerId,
+        ],
         this.buildsDir,
       );
       const [cpuStr, memStr, netStr] = raw.split('|');
@@ -1821,25 +2519,35 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
 
   async getRuntimeLogs(containerId: string, tail = 200): Promise<string[]> {
     const safeTail = Math.min(Math.max(Number(tail) || 200, 10), 1000);
-    if (!/^[a-zA-Z0-9_-]{6,128}$/.test(containerId)) {
+    if (!isValidContainerId(containerId)) {
       return [];
     }
     return new Promise((resolve) => {
       const child = spawn(
         'docker',
         ['logs', '--tail', String(safeTail), '--timestamps', containerId],
-        { stdio: ['ignore', 'pipe', 'pipe'] },
+        { shell: false, stdio: ['ignore', 'pipe', 'pipe'] },
       );
       let combined = '';
-      child.stdout?.on('data', (d) => (combined += d.toString()));
-      child.stderr?.on('data', (d) => (combined += d.toString()));
-      child.on('error', () => resolve([]));
+      const timer = setTimeout(() => child.kill('SIGKILL'), 10_000);
+      timer.unref?.();
+      child.stdout?.on('data', (d) => {
+        if (combined.length < MAX_CAPTURE_BYTES) combined += d.toString();
+      });
+      child.stderr?.on('data', (d) => {
+        if (combined.length < MAX_CAPTURE_BYTES) combined += d.toString();
+      });
+      child.on('error', () => {
+        clearTimeout(timer);
+        resolve([]);
+      });
       child.on('close', () => {
+        clearTimeout(timer);
         const lines = combined
           .split(/\r?\n/)
           .map((l) => l.trimEnd())
           .filter((l) => l.length > 0);
-        resolve(lines);
+        resolve(lines.slice(-safeTail));
       });
     });
   }

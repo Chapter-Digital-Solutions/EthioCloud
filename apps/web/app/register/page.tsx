@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState, FormEvent } from "react";
+import { useEffect, useState, FormEvent, Suspense } from "react";
+import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import axios from "axios";
 import { motion, AnimatePresence } from "framer-motion";
@@ -10,20 +11,28 @@ import {
   OAuthButtons,
   OtpCodeInput,
   PasswordChecklist,
+  getAuthErrorMessage,
 } from "../../components/auth/AuthPrimitives";
+import { useLanguage } from "../../lib/i18n";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "/api/v1";
 
-function getErrorMessage(err: unknown, fallback: string): string {
-  if (axios.isAxiosError(err)) {
-    const msg = err.response?.data?.message;
-    if (Array.isArray(msg)) return msg.join(", ");
-    if (typeof msg === "string") return msg;
-  }
-  return fallback;
-}
+const PLAN_LABELS: Record<string, string> = {
+  free: "Free · 0 ETB/mo",
+  starter: "Starter · 450 ETB/mo",
+  pro: "Pro · 1,800 ETB/mo",
+};
 
-export default function Register() {
+function RegisterContent() {
+  const searchParams = useSearchParams();
+  const intendedPlan = searchParams.get("plan") || "";
+  const intendedPlanLabel = PLAN_LABELS[intendedPlan];
+  const nextParam = searchParams.get("next");
+  const safeNext =
+    nextParam && nextParam.startsWith("/") && !nextParam.startsWith("//")
+      ? nextParam
+      : null;
+  const { t } = useLanguage();
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
   const [email, setEmail] = useState("");
@@ -66,10 +75,15 @@ export default function Register() {
         firstName,
         lastName,
       });
+      if (intendedPlanLabel) {
+        try {
+          localStorage.setItem("semay_intended_plan", intendedPlan);
+        } catch {}
+      }
       setStep(1);
       setCooldown(60);
     } catch (err: unknown) {
-      setError(getErrorMessage(err, "Registration failed. Please try again."));
+      setError(getAuthErrorMessage(err, "Registration failed. Please try again."));
     } finally {
       setLoading(false);
     }
@@ -85,9 +99,11 @@ export default function Register() {
         email,
         otp: otp.trim(),
       });
-      window.location.href = "/login?verified=true";
+      window.location.href = safeNext
+        ? `/login?verified=true&next=${encodeURIComponent(safeNext)}`
+        : "/login?verified=true";
     } catch (err: unknown) {
-      setError(getErrorMessage(err, "Invalid or expired verification code."));
+      setError(getAuthErrorMessage(err, "Invalid or expired verification code."));
     } finally {
       setVerifying(false);
     }
@@ -103,7 +119,7 @@ export default function Register() {
       setResendMsg("A new 6-digit OTP has been sent.");
       setCooldown(60);
     } catch (err: unknown) {
-      setError(getErrorMessage(err, "Failed to resend code."));
+      setError(getAuthErrorMessage(err, "Failed to resend code."));
     } finally {
       setResending(false);
     }
@@ -126,21 +142,26 @@ export default function Register() {
             className="space-y-6"
           >
             <div className="space-y-2">
-              <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-[#10B981]">
+              <p className="font-mono text-[12px] uppercase tracking-[0.2em] semay-accent-text">
                 Step 01 / 02 · Provisioning
               </p>
               <h1
                 className="font-display font-bold tracking-tight text-[var(--text-primary)]"
                 style={{ fontSize: "clamp(1.85rem, 3.2vw, 2.4rem)", letterSpacing: "-0.03em" }}
               >
-                Provision your{" "}
-                <span className="font-serif italic font-normal text-[#10B981]">cloud</span>{" "}
-                workspace.
+                {t("auth.registerTitle")}
               </h1>
+              {intendedPlanLabel && (
+                <p role="status" className="rounded-md border border-[#10B981]/35 bg-[#10B981]/10 px-4 py-3 text-xs font-mono semay-accent-text">
+                  You picked {intendedPlanLabel}. Your workspace starts on Free —
+                  activate {intendedPlanLabel.split(" ·")[0]} in Billing after
+                  sign-up, paid via Chapa or Telebirr. No charge now.
+                </p>
+              )}
             </div>
 
             {error && (
-              <div className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-400 flex items-start gap-2.5">
+              <div role="alert" className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs semay-error-text flex items-start gap-2.5">
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                 <span>{error}</span>
               </div>
@@ -151,11 +172,13 @@ export default function Register() {
             <form onSubmit={handleRegister} className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1.5">
-                  <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
-                    First Name
+                  <label htmlFor="register-first-name" className="block font-mono text-[12px] uppercase tracking-wider text-[var(--text-muted)]">
+                    {t("auth.firstName")}
                   </label>
                   <input
+                    id="register-first-name"
                     type="text"
+                    autoComplete="given-name"
                     placeholder="Sara"
                     value={firstName}
                     onChange={(e) => setFirstName(e.target.value)}
@@ -164,11 +187,13 @@ export default function Register() {
                   />
                 </div>
                 <div className="space-y-1.5">
-                  <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
-                    Last Name
+                  <label htmlFor="register-last-name" className="block font-mono text-[12px] uppercase tracking-wider text-[var(--text-muted)]">
+                    {t("auth.lastName")}
                   </label>
                   <input
+                    id="register-last-name"
                     type="text"
+                    autoComplete="family-name"
                     placeholder="Tadesse"
                     value={lastName}
                     onChange={(e) => setLastName(e.target.value)}
@@ -179,12 +204,15 @@ export default function Register() {
               </div>
 
               <div className="space-y-1.5">
-                <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
-                  Work Email
+                <label htmlFor="register-email" className="block font-mono text-[12px] uppercase tracking-wider text-[var(--text-muted)]">
+                  {t("auth.email")}
                 </label>
                 <input
+                  id="register-email"
                   type="email"
-                  placeholder="sara@shegerpay.et"
+                  autoComplete="email"
+                  inputMode="email"
+                  placeholder="sara@your-company.example"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   required
@@ -193,13 +221,15 @@ export default function Register() {
               </div>
 
               <div className="space-y-1.5">
-                <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
-                  Password
+                <label htmlFor="register-password" className="block font-mono text-[12px] uppercase tracking-wider text-[var(--text-muted)]">
+                  {t("auth.password")}
                 </label>
                 <div className="relative">
                   <input
+                    id="register-password"
                     type={showPass ? "text" : "password"}
-                    placeholder="Create a strong password"
+                    autoComplete="new-password"
+                    placeholder={t("auth.createPassword")}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     required
@@ -209,7 +239,8 @@ export default function Register() {
                     type="button"
                     onClick={() => setShowPass(!showPass)}
                     aria-label={showPass ? "Hide password" : "Show password"}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                    aria-pressed={showPass}
+                    className="absolute right-1 top-1/2 -translate-y-1/2 w-10 h-10 flex items-center justify-center rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer semay-focusable"
                   >
                     {showPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
@@ -222,15 +253,22 @@ export default function Register() {
                 disabled={loading}
                 className="w-full h-11 rounded-md semay-btn-primary inline-flex items-center justify-center gap-2 text-sm font-semibold cursor-pointer disabled:opacity-50"
               >
-                <span>{loading ? "Provisioning..." : "Create Account"}</span>
+                <span>{loading ? t("auth.creating") : t("auth.create")}</span>
                 {!loading && <ArrowRight className="w-4 h-4" />}
               </button>
             </form>
 
+            <p className="text-[12px] text-[var(--text-muted)]">
+              By creating an account you agree to the{" "}
+              <Link href="/terms" className="underline underline-offset-4 hover:text-[var(--text-primary)]">Terms of Service</Link>{" "}
+              and{" "}
+              <Link href="/privacy" className="underline underline-offset-4 hover:text-[var(--text-primary)]">Privacy Policy</Link>.
+            </p>
+
             <p className="text-xs text-[var(--text-muted)] font-mono pt-1">
-              Already have an account?{" "}
-              <Link href="/login" className="text-[var(--text-primary)] hover:text-[#10B981] underline underline-offset-4">
-                Sign in
+              {t("auth.already")}{" "}
+              <Link href="/login" className="text-[var(--text-primary)] semay-accent-hover underline underline-offset-4">
+                {t("auth.signIn")}
               </Link>
             </p>
           </motion.div>
@@ -244,15 +282,15 @@ export default function Register() {
             className="space-y-6"
           >
             <div className="space-y-2">
-              <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-[#10B981]">
-                Step 02 / 02 · Verify Gmail OTP
+              <p className="font-mono text-[12px] uppercase tracking-[0.2em] semay-accent-text">
+                Step 02 / 02 · Verify Email OTP
               </p>
               <h1
                 className="font-display font-bold tracking-tight text-[var(--text-primary)]"
                 style={{ fontSize: "clamp(1.85rem, 3.2vw, 2.4rem)", letterSpacing: "-0.03em" }}
               >
                 Activate your{" "}
-                <span className="font-serif italic font-normal text-[#10B981]">workspace</span>.
+                <span className="font-serif italic font-normal semay-accent-text">workspace</span>.
               </h1>
               <p className="text-sm text-[var(--text-muted)]">
                 Enter the 6-digit code sent to{" "}
@@ -261,14 +299,14 @@ export default function Register() {
             </div>
 
             {error && (
-              <div className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-400 flex items-start gap-2.5">
+              <div role="alert" className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs semay-error-text flex items-start gap-2.5">
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                 <span>{error}</span>
               </div>
             )}
 
             {resendMsg && (
-              <div className="rounded-md border border-[#10B981]/35 bg-[#10B981]/10 px-4 py-3 text-xs font-mono text-[#10B981]">
+              <div role="status" className="rounded-md border border-[#10B981]/35 bg-[#10B981]/10 px-4 py-3 text-xs font-mono semay-accent-text">
                 {resendMsg}
               </div>
             )}
@@ -291,7 +329,7 @@ export default function Register() {
                 type="button"
                 onClick={handleResendEmail}
                 disabled={resending || cooldown > 0}
-                className="text-[var(--text-muted)] hover:text-[#10B981] cursor-pointer disabled:opacity-50"
+                className="inline-flex min-h-10 items-center px-1 text-[var(--text-muted)] semay-accent-hover cursor-pointer disabled:opacity-50 semay-focusable"
               >
                 {resending ? "Sending..." : cooldown > 0 ? `Resend OTP (${cooldown}s)` : "Resend OTP"}
               </button>
@@ -301,7 +339,7 @@ export default function Register() {
                   setStep(0);
                   setError("");
                 }}
-                className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                className="inline-flex min-h-10 items-center px-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer semay-focusable"
               >
                 Change email
               </button>
@@ -310,5 +348,13 @@ export default function Register() {
         )}
       </AnimatePresence>
     </AuthShell>
+  );
+}
+
+export default function Register() {
+  return (
+    <Suspense fallback={<div className="min-h-screen bg-[var(--bg-canvas)]" />}>
+      <RegisterContent />
+    </Suspense>
   );
 }

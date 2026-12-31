@@ -36,10 +36,21 @@ export class GithubController {
     return this.githubService.detectFramework(req.user.id, repo || '');
   }
 
+  @UseGuards(JwtAuthGuard)
+  @Get('detect-monorepo')
+  detectMonorepo(
+    @Request() req: any,
+    @Query('repo') repo: string,
+    @Query('branch') branch?: string,
+  ) {
+    return this.githubService.detectMonorepo(req.user.id, repo || '', branch);
+  }
+
   @Post('webhook')
   handleWebhook(
     @Headers('x-github-event') event: string = 'push',
     @Headers('x-hub-signature-256') signature: string | undefined,
+    @Headers('x-github-delivery') deliveryId: string | undefined,
     @Body() payload: any,
     @Req() req: RawBodyRequest<ExpressRequest>,
   ) {
@@ -48,6 +59,7 @@ export class GithubController {
       payload,
       signature,
       req?.rawBody,
+      deliveryId,
     );
   }
 }
