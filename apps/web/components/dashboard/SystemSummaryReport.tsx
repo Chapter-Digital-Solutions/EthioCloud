@@ -1,18 +1,68 @@
 "use client";
 
+import { useEffect, useState, useCallback } from "react";
 import Link from "next/link";
 import { Activity, Database, Globe, Rocket } from "lucide-react";
+import { api, getApiErrorMessage } from "../../lib/api";
 import { formatRelativeTime } from "../../lib/format";
 import { StatCard } from "../console/StatCard";
 import type { OverviewMetrics } from "./types";
 
+type Range = "today" | "yesterday" | "7d" | "30d";
+
+const RANGES: { key: Range; label: string }[] = [
+  { key: "today", label: "Today" },
+  { key: "yesterday", label: "Yesterday" },
+  { key: "7d", label: "7d" },
+  { key: "30d", label: "30d" },
+];
+
 interface Props {
+  /** Initial metrics passed from the parent (used on first render) */
   metrics: OverviewMetrics | null;
   loading: boolean;
-  windowLabel?: string;
 }
 
-export function SystemSummaryReport({ metrics, loading, windowLabel }: Props) {
+export function SystemSummaryReport({ metrics: initialMetrics, loading: initialLoading }: Props) {
+  const [range, setRange] = useState<Range>("7d");
+  const [metrics, setMetrics] = useState<OverviewMetrics | null>(initialMetrics);
+  const [loading, setLoading] = useState(initialLoading);
+  const [transitioning, setTransitioning] = useState(false);
+  const [rangeError, setRangeError] = useState("");
+
+  // Sync when parent finishes its initial load (even if initialMetrics is null)
+  useEffect(() => {
+    if (!initialLoading) {
+      setMetrics(initialMetrics);
+      setLoading(false);
+    }
+  }, [initialMetrics, initialLoading]);
+
+  const fetchRange = useCallback(
+    async (r: Range) => {
+      setTransitioning(true);
+      setRangeError("");
+      try {
+        const res = await api.get<OverviewMetrics>(
+          `/projects/metrics/overview?range=${r}`
+        );
+        if (res?.data) setMetrics(res.data);
+      } catch (err) {
+        setRangeError(getApiErrorMessage(err, "Could not refresh this report; showing the previous range."));
+        throw err;
+      } finally {
+        setTransitioning(false);
+      }
+    },
+    []
+  );
+
+  const handleRange = (r: Range) => {
+    const previous = range;
+    setRange(r);
+    fetchRange(r).catch(() => setRange(previous));
+  };
+
   const mon = metrics?.monitoring;
   const recent = metrics?.recentActivity ?? [];
   const successRate = mon?.successRate ?? 0;
@@ -20,32 +70,41 @@ export function SystemSummaryReport({ metrics, loading, windowLabel }: Props) {
   const failedDeploys = mon?.failedDeployments ?? 0;
   const avgMem = mon?.avgMemoryMb ?? 0;
 
-  // Only flag a low success rate when it actually crosses a threshold:
-  // 80%+ is healthy (green), 50-79% needs a look (amber), under 50% is a problem (red).
-  const successDot: "emerald" | "amber" | "red" | "grey" =
-    totalDeploys > 0
-      ? successRate >= 80
-        ? "emerald"
-        : successRate >= 50
-          ? "amber"
-          : "red"
-      : "grey";
-
   return (
     <div className="space-y-8">
-      {/* Header row: title + window label + link */}
+      {/* Header row: title + range tabs + link */}
       <div className="flex items-center justify-between gap-4 flex-wrap">
-        <div className="flex items-baseline gap-2 flex-wrap">
-          <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
-            Health &amp; deployments
-          </h2>
-          {windowLabel && (
-            <span className="font-mono text-xs text-[var(--text-muted)]">
-              {windowLabel}
-            </span>
-          )}
+        <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
+          Health &amp; deployments
+        </h2>
+
+        {/* Range tabs — matching ResourceMetricsPanel underline style */}
+        <div className="flex items-center gap-0">
+          {RANGES.map(({ key, label }) => {
+            const active = range === key;
+            return (
+              <button
+                key={key}
+                onClick={() => handleRange(key)}
+                aria-pressed={active}
+                type="button"
+                className={[
+                  "px-3 py-2 min-h-10 font-mono text-xs transition-colors cursor-pointer",
+                  "border-b-2",
+                  active
+                    ? "border-[#10B981] text-[var(--text-primary)] font-semibold"
+                    : "border-transparent text-[var(--text-muted)] hover:text-[var(--text-secondary)]",
+                ].join(" ")}
+              >
+                {label}
+              </button>
+            );
+          })}
         </div>
 
+        {rangeError && (
+          <span role="alert" className="text-xs text-[#EF4444]">{rangeError}</span>
+        )}
         <Link
           href="/monitoring"
           className="text-xs text-[#10B981] hover:underline shrink-0"
@@ -59,14 +118,13 @@ export function SystemSummaryReport({ metrics, loading, windowLabel }: Props) {
         className={[
           "grid grid-cols-2 lg:grid-cols-4 border-y border-[var(--border-hairline)] divide-y lg:divide-y-0 lg:divide-x divide-[var(--border-hairline)]",
           "transition-opacity duration-300",
-          loading ? "opacity-40" : "opacity-100",
+          transitioning || loading ? "opacity-40" : "opacity-100",
         ].join(" ")}
       >
         <StatCard
           label="Deploy success rate"
           value={metrics === null ? "—" : totalDeploys > 0 ? `${successRate}%` : "—"}
-          dotColor={successDot}
-          title="Build outcomes in the selected date range. Green 80% and above, amber 50–79%, red below 50%."
+          dotColor={successRate >= 80 && totalDeploys > 0 ? "emerald" : "grey"}
           sublabel={
             metrics === null
               ? "metrics unavailable"
@@ -94,8 +152,7 @@ export function SystemSummaryReport({ metrics, loading, windowLabel }: Props) {
           label="Apps running"
           value={metrics === null ? "—" : (mon?.activeContainers ?? 0)}
           dotColor={(mon?.activeContainers ?? 0) > 0 ? "emerald" : "grey"}
-          title="Live count right now. This is point-in-time state, so it does not change with the selected date range."
-          sublabel={metrics === null ? "metrics unavailable" : "Live now — ignores the date range"}
+          sublabel={metrics === null ? "metrics unavailable" : "Apps running now"}
           loading={loading}
         />
         <StatCard
@@ -103,7 +160,6 @@ export function SystemSummaryReport({ metrics, loading, windowLabel }: Props) {
           value={
             metrics === null || (mon?.activeContainers ?? 0) === 0 ? "—" : `${avgMem} MB`
           }
-          title="Average memory of apps running now, from samples in the selected date range."
           sublabel={
             metrics === null
               ? "metrics unavailable"
@@ -126,7 +182,12 @@ export function SystemSummaryReport({ metrics, loading, windowLabel }: Props) {
           </Link>
         </div>
 
-        <div>
+        <div
+          className={[
+            "transition-opacity duration-300",
+            transitioning ? "opacity-40" : "opacity-100",
+          ].join(" ")}
+        >
           {loading ? (
             <div className="h-16 rounded bg-[var(--bg-elevated)] animate-pulse" />
           ) : recent.length === 0 ? (

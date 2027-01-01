@@ -26,8 +26,8 @@ const sections = [
     body: "Pay in Birr with Chapa or Telebirr. Set the most you will pay each month in Billing: Semay warns you at 80% and stops new paid purchases at your cap, while your running apps keep running. You can never be charged past your cap.",
   },
   {
-    title: "Semay Copilot",
-    body: "Ask: “Why did my deploy fail?”, “How much will I pay this month?” Copilot answers from your real projects, logs and bill, labels where each answer came from, and never changes anything without your confirmation.",
+    title: "Semay Copilot & Semay Bot",
+    body: "Visitors: tap “Chat with us” on any public page — Semay Bot answers pricing, deploy steps and getting-started questions from public help knowledge, no login needed, and never sees private data. Logged in: ask Copilot “Why did my deploy fail?” or “How much will I pay this month?” — it answers from your real projects, logs and bill, labels where each answer came from, and never changes anything without your confirmation.",
   },
   {
     title: "Let an AI tool manage Semay (MCP)",
@@ -43,7 +43,7 @@ export default function DocsPage() {
   return (
     <main className="mx-auto min-h-screen max-w-4xl px-4 py-12 text-white">
       <h1 className="text-4xl font-bold">Semay docs</h1>
-      <p className="mt-2 opacity-70">In short: Semay puts your app online from your code, gives it a database and storage if needed, and you pay in Birr. Start with “Deploy a frontend” or “Deploy a backend” below. Stuck? Ask Copilot in your console or open Support.</p>
+      <p className="mt-2 opacity-70">In short: Semay puts your app online from your code, gives it a database and storage if needed, and you pay in Birr. Start with “Deploy a frontend” or “Deploy a backend” below. Stuck? Tap “Chat with us” (Semay Bot, no login needed), ask Copilot in your console, or open Support.</p>
       <div className="mt-8 space-y-4">
         {sections.map((s) => (
           <section key={s.title} className="rounded-2xl border border-white/10 bg-white/[0.03] p-6">

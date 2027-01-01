@@ -5,14 +5,19 @@ import Link from "next/link";
 import { Navbar } from "./Navbar";
 import { ConsoleShell } from "./console/ConsoleShell";
 import { SUPPORT_EMAIL, SUPPORT_MAILTO } from "../lib/site";
+import { PublicChatWidget } from "./PublicChatWidget";
 
-const CONSOLE_OR_AUTH_ROUTES = [
+const AUTH_ROUTES = [
   "/login",
   "/register",
   "/verify-email",
   "/forgot-password",
   "/reset-password",
   "/invite",
+];
+
+const CONSOLE_OR_AUTH_ROUTES = [
+  ...AUTH_ROUTES,
   "/dashboard",
   "/projects",
   "/deployments",
@@ -57,9 +62,15 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
   );
 
   if (isBareRoute) {
+    const isAuthRoute = AUTH_ROUTES.some(
+      (route) => pathname === route || pathname?.startsWith(`${route}/`),
+    );
     return (
       <main className="flex-1 flex flex-col min-h-screen overflow-x-clip bg-[var(--bg-canvas)] text-[var(--text-primary)]">
         {children}
+        {/* Public Semay Bot helps visitors on auth pages too; the
+            authenticated console has its own Copilot page instead. */}
+        {isAuthRoute && <PublicChatWidget />}
       </main>
     );
   }
@@ -84,6 +95,7 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
           </div>
         </footer>
       )}
+      <PublicChatWidget />
     </>
   );
 }

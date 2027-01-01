@@ -301,18 +301,11 @@ export class ProjectsController {
 
   @Get('metrics/overview')
   @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
-  getOverviewMetrics(
-    @Request() req: any,
-    @Query('range') range?: string,
-    @Query('from') from?: string,
-    @Query('to') to?: string,
-  ) {
+  getOverviewMetrics(@Request() req: any, @Query('range') range?: string) {
     return this.projectsService.getOverviewMetrics(
       req.user.id,
       range,
       req.organizationId,
-      from,
-      to,
     );
   }
 

@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { PlatformController, PublicMediaController } from './platform.controller';
 import { PublicTogglesController } from './public-toggles.controller';
+import { PublicCopilotController } from './public-copilot.controller';
 import { PlatformService } from './platform.service';
 import { QualityCheckService } from './quality-check.service';
 import { EdgeCacheService } from './edge-cache.service';
@@ -14,7 +15,7 @@ import { McpController } from './mcp.controller';
 
 @Module({
   imports: [EncryptionModule, DatabasesModule, DeploymentsModule],
-  controllers: [PlatformController, PublicTogglesController, PublicMediaController, McpController],
+  controllers: [PlatformController, PublicTogglesController, PublicCopilotController, PublicMediaController, McpController],
   providers: [
     PlatformService,
     QualityCheckService,
