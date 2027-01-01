@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { AlertTriangle, Database, Globe, Plus, RefreshCw, ShieldCheck } from "lucide-react";
 import { api } from "../../lib/api";
@@ -13,6 +13,12 @@ import { ProjectsLedger, projectStatusKey } from "../../components/dashboard/Pro
 import { ResourceMetricsPanel } from "../../components/dashboard/ResourceMetricsPanel";
 import { DomainsSslLedger } from "../../components/dashboard/DomainsSslLedger";
 import { SystemSummaryReport } from "../../components/dashboard/SystemSummaryReport";
+import {
+  MetricsRangeBar,
+  metricsWindowLabel,
+  metricsWindowQuery,
+  type MetricsWindow,
+} from "../../components/dashboard/MetricsRangeBar";
 import { OnboardingChecklist } from "../../components/dashboard/OnboardingChecklist";
 import type { DashboardProject, OverviewMetrics } from "../../components/dashboard/types";
 
@@ -32,7 +38,12 @@ export default function DashboardPage() {
   const [user, setUser] = useState<ConsoleUser | null>(null);
   const [projects, setProjects] = useState<DashboardProject[]>([]);
   const [metrics, setMetrics] = useState<OverviewMetrics | null>(null);
-  const [metricsRange, setMetricsRange] = useState<"1h" | "24h" | "7d">("7d");
+  const [metricsWindow, setMetricsWindow] = useState<MetricsWindow>({
+    kind: "preset",
+    range: "7d",
+  });
+  const metricsWindowRef = useRef<MetricsWindow>(metricsWindow);
+  metricsWindowRef.current = metricsWindow;
   const [metricsLoading, setMetricsLoading] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -48,7 +59,11 @@ export default function DashboardPage() {
     try {
       const [projRes, metricsRes, guardRes] = await Promise.all([
         api.get<DashboardProject[]>("/projects"),
-        api.get<OverviewMetrics>("/projects/metrics/overview?range=7d").catch((err) => {
+        api
+          .get<OverviewMetrics>(
+            `/projects/metrics/overview?${metricsWindowQuery(metricsWindowRef.current)}`,
+          )
+          .catch((err) => {
           const status = (err as { response?: { status?: number } })?.response?.status;
           setLoadError(
             status === 404
@@ -101,17 +116,17 @@ export default function DashboardPage() {
     void loadWorkspace();
   }, [loadWorkspace]);
 
-  const handleMetricsRangeChange = async (nextRange: "1h" | "24h" | "7d") => {
-    const previousRange = metricsRange;
-    setMetricsRange(nextRange);
+  const handleMetricsWindowChange = async (nextWindow: MetricsWindow) => {
+    const previousWindow = metricsWindow;
+    setMetricsWindow(nextWindow);
     setMetricsLoading(true);
     try {
       const res = await api.get<OverviewMetrics>(
-        `/projects/metrics/overview?range=${nextRange}`,
+        `/projects/metrics/overview?${metricsWindowQuery(nextWindow)}`,
       );
       if (res?.data) setMetrics(res.data);
     } catch {
-      setMetricsRange(previousRange);
+      setMetricsWindow(previousWindow);
       setLoadError("Metrics could not be refreshed; showing the last values the API returned.");
     } finally {
       setMetricsLoading(false);
@@ -309,14 +324,46 @@ export default function DashboardPage() {
           showLiveUrl
         />
 
+        <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[var(--border-hairline)] pb-2">
+          <p className="text-xs text-[var(--text-muted)] max-w-xl">
+            Date range for usage, deployment activity, and health. Live values such as
+            Apps running do not change with the dates.
+          </p>
+          <MetricsRangeBar
+            value={metricsWindow}
+            onChange={(next) => void handleMetricsWindowChange(next)}
+            busy={metricsLoading}
+          />
+        </div>
+
+        <details className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-2 text-xs text-[var(--text-muted)]">
+          <summary className="cursor-pointer font-medium text-[var(--text-primary)] min-h-10 inline-flex items-center">
+            Page guide — Health, deployments and usage
+          </summary>
+          <p className="pb-2 leading-relaxed max-w-3xl">
+            Health &amp; deployments and Deployment activity pair windowed reliability and
+            resource cards (Today, Yesterday, 7d, 30d, or a custom range up to 90 days) with
+            point-in-time container state. Build outcomes — success rate, failed count, and
+            the activity series — follow the selected dates. Apps running, CPU, and memory
+            are live values. See the{" "}
+            <Link href="/monitoring" className="text-[#10B981] hover:underline">
+              full telemetry page
+            </Link>{" "}
+            for per-project detail.
+          </p>
+        </details>
+
         <ResourceMetricsPanel
           metrics={metrics}
           loading={loading || metricsLoading}
-          range={metricsRange}
-          onRangeChange={handleMetricsRangeChange}
+          windowLabel={metricsWindowLabel(metricsWindow)}
         />
 
-        <SystemSummaryReport metrics={metrics} loading={loading} />
+        <SystemSummaryReport
+          metrics={metrics}
+          loading={loading || metricsLoading}
+          windowLabel={metricsWindowLabel(metricsWindow)}
+        />
 
         <DomainsSslLedger domains={metrics ? metrics.domains : null} loading={loading} />
 
