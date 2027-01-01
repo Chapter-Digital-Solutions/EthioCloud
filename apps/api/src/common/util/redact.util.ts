@@ -16,7 +16,10 @@ const GITHUB_PAT =
   /\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,})\b/g;
 const AUTH_HEADER = /(authorization:\s*(?:basic|bearer)\s+)[^\s"']+/gi;
 
-export function redactSecrets(input: unknown): string {
+export function redactSecrets(
+  input: unknown,
+  extraSecrets?: readonly string[],
+): string {
   if (input === null || input === undefined) return '';
 
   let output = typeof input === 'string' ? input : inspect(input);
@@ -24,6 +27,31 @@ export function redactSecrets(input: unknown): string {
   output = output.replace(URL_CREDENTIALS, '$1***@');
   output = output.replace(GITHUB_PAT, '***');
   output = output.replace(AUTH_HEADER, '$1***');
+
+  if (Array.isArray(extraSecrets) && extraSecrets.length > 0) {
+    const candidates = new Set<string>();
+    for (const raw of extraSecrets) {
+      if (typeof raw !== 'string') continue;
+      const val = raw.trim();
+      if (val.length < 4) continue;
+      candidates.add(val);
+      try {
+        const encoded = encodeURIComponent(val);
+        if (encoded && encoded !== val && encoded.length >= 4) {
+          candidates.add(encoded);
+        }
+      } catch {
+        // Ignore malformed surrogate sequences
+      }
+    }
+
+    const sorted = Array.from(candidates).sort((a, b) => b.length - a.length);
+    for (const secret of sorted) {
+      if (output.includes(secret)) {
+        output = output.split(secret).join('***');
+      }
+    }
+  }
 
   return output;
 }

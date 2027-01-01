@@ -30,12 +30,14 @@ export default function DatabasesList() {
   const { canMutate } = useOrgRole();
   const [databases, setDatabases] = useState<DatabaseInstance[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
 
   useEffect(() => {
     if (!localStorage.getItem("user")) {
       window.location.href = "/login";
       return;
     }
+    setLoadError("");
     api
       .get<DatabaseInstance[]>("/databases")
       .then((res) => {
@@ -45,7 +47,12 @@ export default function DatabasesList() {
         if (err?.response?.status === 401) {
           localStorage.removeItem("user");
           window.location.href = "/login";
+          return;
         }
+        setLoadError(
+          err?.response?.data?.message ||
+            "Failed to load workspace databases. Please try again.",
+        );
       })
       .finally(() => setLoading(false));
   }, []);
@@ -67,6 +74,12 @@ export default function DatabasesList() {
             ) : undefined
           }
         />
+
+        {loadError && (
+          <div className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-400">
+            {loadError}
+          </div>
+        )}
 
         {loading ? (
           <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">

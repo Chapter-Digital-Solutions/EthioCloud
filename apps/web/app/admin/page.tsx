@@ -108,6 +108,7 @@ export default function AdminPage() {
   const [restoreTarget, setRestoreTarget] = useState<PlatformBackupRow | null>(null);
   const [restoreConfirmText, setRestoreConfirmText] = useState("");
   const [restoring, setRestoring] = useState(false);
+  const [verifyingKey, setVerifyingKey] = useState<string | null>(null);
 
   const loadCore = useCallback(async () => {
     setErrorMsg("");
@@ -448,6 +449,32 @@ export default function AdminPage() {
     }
   };
 
+  const handleVerifyBackup = async (key: string) => {
+    setVerifyingKey(key);
+    setErrorMsg("");
+    setSuccessMsg("");
+    try {
+      const res = await api.post<{
+        valid: boolean;
+        key: string;
+        bytes: number;
+        sha256: string;
+        reason: string;
+      }>("/admin/backups/verify", { key });
+      if (res.data.valid) {
+        setSuccessMsg(
+          `Verified ${res.data.key} (${formatBytes(res.data.bytes)}, sha256=${res.data.sha256.slice(0, 12)}...): ${res.data.reason}`,
+        );
+      } else {
+        setErrorMsg(res.data.reason || `Integrity check failed for ${key}.`);
+      }
+    } catch (err: unknown) {
+      setErrorMsg(getApiErrorMessage(err, "Failed to verify platform backup."));
+    } finally {
+      setVerifyingKey(null);
+    }
+  };
+
   const handleRestoreBackup = async () => {
     if (!restoreTarget || restoreConfirmText !== "RESTORE") return;
     setRestoring(true);
@@ -765,17 +792,32 @@ export default function AdminPage() {
                               {b.lastModified ? formatRelativeTime(b.lastModified) : "—"}
                             </td>
                             <td className="px-6 py-3.5 text-right">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setRestoreTarget(b);
-                                  setRestoreConfirmText("");
-                                }}
-                                className="inline-flex items-center gap-1.5 px-3 py-1 rounded text-[11px] font-medium border border-amber-500/35 bg-amber-500/10 text-amber-400 hover:bg-amber-500/20 cursor-pointer"
-                              >
-                                <RotateCcw className="w-3 h-3" />
-                                Restore
-                              </button>
+                              <div className="inline-flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  disabled={verifyingKey === b.key}
+                                  onClick={() => handleVerifyBackup(b.key)}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded text-[11px] font-medium border border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981] hover:bg-[#10B981]/20 cursor-pointer disabled:opacity-50"
+                                >
+                                  {verifyingKey === b.key ? (
+                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                  ) : (
+                                    <CheckCircle2 className="w-3 h-3" />
+                                  )}
+                                  Verify
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setRestoreTarget(b);
+                                    setRestoreConfirmText("");
+                                  }}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded text-[11px] font-medium border border-amber-500/35 bg-amber-500/10 text-amber-400 hover:bg-amber-500/20 cursor-pointer"
+                                >
+                                  <RotateCcw className="w-3 h-3" />
+                                  Restore
+                                </button>
+                              </div>
                             </td>
                           </tr>
                         ))}

@@ -30,6 +30,7 @@ import {
   UpdateAnnouncementDto,
   UpdateSystemConfigDto,
   UpdateUserStatusDto,
+  VerifyPlatformBackupDto,
 } from './dto/admin.dto';
 
 @UseGuards(JwtAuthGuard, AdminGuard)
@@ -307,6 +308,27 @@ export class AdminController {
       subtitle: `${res.key} (${res.sizeMb} MB)`,
     });
     return res;
+  }
+
+  @Post('backups/verify')
+  async verifyBackup(
+    @Request() req: any,
+    @Body() dto: VerifyPlatformBackupDto,
+  ) {
+    const result = await this.platformBackupService.verifyBackup(dto.key);
+    await this.activity.recordAudit({
+      actorUserId: req.user?.id,
+      actorEmail: req.user?.email,
+      category: 'admin',
+      action: result.valid
+        ? 'PLATFORM_BACKUP_VERIFIED'
+        : 'PLATFORM_BACKUP_VERIFY_FAILED',
+      title: result.valid
+        ? 'Platform DB backup integrity verified'
+        : 'Platform DB backup failed integrity verification',
+      subtitle: `${dto.key} (${result.sha256.slice(0, 12)}...)`,
+    });
+    return result;
   }
 
   @Post('backups/restore')

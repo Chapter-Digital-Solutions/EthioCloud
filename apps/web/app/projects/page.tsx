@@ -33,8 +33,16 @@ export default function ProjectsIndexPage() {
       ]);
       if (Array.isArray(projRes.data)) setProjects(projRes.data);
       if (Array.isArray(tagsRes.data?.tags)) setAllTags(tagsRes.data.tags);
-    } catch {
-      // ignore
+    } catch (err: any) {
+      if (err?.response?.status === 401) {
+        localStorage.removeItem("user");
+        window.location.href = "/login";
+        return;
+      }
+      setFeedback(
+        err?.response?.data?.message ||
+          "Failed to load projects. Please refresh and try again.",
+      );
     } finally {
       setLoading(false);
     }

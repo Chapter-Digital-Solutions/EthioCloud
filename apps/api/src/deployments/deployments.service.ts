@@ -555,6 +555,7 @@ export class DeploymentsService implements OnModuleInit {
   private resolveProjectWithDecryptedEnv(project: any, targetEnv: string) {
     const normalizedEnv = (targetEnv || 'PRODUCTION').toUpperCase();
     const mergedByKey = new Map<string, string>();
+    const secretValues = new Set<string>();
     const orderedVars = [...(project.envVars || [])].sort((a: any, b: any) => {
       const aAll = (a.environment || 'ALL').toUpperCase() === 'ALL' ? 0 : 1;
       const bAll = (b.environment || 'ALL').toUpperCase() === 'ALL' ? 0 : 1;
@@ -563,7 +564,15 @@ export class DeploymentsService implements OnModuleInit {
     for (const v of orderedVars) {
       const vEnv = (v.environment || 'ALL').toUpperCase();
       if (vEnv === 'ALL' || vEnv === normalizedEnv) {
-        mergedByKey.set(v.key, this.encryption.decrypt(v.value));
+        const plain = this.encryption.decrypt(v.value);
+        mergedByKey.set(v.key, plain);
+        if (
+          plain &&
+          (v.isSecret ||
+            /secret|password|token|private_key|api_key|access_key/i.test(v.key))
+        ) {
+          secretValues.add(plain);
+        }
       }
     }
     return {
@@ -572,6 +581,7 @@ export class DeploymentsService implements OnModuleInit {
         key,
         value,
       })),
+      secretValues: Array.from(secretValues),
     };
   }
 
@@ -619,6 +629,11 @@ export class DeploymentsService implements OnModuleInit {
         targetDeployment.project,
         targetEnv,
       );
+      const projectSecrets: string[] = Array.isArray(
+        decryptedProject.secretValues,
+      )
+        ? decryptedProject.secretValues
+        : [];
       let logs = `[ROLLBACK] Rolling back '${targetDeployment.project.name}' to immutable image '${targetDeployment.imageName}'...\n`;
       const rbDeployment = await this.prisma.deployment.create({
         data: {
@@ -633,23 +648,23 @@ export class DeploymentsService implements OnModuleInit {
         },
       });
 
+      const appendRollbackLog = (msg: string) => {
+        const clean = redactSecrets(msg, projectSecrets);
+        logs += `${clean}\n`;
+        this.gateway.emitLog(rbDeployment.id, clean);
+      };
+
       try {
         await this.databasesService?.ensureAttachedDatabasesReadyAndConnected(
           targetDeployment.projectId,
           decryptedProject.envVars,
-          (msg) => {
-            logs += `${msg}\n`;
-            this.gateway.emitLog(rbDeployment.id, msg);
-          },
+          (msg) => appendRollbackLog(msg),
         );
 
         const result = await this.appRunner.rollbackToImage(
           decryptedProject,
           targetDeployment.imageName,
-          (msg) => {
-            logs += `${msg}\n`;
-            this.gateway.emitLog(rbDeployment.id, msg);
-          },
+          (msg) => appendRollbackLog(msg),
         );
 
         const finalContainerIds =
@@ -690,8 +705,9 @@ export class DeploymentsService implements OnModuleInit {
         });
         return updated;
       } catch (err: any) {
-        logs += `[ERROR] Rollback failed: ${err.message}\n`;
-        const failureReason = this.extractFailureReason(logs, err.message);
+        const safeErr = redactSecrets(err?.message || String(err), projectSecrets);
+        logs += `[ERROR] Rollback failed: ${safeErr}\n`;
+        const failureReason = this.extractFailureReason(logs, safeErr);
         await this.prisma.deployment.update({
           where: { id: rbDeployment.id },
           data: { status: 'ERROR', buildLogs: logs, failureReason },
@@ -924,6 +940,13 @@ export class DeploymentsService implements OnModuleInit {
       targetEnv,
     );
 
+    const projectSecrets: string[] = [
+      ...(Array.isArray(decryptedProject.secretValues)
+        ? decryptedProject.secretValues
+        : []),
+      ...(gitToken ? [gitToken] : []),
+    ];
+
     const startTime = Date.now();
     let accumulatedLogs =
       `[INFO] BullMQ build worker picked up '${project.name}'.\n` +
@@ -933,7 +956,7 @@ export class DeploymentsService implements OnModuleInit {
 
     const appendLog = (msg: string) => {
       const timestamp = new Date().toISOString().substring(11, 19);
-      const formatted = `[${timestamp}] ${redactSecrets(msg)}`;
+      const formatted = `[${timestamp}] ${redactSecrets(msg, projectSecrets)}`;
       accumulatedLogs += formatted + '\n';
       this.gateway.emitLog(deploymentId, formatted);
     };
@@ -1127,10 +1150,11 @@ export class DeploymentsService implements OnModuleInit {
         return;
       }
 
-      appendLog(`[ERROR] Deployment failed: ${err.message || err}`);
+      const safeErr = redactSecrets(err?.message || err, projectSecrets);
+      appendLog(`[ERROR] Deployment failed: ${safeErr}`);
       const failureReason = this.extractFailureReason(
         accumulatedLogs,
-        err.message || String(err),
+        safeErr,
       );
 
       await this.prisma.deployment.update({

@@ -1157,8 +1157,10 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
           );
           const requestedInstall =
             project.installCommand || 'npm install --production=false';
+          const trimmedInstall = requestedInstall.trim();
           const installCmd =
-            requestedInstall.trim() === 'npm ci' && !hasLockfile
+            trimmedInstall === 'npm install' ||
+            (trimmedInstall === 'npm ci' && !hasLockfile)
               ? 'npm install --production=false'
               : requestedInstall;
           const buildCmd = project.buildCommand || 'npm run build';

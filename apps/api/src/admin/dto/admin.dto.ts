@@ -18,6 +18,12 @@ export class UpdateUserStatusDto {
   status: 'ACTIVE' | 'SUSPENDED';
 }
 
+export class VerifyPlatformBackupDto {
+  @IsString()
+  @IsNotEmpty()
+  key: string;
+}
+
 export class RestorePlatformBackupDto {
   @IsString()
   @IsNotEmpty()

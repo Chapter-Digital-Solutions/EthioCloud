@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Injectable,
   Logger,
   OnModuleDestroy,
@@ -8,11 +9,13 @@ import {
   CreateBucketCommand,
   GetObjectCommand,
   HeadBucketCommand,
+  HeadObjectCommand,
   ListObjectsV2Command,
   PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
 import { spawn } from 'child_process';
+import * as crypto from 'crypto';
 
 const PLATFORM_BACKUP_BUCKET = 'semay-platform-backups';
 
@@ -161,9 +164,44 @@ export class PlatformBackupService implements OnModuleInit, OnModuleDestroy {
     );
   }
 
+  private computeSha256(buf: Buffer): string {
+    return crypto.createHash('sha256').update(buf).digest('hex');
+  }
+
+  private validateSqlDump(buf: Buffer): { valid: boolean; reason?: string } {
+    if (!buf || buf.length === 0) {
+      return { valid: false, reason: 'Backup snapshot is empty (0 bytes).' };
+    }
+    const sample = buf.subarray(0, Math.min(buf.length, 4096));
+    if (sample.includes(0)) {
+      return {
+        valid: false,
+        reason: 'Backup snapshot appears binary or corrupted (unexpected NUL byte).',
+      };
+    }
+    const text = sample.toString('utf8');
+    const looksLikeSql =
+      /--\s*PostgreSQL database dump/i.test(text) ||
+      /^\s*(?:--|SET\s+|CREATE\s+|DROP\s+|ALTER\s+|COPY\s+|INSERT\s+|BEGIN;|SELECT\s+)/im.test(
+        text,
+      );
+    if (!looksLikeSql) {
+      return {
+        valid: false,
+        reason: 'Backup snapshot does not contain valid PostgreSQL SQL statements.',
+      };
+    }
+    return { valid: true };
+  }
+
   async backupNow() {
     await this.ensureBucket();
     const dumpBuffer = await this.dumpDatabase();
+    const sqlCheck = this.validateSqlDump(dumpBuffer);
+    if (!sqlCheck.valid) {
+      throw new BadRequestException(sqlCheck.reason || 'Generated backup is invalid.');
+    }
+    const sha256 = this.computeSha256(dumpBuffer);
     const key = `platform-db-${new Date().toISOString().replace(/[:.]/g, '-')}.sql`;
     await this.s3.send(
       new PutObjectCommand({
@@ -171,14 +209,18 @@ export class PlatformBackupService implements OnModuleInit, OnModuleDestroy {
         Key: key,
         Body: dumpBuffer,
         ContentType: 'application/sql',
+        Metadata: { sha256 },
       }),
     );
     const sizeMb = parseFloat((dumpBuffer.length / (1024 * 1024)).toFixed(4));
-    this.logger.log(`Platform DB backup uploaded: ${key} (${sizeMb} MB)`);
+    this.logger.log(
+      `Platform DB backup uploaded: ${key} (${sizeMb} MB, sha256=${sha256.slice(0, 12)}...)`,
+    );
     return {
       bucket: PLATFORM_BACKUP_BUCKET,
       key,
       sizeMb,
+      sha256,
       createdAt: new Date().toISOString(),
     };
   }
@@ -197,7 +239,10 @@ export class PlatformBackupService implements OnModuleInit, OnModuleDestroy {
       .sort((a, b) => (a.lastModified < b.lastModified ? 1 : -1));
   }
 
-  async restoreBackup(key: string) {
+  private async fetchAndVerifyBackup(key: string) {
+    if (!key || !key.trim()) {
+      throw new BadRequestException('Backup key is required.');
+    }
     await this.ensureBucket();
     const res = await this.s3.send(
       new GetObjectCommand({ Bucket: PLATFORM_BACKUP_BUCKET, Key: key }),
@@ -207,8 +252,73 @@ export class PlatformBackupService implements OnModuleInit, OnModuleDestroy {
       chunks.push(Buffer.from(chunk));
     }
     const sqlBuffer = Buffer.concat(chunks);
+    const actualSha256 = this.computeSha256(sqlBuffer);
+
+    let metadata = (res as any).Metadata as Record<string, string> | undefined;
+    if (!metadata || !metadata.sha256) {
+      try {
+        const head = await this.s3.send(
+          new HeadObjectCommand({ Bucket: PLATFORM_BACKUP_BUCKET, Key: key }),
+        );
+        metadata = head.Metadata;
+      } catch {
+        // Ignore HeadObject fallback failures when metadata is unavailable
+      }
+    }
+
+    const expectedSha256 =
+      typeof metadata?.sha256 === 'string' && metadata.sha256.trim()
+        ? metadata.sha256.trim().toLowerCase()
+        : null;
+    const sqlCheck = this.validateSqlDump(sqlBuffer);
+
+    let valid = true;
+    let reason = expectedSha256
+      ? 'SHA-256 checksum and SQL structure verified.'
+      : 'SQL structure verified (legacy backup without SHA-256 metadata).';
+
+    if (expectedSha256 && expectedSha256 !== actualSha256) {
+      valid = false;
+      reason = `Backup integrity check failed: SHA-256 mismatch (expected ${expectedSha256.slice(0, 12)}..., got ${actualSha256.slice(0, 12)}...).`;
+    } else if (!sqlCheck.valid) {
+      valid = false;
+      reason = sqlCheck.reason || 'Backup SQL validation failed.';
+    }
+
+    return {
+      sqlBuffer,
+      verification: {
+        valid,
+        key,
+        bytes: sqlBuffer.length,
+        sha256: actualSha256,
+        expectedSha256,
+        hasChecksumMetadata: Boolean(expectedSha256),
+        reason,
+      },
+    };
+  }
+
+  async verifyBackup(key: string) {
+    const { verification } = await this.fetchAndVerifyBackup(key);
+    return verification;
+  }
+
+  async restoreBackup(key: string) {
+    const { sqlBuffer, verification } = await this.fetchAndVerifyBackup(key);
+    if (!verification.valid) {
+      throw new BadRequestException(verification.reason);
+    }
     await this.applyRestore(sqlBuffer);
-    this.logger.log(`Platform DB restored from MinIO backup: ${key}`);
-    return { restored: true, key, bytes: sqlBuffer.length };
+    this.logger.log(
+      `Platform DB restored from MinIO backup: ${key} (sha256=${verification.sha256.slice(0, 12)}...)`,
+    );
+    return {
+      restored: true,
+      key,
+      bytes: sqlBuffer.length,
+      sha256: verification.sha256,
+      verified: true,
+    };
   }
 }

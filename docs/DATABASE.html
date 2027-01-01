@@ -1,0 +1,754 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Semay (EthioCloud) — Complete Database Design &amp; Data Dictionary</title>
+<style>
+  @page { size: A4; margin: 14mm 12mm; }
+  * { box-sizing: border-box; }
+  body {
+    font-family: "Segoe UI", Inter, system-ui, -apple-system, sans-serif;
+    color: #0f172a;
+    background: #ffffff;
+    line-height: 1.5;
+    max-width: 1080px;
+    margin: 0 auto;
+    padding: 24px 28px;
+    font-size: 12.5px;
+  }
+  h1 { font-size: 24px; border-bottom: 2px solid #0f172a; padding-bottom: 8px; margin-top: 0; }
+  h2 { font-size: 18px; color: #065f46; margin-top: 26px; border-bottom: 1px solid #cbd5e1; padding-bottom: 4px; page-break-after: avoid; }
+  h3 { font-size: 15px; color: #0f172a; margin-top: 20px; page-break-after: avoid; }
+  h4 { font-size: 13.5px; color: #1e293b; margin-top: 16px; margin-bottom: 6px; page-break-after: avoid; }
+  p, li { margin: 4px 0; }
+  code { font-family: "JetBrains Mono", Consolas, monospace; font-size: 11px; background: #f1f5f9; padding: 1px 4px; border-radius: 3px; color: #0f172a; }
+  pre { background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px 12px; overflow-x: auto; font-size: 11px; line-height: 1.4; page-break-inside: avoid; }
+  pre code { background: none; padding: 0; }
+  table { width: 100%; border-collapse: collapse; margin: 8px 0 14px; font-size: 11px; page-break-inside: auto; }
+  thead { display: table-header-group; }
+  tr { page-break-inside: avoid; }
+  th, td { border: 1px solid #cbd5e1; padding: 5px 7px; text-align: left; vertical-align: top; }
+  th { background: #f1f5f9; font-weight: 600; color: #0f172a; }
+  blockquote { border-left: 3px solid #10b981; background: #ecfdf5; margin: 8px 0; padding: 8px 12px; color: #064e3b; }
+  hr { border: none; border-top: 1px solid #e2e8f0; margin: 18px 0; }
+  a { color: #047857; text-decoration: none; }
+  .diagram-box { border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px; background: #f8fafc; margin: 10px 0; page-break-inside: avoid; }
+  .diagram-label { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: #475569; margin-bottom: 6px; }
+  .toolbar { display: flex; gap: 10px; align-items: center; justify-content: flex-end; margin-bottom: 16px; padding-bottom: 12px; border-bottom: 1px solid #e2e8f0; }
+  .btn { cursor: pointer; border: 1px solid #047857; background: #047857; color: #fff; font-size: 12px; font-weight: 600; padding: 7px 14px; border-radius: 6px; }
+  .btn-secondary { background: #fff; color: #0f172a; border-color: #cbd5e1; }
+  @media print { .toolbar { display: none; } body { padding: 0; } }
+</style>
+</head>
+<body>
+<div class="toolbar">
+  <a class="btn btn-secondary" href="./DATABASE.md" download="Semay_DATABASE.md">Download Markdown (.md)</a>
+  <button class="btn" onclick="window.print()">Print / Save as PDF</button>
+</div>
+<h1>Semay (EthioCloud) — Complete Database Design &amp; Data Dictionary</h1>
+<p><strong>Schema Source:</strong> <a href="file:///c:/Users/Hp/Projects/ethiocloud/packages/database/prisma/schema.prisma">schema.prisma</a>  </p>
+<p><strong>Database Engine:</strong> PostgreSQL (<code>prisma-client-js</code> v5.22.0)  </p>
+<p><strong>Scope:</strong> All <strong>39 tables</strong>, column specifications, indexes, foreign keys, logical relationships, cascade rules, encryption rules, business logic, and migration history.</p>
+<hr/>
+<h2>1. Database Architecture &amp; Design Conventions</h2>
+<ol>
+<li><strong>Naming Convention:</strong> Prisma models use <code>PascalCase</code> and fields use <code>camelCase</code>; PostgreSQL tables (<code>@@map</code>) and columns (<code>@map</code>) use <code>snake_case</code>.</li>
+<li><strong>Primary Keys:</strong></li>
+<li><strong>37 tables</strong> use UUID v4 (<code>String @id @default(uuid())</code>).</li>
+<li><strong>2 configuration tables</strong> use natural string keys: <code>plans.id</code> (<code>VarChar(50)</code>) and <code>system_settings.key</code> (<code>VarChar(100)</code>).</li>
+<li><strong>Referential Integrity Styles:</strong></li>
+<li><strong>Strict SQL Foreign Keys (<code>@relation</code>):</strong> 23 tables enforce PostgreSQL foreign-key constraints across identity, organizations, projects, deployments, domains, databases, storage, and billing.</li>
+<li><strong>Logical / Denormalized References (No SQL FK):</strong> Platform observability/compute/ops tables (<code>audit_logs</code>, <code>notifications</code>, <code>quality_check_runs</code>, <code>request_traces</code>, <code>feature_toggles</code>, <code>security_audit_reports</code>, <code>model_router_logs</code>, <code>cloud_pods</code>, <code>persistent_volumes</code>, <code>background_workers</code>, <code>durable_pipelines</code>, <code>media_domain_rules</code>, <code>private_link_configs</code>, <code>support_tickets</code>, <code>platform_announcements</code>, <code>system_settings</code>) store indexed <code>organization_id</code>, <code>project_id</code>, or <code>user_id</code> identifiers without SQL FKs so historical telemetry, audit trails, and background artifacts do not fail or cascade-delete unpredictably.</li>
+<li><strong>Encryption-at-Rest (<code>enc:v1:...</code>):</strong> Implemented in <a href="file:///c:/Users/Hp/Projects/ethiocloud/apps/api/src/common/crypto/encryption.service.ts">encryption.service.ts</a> using AES-256-GCM keyed by <code>sha256(ENCRYPTION_KEY)</code> (validated at boot by <a href="file:///c:/Users/Hp/Projects/ethiocloud/apps/api/src/common/config/secrets.ts">secrets.ts</a>).</li>
+<li><strong>Multi-Tenancy (<code>Organization</code> Workspace Scope):</strong> Implemented via <code>workspaceWhere(userId, organizationId)</code> and <code>ensureLegacyResourcesBackfilled</code> in <a href="file:///c:/Users/Hp/Projects/ethiocloud/apps/api/src/common/workspace/workspace-scope.ts">workspace-scope.ts</a>.</li>
+</ol>
+<hr/>
+<h2>2. Entity-Relationship Diagrams</h2>
+<h3>2.1 Core Relational Schema (Enforced PostgreSQL Foreign Keys)</h3>
+<div class="diagram-box"><div class="diagram-label">Diagram (mermaid)</div><pre class="mermaid">erDiagram
+    users ||--o{ refresh_tokens : "owns sessions"
+    users ||--o{ oauth_accounts : "links providers"
+    users ||--o{ organizations : "owns workspaces"
+    users ||--o{ organization_members : "holds membership"
+    users ||--o{ projects : "owns projects"
+    users ||--o{ database_instances : "owns DBs"
+    users ||--o{ storage_buckets : "owns buckets"
+    users ||--o{ subscriptions : "billed user"
+    users ||--o{ payment_transactions : "initiates payments"
+    users ||--o{ api_keys : "created by"
+
+    organizations ||--o{ organization_members : "contains members"
+    organizations ||--o{ organization_invitations : "invites members"
+    organizations ||--o{ projects : "scopes projects"
+    organizations ||--o{ database_instances : "scopes DBs"
+    organizations ||--o{ storage_buckets : "scopes buckets"
+    organizations ||--o| subscriptions : "has workspace plan"
+    organizations ||--o{ payment_transactions : "scopes payments"
+    organizations ||--o{ api_keys : "scopes API keys"
+
+    plans ||--o{ subscriptions : "governs quotas"
+    plans ||--o{ payment_transactions : "target plan"
+
+    projects ||--o{ deployments : "has builds"
+    projects ||--o{ environment_variables : "stores env vars"
+    projects ||--o{ custom_domains : "routes domains"
+    projects ||--o{ container_metrics : "logs metrics"
+    projects ||--o{ project_page_views : "logs page views"
+    projects ||--o{ project_web_vitals : "logs web vitals"
+    projects ||--o| project_firewall_configs : "configures WAF"
+
+    database_instances ||--o{ database_backups : "backs up to"</pre></div>
+<h3>2.2 Logical Workspace &amp; Platform Module Relationships (Non-FK Links)</h3>
+<div class="diagram-box"><div class="diagram-label">Diagram (mermaid)</div><pre class="mermaid">flowchart LR
+    Org["organizations (id)"] -. "organization_id" .-&gt; Platform["Platform &amp; Ops Tables"]
+    Proj["projects (id)"] -. "project_id" .-&gt; ProjTools["quality_check_runs / request_traces / feature_toggles / security_audit_reports / background_workers / private_link_configs"]
+    Usr["users (id)"] -. "user_id / actor_user_id" .-&gt; Governance["audit_logs / notifications / support_tickets / platform_announcements / system_settings"]
+    Org -. "organization_id" .-&gt; Compute["cloud_pods / persistent_volumes / durable_pipelines / media_domain_rules / model_router_logs"]
+    DB["database_instances"] -. "attach injects DATABASE_URL or REDIS_URL" .-&gt; Env["environment_variables"]</pre></div>
+<hr/>
+<h2>3. Complete Data Dictionary (All 39 Tables)</h2>
+<hr/>
+<h3>Domain A: Authentication &amp; Identity (5 Tables)</h3>
+<h4>1. <code>users</code> (Prisma Model: <code>User</code>)</h4>
+<p>Primary account directory for both regular workspace users (<code>USER</code>) and platform operators (<code>SUPER_ADMIN</code>).</p>
+<table><thead><tr><th>DB Column</th><th>Prisma Field</th><th>Type</th><th>Nullable</th><th>Default</th><th>Constraints / Indexes</th><th>Purpose &amp; Logic</th></tr></thead><tbody>
+<tr><td><code>id</code></td><td><code>id</code></td><td><code>UUID / String</code></td><td>No</td><td><code>uuid()</code></td><td>PK</td><td>Unique user identifier</td></tr>
+<tr><td><code>first_name</code></td><td><code>firstName</code></td><td><code>VarChar(100)</code></td><td>No</td><td>—</td><td>—</td><td>Given name</td></tr>
+<tr><td><code>last_name</code></td><td><code>lastName</code></td><td><code>VarChar(100)</code></td><td>No</td><td>—</td><td>—</td><td>Family name</td></tr>
+<tr><td><code>email</code></td><td><code>email</code></td><td><code>VarChar(255)</code></td><td>No</td><td>—</td><td><code>@unique</code></td><td>Primary email login identifier</td></tr>
+<tr><td><code>password_hash</code></td><td><code>passwordHash</code></td><td><code>Text</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Bcrypt hash (<code>null</code> for OAuth-only signups)</td></tr>
+<tr><td><code>avatar_url</code></td><td><code>avatarUrl</code></td><td><code>Text</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Avatar URL (profile upload or OAuth photo)</td></tr>
+<tr><td><code>default_organization_id</code></td><td><code>defaultOrganizationId</code></td><td><code>VarChar(100)</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Last/preferred active workspace UUID</td></tr>
+<tr><td><code>two_factor_enabled</code></td><td><code>twoFactorEnabled</code></td><td><code>Boolean</code></td><td>No</td><td><code>false</code></td><td>—</td><td>Enables TOTP 2FA challenge on password &amp; OAuth login</td></tr>
+<tr><td><code>two_factor_secret</code></td><td><code>twoFactorSecret</code></td><td><code>Text</code></td><td>Yes</td><td><code>null</code></td><td>Encrypted (<code>enc:v1:...</code>)</td><td>Base32 TOTP secret encrypted at rest</td></tr>
+<tr><td><code>two_factor_backup_codes</code></td><td><code>twoFactorBackupCodes</code></td><td><code>String[]</code></td><td>No</td><td><code>[]</code></td><td>—</td><td>Recovery backup codes list</td></tr>
+<tr><td><code>role</code></td><td><code>role</code></td><td><code>VarChar(50)</code></td><td>No</td><td>—</td><td>—</td><td>Global platform role: <code>'USER'</code> \</td><td><code>'SUPER_ADMIN'</code></td></tr>
+<tr><td><code>status</code></td><td><code>status</code></td><td><code>VarChar(50)</code></td><td>No</td><td>—</td><td>—</td><td>Account state (e.g., <code>'ACTIVE'</code>, <code>'INACTIVE'</code>, <code>'SUSPENDED'</code>)</td></tr>
+<tr><td><code>email_verified</code></td><td><code>emailVerified</code></td><td><code>Boolean</code></td><td>No</td><td><code>false</code></td><td>—</td><td>Email OTP verification state (auto-<code>true</code> on OAuth)</td></tr>
+<tr><td><code>created_at</code></td><td><code>createdAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>now()</code></td><td>—</td><td>Account creation timestamp</td></tr>
+<tr><td><code>updated_at</code></td><td><code>updatedAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>@updatedAt</code></td><td>—</td><td>Last profile/security update timestamp</td></tr>
+</tbody></table>
+<h4>2. <code>refresh_tokens</code> (Prisma Model: <code>RefreshToken</code>)</h4>
+<p>Tracks active refreshable browser/client sessions, supporting rotation, device/IP telemetry, and remote session revocation.</p>
+<table><thead><tr><th>DB Column</th><th>Prisma Field</th><th>Type</th><th>Nullable</th><th>Default</th><th>Constraints / Indexes</th><th>Purpose &amp; Logic</th></tr></thead><tbody>
+<tr><td><code>id</code></td><td><code>id</code></td><td><code>UUID / String</code></td><td>No</td><td><code>uuid()</code></td><td>PK</td><td>Session ID shown in <code>GET /auth/sessions</code></td></tr>
+<tr><td><code>user_id</code></td><td><code>userId</code></td><td><code>UUID / String</code></td><td>No</td><td>—</td><td>FK → <code>users.id</code> (<code>Cascade</code>)</td><td>Owning user</td></tr>
+<tr><td><code>token_hash</code></td><td><code>tokenHash</code></td><td><code>VarChar(255)</code></td><td>No</td><td>—</td><td><code>@unique</code></td><td>SHA-256 hash of raw refresh token</td></tr>
+<tr><td><code>user_agent</code></td><td><code>userAgent</code></td><td><code>VarChar(255)</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Client User-Agent header</td></tr>
+<tr><td><code>ip_address</code></td><td><code>ipAddress</code></td><td><code>VarChar(64)</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Client IP address at login/refresh</td></tr>
+<tr><td><code>last_active_at</code></td><td><code>lastActiveAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>now()</code></td><td>—</td><td>Updated when token is refreshed</td></tr>
+<tr><td><code>expires_at</code></td><td><code>expiresAt</code></td><td><code>DateTime</code></td><td>No</td><td>—</td><td>—</td><td>Session expiry timestamp</td></tr>
+<tr><td><code>revoked_at</code></td><td><code>revokedAt</code></td><td><code>DateTime</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Non-null once logged out or revoked</td></tr>
+<tr><td><code>created_at</code></td><td><code>createdAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>now()</code></td><td>—</td><td>Session start timestamp</td></tr>
+</tbody></table>
+<h4>3. <code>oauth_accounts</code> (Prisma Model: <code>OAuthAccount</code>)</h4>
+<p>Links external OAuth identities (<code>GOOGLE</code>, <code>GITHUB</code>) to <code>User</code> records and persists encrypted GitHub repo tokens.</p>
+<table><thead><tr><th>DB Column</th><th>Prisma Field</th><th>Type</th><th>Nullable</th><th>Default</th><th>Constraints / Indexes</th><th>Purpose &amp; Logic</th></tr></thead><tbody>
+<tr><td><code>id</code></td><td><code>id</code></td><td><code>UUID / String</code></td><td>No</td><td><code>uuid()</code></td><td>PK</td><td>Link ID</td></tr>
+<tr><td><code>user_id</code></td><td><code>userId</code></td><td><code>UUID / String</code></td><td>No</td><td>—</td><td>FK → <code>users.id</code> (<code>Cascade</code>)</td><td>Target Semay user</td></tr>
+<tr><td><code>provider</code></td><td><code>provider</code></td><td><code>VarChar(50)</code></td><td>No</td><td>—</td><td><code>@@unique([provider, providerAccountId])</code></td><td><code>'GOOGLE'</code> \</td><td><code>'GITHUB'</code></td></tr>
+<tr><td><code>provider_account_id</code></td><td><code>providerAccountId</code></td><td><code>VarChar(255)</code></td><td>No</td><td>—</td><td><code>@@unique([provider, providerAccountId])</code></td><td>Provider-issued user ID</td></tr>
+<tr><td><code>access_token</code></td><td><code>accessToken</code></td><td><code>Text</code></td><td>Yes</td><td><code>null</code></td><td>Encrypted (<code>enc:v1:...</code>)</td><td>GitHub OAuth token used for repo listing &amp; private cloning</td></tr>
+<tr><td><code>created_at</code></td><td><code>createdAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>now()</code></td><td>—</td><td>Link creation timestamp</td></tr>
+<tr><td><code>updated_at</code></td><td><code>updatedAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>@updatedAt</code></td><td>—</td><td>Token refresh timestamp</td></tr>
+</tbody></table>
+<h4>4. <code>verification_tokens</code> (Prisma Model: <code>VerificationToken</code>)</h4>
+<p>Short-lived email verification OTP/token store.</p>
+<table><thead><tr><th>DB Column</th><th>Prisma Field</th><th>Type</th><th>Nullable</th><th>Default</th><th>Constraints / Indexes</th><th>Purpose &amp; Logic</th></tr></thead><tbody>
+<tr><td><code>id</code></td><td><code>id</code></td><td><code>UUID / String</code></td><td>No</td><td><code>uuid()</code></td><td>PK</td><td>Record ID</td></tr>
+<tr><td><code>email</code></td><td><code>email</code></td><td><code>VarChar(255)</code></td><td>No</td><td>—</td><td><code>@@unique([email, token])</code></td><td>Target email address</td></tr>
+<tr><td><code>token</code></td><td><code>token</code></td><td><code>VarChar(255)</code></td><td>No</td><td>—</td><td><code>@unique</code>, <code>@@unique([email, token])</code></td><td>6-digit OTP or verification token</td></tr>
+<tr><td><code>expires_at</code></td><td><code>expiresAt</code></td><td><code>DateTime</code></td><td>No</td><td>—</td><td>—</td><td>Token expiration</td></tr>
+<tr><td><code>created_at</code></td><td><code>createdAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>now()</code></td><td>—</td><td>Issuance timestamp</td></tr>
+</tbody></table>
+<h4>5. <code>password_reset_tokens</code> (Prisma Model: <code>PasswordResetToken</code>)</h4>
+<p>Short-lived password reset OTP/token store.</p>
+<table><thead><tr><th>DB Column</th><th>Prisma Field</th><th>Type</th><th>Nullable</th><th>Default</th><th>Constraints / Indexes</th><th>Purpose &amp; Logic</th></tr></thead><tbody>
+<tr><td><code>id</code></td><td><code>id</code></td><td><code>UUID / String</code></td><td>No</td><td><code>uuid()</code></td><td>PK</td><td>Record ID</td></tr>
+<tr><td><code>email</code></td><td><code>email</code></td><td><code>VarChar(255)</code></td><td>No</td><td>—</td><td>—</td><td>User email requesting reset</td></tr>
+<tr><td><code>token</code></td><td><code>token</code></td><td><code>VarChar(255)</code></td><td>No</td><td>—</td><td><code>@unique</code></td><td>Reset token / OTP</td></tr>
+<tr><td><code>expires_at</code></td><td><code>expiresAt</code></td><td><code>DateTime</code></td><td>No</td><td>—</td><td>—</td><td>Expiration deadline</td></tr>
+<tr><td><code>created_at</code></td><td><code>createdAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>now()</code></td><td>—</td><td>Issuance timestamp</td></tr>
+</tbody></table>
+<hr/>
+<h3>Domain B: Workspaces, Team RBAC &amp; API Keys (4 Tables)</h3>
+<h4>6. <code>organizations</code> (Prisma Model: <code>Organization</code>)</h4>
+<p>Multi-tenant workspace container isolating projects, databases, buckets, billing, and API keys.</p>
+<table><thead><tr><th>DB Column</th><th>Prisma Field</th><th>Type</th><th>Nullable</th><th>Default</th><th>Constraints / Indexes</th><th>Purpose &amp; Logic</th></tr></thead><tbody>
+<tr><td><code>id</code></td><td><code>id</code></td><td><code>UUID / String</code></td><td>No</td><td><code>uuid()</code></td><td>PK</td><td>Workspace UUID (<code>X-Organization-Id</code> context)</td></tr>
+<tr><td><code>owner_id</code></td><td><code>ownerId</code></td><td><code>UUID / String</code></td><td>No</td><td>—</td><td>FK → <code>users.id</code> <em>(no cascade)</em></td><td>Primary workspace owner</td></tr>
+<tr><td><code>name</code></td><td><code>name</code></td><td><code>VarChar(150)</code></td><td>No</td><td>—</td><td>—</td><td>Display workspace name</td></tr>
+<tr><td><code>slug</code></td><td><code>slug</code></td><td><code>VarChar(150)</code></td><td>No</td><td>—</td><td><code>@unique</code></td><td>Unique URL-safe workspace slug</td></tr>
+<tr><td><code>description</code></td><td><code>description</code></td><td><code>Text</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Optional workspace description</td></tr>
+<tr><td><code>logo_url</code></td><td><code>logoUrl</code></td><td><code>Text</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Workspace logo URL</td></tr>
+<tr><td><code>require_2fa</code></td><td><code>require2fa</code></td><td><code>Boolean</code></td><td>No</td><td><code>false</code></td><td>—</td><td>Enforced by <code>OrgRoleGuard</code>: blocks non-2FA members from org routes</td></tr>
+<tr><td><code>webhook_url</code></td><td><code>webhookUrl</code></td><td><code>Text</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Outgoing webhook target URL</td></tr>
+<tr><td><code>webhook_events</code></td><td><code>webhookEvents</code></td><td><code>String[]</code></td><td>No</td><td><code>[]</code></td><td>—</td><td>Subscribed event types</td></tr>
+<tr><td><code>created_at</code></td><td><code>createdAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>now()</code></td><td>—</td><td>Creation timestamp</td></tr>
+<tr><td><code>updated_at</code></td><td><code>updatedAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>@updatedAt</code></td><td>—</td><td>Update timestamp</td></tr>
+</tbody></table>
+<h4>7. <code>organization_members</code> (Prisma Model: <code>OrganizationMember</code>)</h4>
+<p>Maps users to organizations with workspace RBAC roles.</p>
+<table><thead><tr><th>DB Column</th><th>Prisma Field</th><th>Type</th><th>Nullable</th><th>Default</th><th>Constraints / Indexes</th><th>Purpose &amp; Logic</th></tr></thead><tbody>
+<tr><td><code>id</code></td><td><code>id</code></td><td><code>UUID / String</code></td><td>No</td><td><code>uuid()</code></td><td>PK</td><td>Membership UUID</td></tr>
+<tr><td><code>organization_id</code></td><td><code>organizationId</code></td><td><code>UUID / String</code></td><td>No</td><td>—</td><td>FK → <code>organizations.id</code> (<code>Cascade</code>), <code>@@unique([organizationId, userId])</code></td><td>Target workspace</td></tr>
+<tr><td><code>user_id</code></td><td><code>userId</code></td><td><code>UUID / String</code></td><td>No</td><td>—</td><td>FK → <code>users.id</code> (<code>Cascade</code>), <code>@@unique([organizationId, userId])</code></td><td>Member user</td></tr>
+<tr><td><code>role</code></td><td><code>role</code></td><td><code>VarChar(50)</code></td><td>No</td><td><code>'DEVELOPER'</code></td><td>—</td><td><code>'OWNER'</code> \</td><td><code>'DEVELOPER'</code> \</td><td><code>'VIEWER'</code></td></tr>
+<tr><td><code>joined_at</code></td><td><code>joinedAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>now()</code></td><td>—</td><td>Membership join timestamp</td></tr>
+</tbody></table>
+<h4>8. <code>organization_invitations</code> (Prisma Model: <code>OrganizationInvitation</code>)</h4>
+<p>Stores pending and accepted email invitations to join an organization.</p>
+<table><thead><tr><th>DB Column</th><th>Prisma Field</th><th>Type</th><th>Nullable</th><th>Default</th><th>Constraints / Indexes</th><th>Purpose &amp; Logic</th></tr></thead><tbody>
+<tr><td><code>id</code></td><td><code>id</code></td><td><code>UUID / String</code></td><td>No</td><td><code>uuid()</code></td><td>PK</td><td>Invite ID</td></tr>
+<tr><td><code>organization_id</code></td><td><code>organizationId</code></td><td><code>UUID / String</code></td><td>No</td><td>—</td><td>FK → <code>organizations.id</code> (<code>Cascade</code>), <code>@@index([organizationId, email])</code></td><td>Inviting workspace</td></tr>
+<tr><td><code>email</code></td><td><code>email</code></td><td><code>VarChar(255)</code></td><td>No</td><td>—</td><td><code>@@index([organizationId, email])</code></td><td>Invited recipient email</td></tr>
+<tr><td><code>role</code></td><td><code>role</code></td><td><code>VarChar(50)</code></td><td>No</td><td><code>'DEVELOPER'</code></td><td>—</td><td>Assigned role on accept: <code>'DEVELOPER'</code> \</td><td><code>'VIEWER'</code></td></tr>
+<tr><td><code>token</code></td><td><code>token</code></td><td><code>VarChar(150)</code></td><td>No</td><td>—</td><td><code>@unique</code></td><td>One-time acceptance token</td></tr>
+<tr><td><code>expires_at</code></td><td><code>expiresAt</code></td><td><code>DateTime</code></td><td>No</td><td>—</td><td>—</td><td>Invitation expiration</td></tr>
+<tr><td><code>accepted_at</code></td><td><code>acceptedAt</code></td><td><code>DateTime</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Populated once accepted</td></tr>
+<tr><td><code>created_at</code></td><td><code>createdAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>now()</code></td><td>—</td><td>Creation timestamp</td></tr>
+</tbody></table>
+<h4>9. <code>api_keys</code> (Prisma Model: <code>ApiKey</code>)</h4>
+<p>Scoped programmatic API keys authenticated by <code>JwtAuthGuard</code> and WebSocket <code>DeploymentsGateway</code>.</p>
+<table><thead><tr><th>DB Column</th><th>Prisma Field</th><th>Type</th><th>Nullable</th><th>Default</th><th>Constraints / Indexes</th><th>Purpose &amp; Logic</th></tr></thead><tbody>
+<tr><td><code>id</code></td><td><code>id</code></td><td><code>UUID / String</code></td><td>No</td><td><code>uuid()</code></td><td>PK</td><td>API Key ID</td></tr>
+<tr><td><code>organization_id</code></td><td><code>organizationId</code></td><td><code>UUID / String</code></td><td>No</td><td>—</td><td>FK → <code>organizations.id</code> (<code>Cascade</code>), <code>@@index([organizationId, createdAt])</code></td><td>Scoped workspace</td></tr>
+<tr><td><code>created_by_user_id</code></td><td><code>createdByUserId</code></td><td><code>UUID / String</code></td><td>No</td><td>—</td><td>FK → <code>users.id</code> (<code>Cascade</code>)</td><td>Creator user</td></tr>
+<tr><td><code>name</code></td><td><code>name</code></td><td><code>VarChar(120)</code></td><td>No</td><td>—</td><td>—</td><td>Human-readable label</td></tr>
+<tr><td><code>key_prefix</code></td><td><code>keyPrefix</code></td><td><code>VarChar(32)</code></td><td>No</td><td>—</td><td>—</td><td>Display prefix (raw secret never stored)</td></tr>
+<tr><td><code>key_hash</code></td><td><code>keyHash</code></td><td><code>VarChar(128)</code></td><td>No</td><td>—</td><td><code>@unique</code></td><td>SHA-256 hash used for lookup</td></tr>
+<tr><td><code>scopes</code></td><td><code>scopes</code></td><td><code>String[]</code></td><td>No</td><td><code>[]</code></td><td>—</td><td>Permission scopes enforced per route</td></tr>
+<tr><td><code>expires_at</code></td><td><code>expiresAt</code></td><td><code>DateTime</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Optional expiry checked on auth</td></tr>
+<tr><td><code>last_used_at</code></td><td><code>lastUsedAt</code></td><td><code>DateTime</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Last authenticated request time</td></tr>
+<tr><td><code>revoked_at</code></td><td><code>revokedAt</code></td><td><code>DateTime</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Non-null once revoked</td></tr>
+<tr><td><code>created_at</code></td><td><code>createdAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>now()</code></td><td>—</td><td>Creation timestamp</td></tr>
+</tbody></table>
+<hr/>
+<h3>Domain C: Projects, Deployments, Domains &amp; Runtime Telemetry (8 Tables)</h3>
+<h4>10. <code>projects</code> (Prisma Model: <code>Project</code>)</h4>
+<p>Core PaaS application entity holding build config, runtime limits, scaling bounds, source mode, and active Docker container references.</p>
+<table><thead><tr><th>DB Column</th><th>Prisma Field</th><th>Type</th><th>Nullable</th><th>Default</th><th>Constraints / Indexes</th><th>Purpose &amp; Logic</th></tr></thead><tbody>
+<tr><td><code>id</code></td><td><code>id</code></td><td><code>UUID / String</code></td><td>No</td><td><code>uuid()</code></td><td>PK</td><td>Project UUID</td></tr>
+<tr><td><code>owner_id</code></td><td><code>ownerId</code></td><td><code>UUID / String</code></td><td>No</td><td>—</td><td>FK → <code>users.id</code> <em>(no cascade)</em></td><td>Creator / user owner</td></tr>
+<tr><td><code>organization_id</code></td><td><code>organizationId</code></td><td><code>UUID / String</code></td><td>Yes</td><td><code>null</code></td><td>FK → <code>organizations.id</code> <em>(no cascade)</em></td><td>Owning workspace</td></tr>
+<tr><td><code>name</code></td><td><code>name</code></td><td><code>VarChar(150)</code></td><td>No</td><td>—</td><td><code>@unique</code></td><td>Globally unique slug (<code>&lt;name&gt;.localhost:8080</code>)</td></tr>
+<tr><td><code>framework</code></td><td><code>framework</code></td><td><code>VarChar(50)</code></td><td>No</td><td>—</td><td>—</td><td>Detected/chosen stack (Next.js, NestJS, Laravel, Spring, Go, .NET, etc.)</td></tr>
+<tr><td><code>app_type</code></td><td><code>appType</code></td><td><code>VarChar(50)</code></td><td>No</td><td><code>'BACKEND'</code></td><td>—</td><td><code>'BACKEND'</code> \</td><td><code>'FRONTEND_STATIC'</code> \</td><td><code>'FULLSTACK_SSR'</code> \</td><td><code>'DOCKER'</code> \</td><td><code>'WORKER'</code> \</td><td><code>'CRON_JOB'</code></td></tr>
+<tr><td><code>cpu_limit</code></td><td><code>cpuLimit</code></td><td><code>Float</code></td><td>No</td><td><code>0.5</code></td><td>—</td><td>Per-replica vCPU cap enforced against <code>Plan.maxCpu</code></td></tr>
+<tr><td><code>memory_limit_mb</code></td><td><code>memoryLimitMb</code></td><td><code>Int</code></td><td>No</td><td><code>512</code></td><td>—</td><td>Per-replica RAM cap (MB) enforced against <code>Plan.maxMemoryMb</code></td></tr>
+<tr><td><code>port</code></td><td><code>port</code></td><td><code>Int</code></td><td>Yes</td><td><code>3000</code></td><td>—</td><td>Internal container listening port</td></tr>
+<tr><td><code>health_check_path</code></td><td><code>healthCheckPath</code></td><td><code>VarChar(255)</code></td><td>Yes</td><td><code>'/'</code></td><td>—</td><td>HTTP probe path (skipped for <code>WORKER</code>/<code>CRON_JOB</code>)</td></tr>
+<tr><td><code>restart_policy</code></td><td><code>restartPolicy</code></td><td><code>VarChar(50)</code></td><td>No</td><td><code>'unless-stopped'</code></td><td>—</td><td>Docker restart policy: <code>'unless-stopped'</code> \</td><td><code>'on-failure'</code> \</td><td><code>'always'</code> \</td><td><code>'no'</code></td></tr>
+<tr><td><code>webhook_secret</code></td><td><code>webhookSecret</code></td><td><code>VarChar(128)</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>HMAC-SHA256 secret for GitHub push webhooks</td></tr>
+<tr><td><code>container_id</code></td><td><code>containerId</code></td><td><code>VarChar(128)</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Primary/replica-1 Docker container ID</td></tr>
+<tr><td><code>repository_url</code></td><td><code>repositoryUrl</code></td><td><code>VarChar(255)</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>GitHub repository URL or <code>owner/repo</code></td></tr>
+<tr><td><code>repository_id</code></td><td><code>repositoryId</code></td><td><code>VarChar(100)</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>GitHub repository numeric/external ID</td></tr>
+<tr><td><code>branch</code></td><td><code>branch</code></td><td><code>VarChar(100)</code></td><td>Yes</td><td><code>'main'</code></td><td>—</td><td>Target Git branch</td></tr>
+<tr><td><code>build_command</code></td><td><code>buildCommand</code></td><td><code>VarChar(255)</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>User build command override</td></tr>
+<tr><td><code>install_command</code></td><td><code>installCommand</code></td><td><code>VarChar(255)</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>User dependency install override</td></tr>
+<tr><td><code>start_command</code></td><td><code>startCommand</code></td><td><code>VarChar(255)</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>User runtime start override</td></tr>
+<tr><td><code>output_directory</code></td><td><code>outputDirectory</code></td><td><code>VarChar(255)</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Static/build artifact folder</td></tr>
+<tr><td><code>root_directory</code></td><td><code>rootDirectory</code></td><td><code>VarChar(255)</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Monorepo subdirectory root</td></tr>
+<tr><td><code>runtime_version</code></td><td><code>runtimeVersion</code></td><td><code>VarChar(50)</code></td><td>Yes</td><td><code>'node:20'</code></td><td>—</td><td>Runtime base tag (Node, Python, PHP, Java, Go, .NET)</td></tr>
+<tr><td><code>source_type</code></td><td><code>sourceType</code></td><td><code>VarChar(30)</code></td><td>No</td><td><code>'GIT'</code></td><td>—</td><td><code>'GIT'</code> \</td><td><code>'ARCHIVE'</code> \</td><td><code>'TEMPLATE'</code></td></tr>
+<tr><td><code>archive_key</code></td><td><code>archiveKey</code></td><td><code>VarChar(255)</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Stored ZIP archive identifier for <code>ARCHIVE</code> deploys</td></tr>
+<tr><td><code>archived_at</code></td><td><code>archivedAt</code></td><td><code>DateTime</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Soft-archive timestamp (preserves data; blocks rollback)</td></tr>
+<tr><td><code>tags</code></td><td><code>tags</code></td><td><code>String[]</code></td><td>No</td><td><code>[]</code></td><td>—</td><td>Filterable project tags</td></tr>
+<tr><td><code>replicas</code></td><td><code>replicas</code></td><td><code>Int</code></td><td>No</td><td><code>1</code></td><td>—</td><td>Desired replica count</td></tr>
+<tr><td><code>min_replicas</code></td><td><code>minReplicas</code></td><td><code>Int</code></td><td>No</td><td><code>1</code></td><td>—</td><td>Minimum scaling bound</td></tr>
+<tr><td><code>max_replicas</code></td><td><code>maxReplicas</code></td><td><code>Int</code></td><td>No</td><td><code>5</code></td><td>—</td><td>Maximum scaling bound</td></tr>
+<tr><td><code>container_ids</code></td><td><code>containerIds</code></td><td><code>String[]</code></td><td>No</td><td><code>[]</code></td><td>—</td><td>All active Docker container IDs across replicas</td></tr>
+<tr><td><code>status</code></td><td><code>status</code></td><td><code>VarChar(50)</code></td><td>No</td><td>—</td><td>—</td><td>Runtime status (e.g., <code>IDLE</code>, <code>BUILDING</code>, <code>RUNNING</code>, <code>STOPPED</code>, <code>FAILED</code>)</td></tr>
+<tr><td><code>created_at</code></td><td><code>createdAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>now()</code></td><td>—</td><td>Creation timestamp</td></tr>
+<tr><td><code>updated_at</code></td><td><code>updatedAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>@updatedAt</code></td><td>—</td><td>Last update timestamp</td></tr>
+</tbody></table>
+<h4>11. <code>deployments</code> (Prisma Model: <code>Deployment</code>)</h4>
+<p>Immutable deployment run history, build logs, and rollback image references.</p>
+<table><thead><tr><th>DB Column</th><th>Prisma Field</th><th>Type</th><th>Nullable</th><th>Default</th><th>Constraints / Indexes</th><th>Purpose &amp; Logic</th></tr></thead><tbody>
+<tr><td><code>id</code></td><td><code>id</code></td><td><code>UUID / String</code></td><td>No</td><td><code>uuid()</code></td><td>PK</td><td>Deployment UUID</td></tr>
+<tr><td><code>project_id</code></td><td><code>projectId</code></td><td><code>UUID / String</code></td><td>No</td><td>—</td><td>FK → <code>projects.id</code> (<code>Cascade</code>)</td><td>Target project</td></tr>
+<tr><td><code>status</code></td><td><code>status</code></td><td><code>VarChar(50)</code></td><td>No</td><td>—</td><td>—</td><td><code>'QUEUED'</code> \</td><td><code>'BUILDING'</code> \</td><td><code>'READY'</code> \</td><td><code>'ERROR'</code> \</td><td><code>'CANCELLED'</code></td></tr>
+<tr><td><code>commit_hash</code></td><td><code>commitHash</code></td><td><code>VarChar(100)</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Git SHA (used for historical commit redeploy)</td></tr>
+<tr><td><code>commit_message</code></td><td><code>commitMessage</code></td><td><code>Text</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Git commit subject / deploy label</td></tr>
+<tr><td><code>branch</code></td><td><code>branch</code></td><td><code>VarChar(100)</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Deployed branch</td></tr>
+<tr><td><code>environment</code></td><td><code>environment</code></td><td><code>VarChar(50)</code></td><td>No</td><td><code>'PRODUCTION'</code></td><td>—</td><td><code>'PRODUCTION'</code> \</td><td><code>'PREVIEW'</code></td></tr>
+<tr><td><code>pr_number</code></td><td><code>prNumber</code></td><td><code>Int</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Pull request number for preview deployments</td></tr>
+<tr><td><code>build_logs</code></td><td><code>buildLogs</code></td><td><code>Text</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Full build &amp; deploy output logs</td></tr>
+<tr><td><code>failure_reason</code></td><td><code>failureReason</code></td><td><code>Text</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Error summary when <code>status = 'ERROR'</code></td></tr>
+<tr><td><code>duration</code></td><td><code>duration</code></td><td><code>Int</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Build duration in seconds</td></tr>
+<tr><td><code>url</code></td><td><code>url</code></td><td><code>VarChar(255)</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Routed preview or production URL</td></tr>
+<tr><td><code>container_id</code></td><td><code>containerId</code></td><td><code>VarChar(128)</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Primary container produced</td></tr>
+<tr><td><code>container_ids</code></td><td><code>containerIds</code></td><td><code>String[]</code></td><td>No</td><td><code>[]</code></td><td>—</td><td>All replica container IDs created</td></tr>
+<tr><td><code>image_name</code></td><td><code>imageName</code></td><td><code>VarChar(255)</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Built Docker image tag for instant rollback</td></tr>
+<tr><td><code>source_type</code></td><td><code>sourceType</code></td><td><code>VarChar(30)</code></td><td>No</td><td><code>'GIT'</code></td><td>—</td><td><code>'GIT'</code> \</td><td><code>'ARCHIVE'</code> \</td><td><code>'TEMPLATE'</code></td></tr>
+<tr><td><code>archive_key</code></td><td><code>archiveKey</code></td><td><code>VarChar(255)</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>ZIP archive key if archive-based</td></tr>
+<tr><td><code>replicas</code></td><td><code>replicas</code></td><td><code>Int</code></td><td>No</td><td><code>1</code></td><td>—</td><td>Replica count deployed</td></tr>
+<tr><td><code>created_at</code></td><td><code>createdAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>now()</code></td><td>—</td><td>Queued timestamp</td></tr>
+<tr><td><code>updated_at</code></td><td><code>updatedAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>@updatedAt</code></td><td>—</td><td>Completion/update timestamp</td></tr>
+</tbody></table>
+<h4>12. <code>environment_variables</code> (Prisma Model: <code>EnvironmentVariable</code>)</h4>
+<p>Environment-scoped key/value pairs injected at build and container runtime (including DB connection URLs and service links).</p>
+<table><thead><tr><th>DB Column</th><th>Prisma Field</th><th>Type</th><th>Nullable</th><th>Default</th><th>Constraints / Indexes</th><th>Purpose &amp; Logic</th></tr></thead><tbody>
+<tr><td><code>id</code></td><td><code>id</code></td><td><code>UUID / String</code></td><td>No</td><td><code>uuid()</code></td><td>PK</td><td>Env var UUID</td></tr>
+<tr><td><code>project_id</code></td><td><code>projectId</code></td><td><code>UUID / String</code></td><td>No</td><td>—</td><td>FK → <code>projects.id</code> (<code>Cascade</code>), <code>@@unique([projectId, key, environment])</code></td><td>Target project</td></tr>
+<tr><td><code>key</code></td><td><code>key</code></td><td><code>VarChar(255)</code></td><td>No</td><td>—</td><td><code>@@unique([projectId, key, environment])</code></td><td>Variable name (e.g., <code>DATABASE_URL</code>)</td></tr>
+<tr><td><code>value</code></td><td><code>value</code></td><td><code>Text</code></td><td>No</td><td>—</td><td>Encrypted when secret</td><td>Stored value (masked on read if <code>is_secret</code>)</td></tr>
+<tr><td><code>environment</code></td><td><code>environment</code></td><td><code>VarChar(50)</code></td><td>No</td><td><code>'ALL'</code></td><td><code>@@unique([projectId, key, environment])</code></td><td><code>'ALL'</code> \</td><td><code>'DEVELOPMENT'</code> \</td><td><code>'PREVIEW'</code> \</td><td><code>'PRODUCTION'</code></td></tr>
+<tr><td><code>is_secret</code></td><td><code>isSecret</code></td><td><code>Boolean</code></td><td>No</td><td><code>false</code></td><td>—</td><td>Masks value (<code>'••••••••'</code>) in <code>GET /projects/:id</code></td></tr>
+<tr><td><code>created_at</code></td><td><code>createdAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>now()</code></td><td>—</td><td>Creation timestamp</td></tr>
+<tr><td><code>updated_at</code></td><td><code>updatedAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>@updatedAt</code></td><td>—</td><td>Update timestamp</td></tr>
+</tbody></table>
+<h4>13. <code>custom_domains</code> (Prisma Model: <code>CustomDomain</code>)</h4>
+<p>Custom DNS bindings, verification status, SSL status, and HTTP redirect rules synced to Caddy.</p>
+<table><thead><tr><th>DB Column</th><th>Prisma Field</th><th>Type</th><th>Nullable</th><th>Default</th><th>Constraints / Indexes</th><th>Purpose &amp; Logic</th></tr></thead><tbody>
+<tr><td><code>id</code></td><td><code>id</code></td><td><code>UUID / String</code></td><td>No</td><td><code>uuid()</code></td><td>PK</td><td>Domain UUID</td></tr>
+<tr><td><code>project_id</code></td><td><code>projectId</code></td><td><code>UUID / String</code></td><td>No</td><td>—</td><td>FK → <code>projects.id</code> (<code>Cascade</code>)</td><td>Target project</td></tr>
+<tr><td><code>domain</code></td><td><code>domain</code></td><td><code>VarChar(255)</code></td><td>No</td><td>—</td><td><code>@unique</code></td><td>Globally unique custom hostname</td></tr>
+<tr><td><code>verified</code></td><td><code>verified</code></td><td><code>Boolean</code></td><td>No</td><td><code>false</code></td><td>—</td><td>DNS TXT/CNAME verification result</td></tr>
+<tr><td><code>ssl_status</code></td><td><code>sslStatus</code></td><td><code>VarChar(50)</code></td><td>No</td><td><code>'PENDING'</code></td><td>—</td><td><code>'PENDING'</code> \</td><td><code>'PROVISIONING'</code> \</td><td><code>'SECURED'</code></td></tr>
+<tr><td><code>verification_token</code></td><td><code>verificationToken</code></td><td><code>VarChar(128)</code></td><td>No</td><td>—</td><td>—</td><td>TXT challenge token (<code>_semay-verify.&lt;domain&gt;</code>)</td></tr>
+<tr><td><code>redirect_to</code></td><td><code>redirectTo</code></td><td><code>VarChar(255)</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Optional redirect destination host/URL</td></tr>
+<tr><td><code>redirect_status_code</code></td><td><code>redirectStatusCode</code></td><td><code>Int</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Redirect HTTP status (301/302/307/308)</td></tr>
+<tr><td><code>created_at</code></td><td><code>createdAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>now()</code></td><td>—</td><td>Added timestamp</td></tr>
+<tr><td><code>updated_at</code></td><td><code>updatedAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>@updatedAt</code></td><td>—</td><td>Update timestamp</td></tr>
+</tbody></table>
+<h4>14. <code>container_metrics</code> (Prisma Model: <code>ContainerMetric</code>)</h4>
+<p>Time-series Docker resource utilization snapshots per project.</p>
+<table><thead><tr><th>DB Column</th><th>Prisma Field</th><th>Type</th><th>Nullable</th><th>Default</th><th>Constraints / Indexes</th><th>Purpose &amp; Logic</th></tr></thead><tbody>
+<tr><td><code>id</code></td><td><code>id</code></td><td><code>UUID / String</code></td><td>No</td><td><code>uuid()</code></td><td>PK</td><td>Metric sample UUID</td></tr>
+<tr><td><code>project_id</code></td><td><code>projectId</code></td><td><code>UUID / String</code></td><td>No</td><td>—</td><td>FK → <code>projects.id</code> (<code>Cascade</code>), <code>@@index([projectId, createdAt])</code></td><td>Monitored project</td></tr>
+<tr><td><code>cpu_percent</code></td><td><code>cpuPercent</code></td><td><code>Float</code></td><td>No</td><td><code>0.0</code></td><td>—</td><td>Sampled CPU %</td></tr>
+<tr><td><code>memory_mb</code></td><td><code>memoryMb</code></td><td><code>Float</code></td><td>No</td><td><code>0.0</code></td><td>—</td><td>Used RAM in MB</td></tr>
+<tr><td><code>memory_limit_mb</code></td><td><code>memoryLimitMb</code></td><td><code>Int</code></td><td>No</td><td><code>512</code></td><td>—</td><td>Allocated RAM ceiling in MB</td></tr>
+<tr><td><code>net_rx_mb</code></td><td><code>netRxMb</code></td><td><code>Float</code></td><td>No</td><td><code>0.0</code></td><td>—</td><td>Network ingress (MB)</td></tr>
+<tr><td><code>net_tx_mb</code></td><td><code>netTxMb</code></td><td><code>Float</code></td><td>No</td><td><code>0.0</code></td><td>—</td><td>Network egress (MB)</td></tr>
+<tr><td><code>status</code></td><td><code>status</code></td><td><code>VarChar(50)</code></td><td>No</td><td><code>'HEALTHY'</code></td><td>—</td><td>Health state at sample time</td></tr>
+<tr><td><code>created_at</code></td><td><code>createdAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>now()</code></td><td><code>@@index([projectId, createdAt])</code></td><td>Sample timestamp (<code>1h</code>/<code>24h</code>/<code>7d</code> charts)</td></tr>
+</tbody></table>
+<h4>15. <code>project_page_views</code> (Prisma Model: <code>ProjectPageView</code>)</h4>
+<p>Web analytics page-view events ingested per project.</p>
+<table><thead><tr><th>DB Column</th><th>Prisma Field</th><th>Type</th><th>Nullable</th><th>Default</th><th>Constraints / Indexes</th><th>Purpose &amp; Logic</th></tr></thead><tbody>
+<tr><td><code>id</code></td><td><code>id</code></td><td><code>UUID / String</code></td><td>No</td><td><code>uuid()</code></td><td>PK</td><td>Event UUID</td></tr>
+<tr><td><code>project_id</code></td><td><code>projectId</code></td><td><code>UUID / String</code></td><td>No</td><td>—</td><td>FK → <code>projects.id</code> (<code>Cascade</code>), <code>@@index([projectId, createdAt])</code>, <code>@@index([projectId, path, createdAt])</code></td><td>Target project</td></tr>
+<tr><td><code>path</code></td><td><code>path</code></td><td><code>VarChar(255)</code></td><td>No</td><td>—</td><td><code>@@index([projectId, path, createdAt])</code></td><td>Visited URL path</td></tr>
+<tr><td><code>referrer</code></td><td><code>referrer</code></td><td><code>VarChar(255)</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>HTTP Referer</td></tr>
+<tr><td><code>country</code></td><td><code>country</code></td><td><code>VarChar(16)</code></td><td>No</td><td><code>'ET'</code></td><td>—</td><td>2-letter country code</td></tr>
+<tr><td><code>visitor_hash</code></td><td><code>visitorHash</code></td><td><code>VarChar(64)</code></td><td>No</td><td>—</td><td>—</td><td>Privacy-preserving anonymized visitor hash</td></tr>
+<tr><td><code>created_at</code></td><td><code>createdAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>now()</code></td><td>Indexed</td><td>Event timestamp</td></tr>
+</tbody></table>
+<h4>16. <code>project_web_vitals</code> (Prisma Model: <code>ProjectWebVital</code>)</h4>
+<p>Real-user Core Web Vitals speed insights telemetry per project.</p>
+<table><thead><tr><th>DB Column</th><th>Prisma Field</th><th>Type</th><th>Nullable</th><th>Default</th><th>Constraints / Indexes</th><th>Purpose &amp; Logic</th></tr></thead><tbody>
+<tr><td><code>id</code></td><td><code>id</code></td><td><code>UUID / String</code></td><td>No</td><td><code>uuid()</code></td><td>PK</td><td>Vital sample UUID</td></tr>
+<tr><td><code>project_id</code></td><td><code>projectId</code></td><td><code>UUID / String</code></td><td>No</td><td>—</td><td>FK → <code>projects.id</code> (<code>Cascade</code>), <code>@@index([projectId, createdAt])</code></td><td>Target project</td></tr>
+<tr><td><code>path</code></td><td><code>path</code></td><td><code>VarChar(255)</code></td><td>No</td><td>—</td><td>—</td><td>Measured route path</td></tr>
+<tr><td><code>lcp</code></td><td><code>lcp</code></td><td><code>Float</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Largest Contentful Paint (ms)</td></tr>
+<tr><td><code>cls</code></td><td><code>cls</code></td><td><code>Float</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Cumulative Layout Shift</td></tr>
+<tr><td><code>inp</code></td><td><code>inp</code></td><td><code>Float</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Interaction to Next Paint (ms)</td></tr>
+<tr><td><code>fcp</code></td><td><code>fcp</code></td><td><code>Float</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>First Contentful Paint (ms)</td></tr>
+<tr><td><code>ttfb</code></td><td><code>ttfb</code></td><td><code>Float</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Time to First Byte (ms)</td></tr>
+<tr><td><code>device</code></td><td><code>device</code></td><td><code>VarChar(32)</code></td><td>Yes</td><td><code>'desktop'</code></td><td>—</td><td>Device form factor</td></tr>
+<tr><td><code>created_at</code></td><td><code>createdAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>now()</code></td><td><code>@@index([projectId, createdAt])</code></td><td>Sample timestamp</td></tr>
+</tbody></table>
+<h4>17. <code>project_firewall_configs</code> (Prisma Model: <code>ProjectFirewallConfig</code>)</h4>
+<p>1-to-1 WAF, IP blocklist, and rate-limit policy for a project.</p>
+<table><thead><tr><th>DB Column</th><th>Prisma Field</th><th>Type</th><th>Nullable</th><th>Default</th><th>Constraints / Indexes</th><th>Purpose &amp; Logic</th></tr></thead><tbody>
+<tr><td><code>id</code></td><td><code>id</code></td><td><code>UUID / String</code></td><td>No</td><td><code>uuid()</code></td><td>PK</td><td>Config UUID</td></tr>
+<tr><td><code>project_id</code></td><td><code>projectId</code></td><td><code>UUID / String</code></td><td>No</td><td>—</td><td><code>@unique</code>, FK → <code>projects.id</code> (<code>Cascade</code>)</td><td>Enforces 1:1 per project</td></tr>
+<tr><td><code>enabled</code></td><td><code>enabled</code></td><td><code>Boolean</code></td><td>No</td><td><code>true</code></td><td>—</td><td>Master WAF toggle</td></tr>
+<tr><td><code>ddos_protection</code></td><td><code>ddosProtection</code></td><td><code>Boolean</code></td><td>No</td><td><code>true</code></td><td>—</td><td>DDoS shield flag</td></tr>
+<tr><td><code>block_bots</code></td><td><code>blockBots</code></td><td><code>Boolean</code></td><td>No</td><td><code>false</code></td><td>—</td><td>Automated bot blocking toggle</td></tr>
+<tr><td><code>blocked_ips</code></td><td><code>blockedIps</code></td><td><code>String[]</code></td><td>No</td><td><code>[]</code></td><td>—</td><td>Blocked IPs/CIDRs pushed to Caddy</td></tr>
+<tr><td><code>rate_limit_rpm</code></td><td><code>rateLimitRpm</code></td><td><code>Int</code></td><td>No</td><td><code>120</code></td><td>—</td><td>Requests per minute limit</td></tr>
+<tr><td><code>rate_limit_path</code></td><td><code>rateLimitPath</code></td><td><code>VarChar(255)</code></td><td>No</td><td><code>'/api/*'</code></td><td>—</td><td>Route pattern for rate limiting</td></tr>
+<tr><td><code>updated_at</code></td><td><code>updatedAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>@updatedAt</code></td><td>—</td><td>Last policy change</td></tr>
+</tbody></table>
+<hr/>
+<h3>Domain D: Managed Databases &amp; Object Storage (3 Tables)</h3>
+<h4>18. <code>database_instances</code> (Prisma Model: <code>DatabaseInstance</code>)</h4>
+<p>Workspace-scoped managed Docker database services (<code>POSTGRES</code>, <code>REDIS</code>, <code>MYSQL</code>, <code>MONGODB</code>) attachable to projects.</p>
+<table><thead><tr><th>DB Column</th><th>Prisma Field</th><th>Type</th><th>Nullable</th><th>Default</th><th>Constraints / Indexes</th><th>Purpose &amp; Logic</th></tr></thead><tbody>
+<tr><td><code>id</code></td><td><code>id</code></td><td><code>UUID / String</code></td><td>No</td><td><code>uuid()</code></td><td>PK</td><td>Database UUID</td></tr>
+<tr><td><code>owner_id</code></td><td><code>ownerId</code></td><td><code>UUID / String</code></td><td>No</td><td>—</td><td>FK → <code>users.id</code> (<code>Cascade</code>)</td><td>Provisioning user</td></tr>
+<tr><td><code>organization_id</code></td><td><code>organizationId</code></td><td><code>UUID / String</code></td><td>Yes</td><td><code>null</code></td><td>FK → <code>organizations.id</code> <em>(no cascade)</em></td><td>Owning workspace (<code>maxDatabases</code> quota scope)</td></tr>
+<tr><td><code>name</code></td><td><code>name</code></td><td><code>VarChar(150)</code></td><td>No</td><td>—</td><td>—</td><td>Instance display name</td></tr>
+<tr><td><code>type</code></td><td><code>type</code></td><td><code>VarChar(50)</code></td><td>No</td><td>—</td><td>—</td><td><code>'POSTGRES'</code> \</td><td><code>'REDIS'</code> \</td><td><code>'MYSQL'</code> \</td><td><code>'MONGODB'</code></td></tr>
+<tr><td><code>engine_version</code></td><td><code>engineVersion</code></td><td><code>VarChar(32)</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Docker engine tag/version</td></tr>
+<tr><td><code>region</code></td><td><code>region</code></td><td><code>VarChar(64)</code></td><td>No</td><td><code>'addis-ababa-1'</code></td><td>—</td><td>Logical deployment region</td></tr>
+<tr><td><code>status</code></td><td><code>status</code></td><td><code>VarChar(50)</code></td><td>No</td><td>—</td><td>—</td><td><code>'PROVISIONING'</code> \</td><td><code>'ACTIVE'</code> \</td><td><code>'SUSPENDED'</code></td></tr>
+<tr><td><code>public_access</code></td><td><code>publicAccess</code></td><td><code>Boolean</code></td><td>No</td><td><code>false</code></td><td>—</td><td>Controls external port exposure</td></tr>
+<tr><td><code>host</code></td><td><code>host</code></td><td><code>VarChar(255)</code></td><td>No</td><td>—</td><td>—</td><td>Public connection hostname</td></tr>
+<tr><td><code>port</code></td><td><code>port</code></td><td><code>Int</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Public mapped port</td></tr>
+<tr><td><code>internal_host</code></td><td><code>internalHost</code></td><td><code>VarChar(255)</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Docker bridge network hostname</td></tr>
+<tr><td><code>internal_port</code></td><td><code>internalPort</code></td><td><code>Int</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Internal engine port</td></tr>
+<tr><td><code>db_name</code></td><td><code>dbName</code></td><td><code>VarChar(150)</code></td><td>No</td><td>—</td><td>—</td><td>Database schema/namespace name</td></tr>
+<tr><td><code>username</code></td><td><code>username</code></td><td><code>VarChar(150)</code></td><td>No</td><td>—</td><td>—</td><td>Database user</td></tr>
+<tr><td><code>password</code></td><td><code>password</code></td><td><code>VarChar(255)</code></td><td>No</td><td>—</td><td>Encrypted (<code>enc:v1:...</code>)</td><td>Generated DB password</td></tr>
+<tr><td><code>connection_string</code></td><td><code>connectionString</code></td><td><code>Text</code></td><td>No</td><td>—</td><td>Encrypted (<code>enc:v1:...</code>)</td><td>External connection URI</td></tr>
+<tr><td><code>internal_connection_string</code></td><td><code>internalConnectionString</code></td><td><code>Text</code></td><td>Yes</td><td><code>null</code></td><td>Encrypted (<code>enc:v1:...</code>)</td><td>Container-to-container URI</td></tr>
+<tr><td><code>container_id</code></td><td><code>containerId</code></td><td><code>VarChar(128)</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Docker container ID</td></tr>
+<tr><td><code>volume_name</code></td><td><code>volumeName</code></td><td><code>VarChar(150)</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Docker persistent volume name</td></tr>
+<tr><td><code>cpu_limit</code></td><td><code>cpuLimit</code></td><td><code>Float</code></td><td>No</td><td><code>0.5</code></td><td>—</td><td>vCPU allocation (checked against <code>Plan.maxCpu</code>)</td></tr>
+<tr><td><code>memory_limit_mb</code></td><td><code>memoryLimitMb</code></td><td><code>Int</code></td><td>No</td><td><code>512</code></td><td>—</td><td>RAM allocation (checked against <code>Plan.maxMemoryMb</code>)</td></tr>
+<tr><td><code>storage_used_mb</code></td><td><code>storageUsedMb</code></td><td><code>Float</code></td><td>No</td><td><code>0.0</code></td><td>—</td><td>Measured disk usage (MB)</td></tr>
+<tr><td><code>ip_whitelist</code></td><td><code>ipWhitelist</code></td><td><code>Text</code></td><td>Yes</td><td><code>""</code></td><td>—</td><td>Allowed IP/CIDR list (<code>pg_hba.conf</code> / network enforcement)</td></tr>
+<tr><td><code>access_enforced</code></td><td><code>accessEnforced</code></td><td><code>Boolean</code></td><td>No</td><td><code>true</code></td><td>—</td><td>Whether IP allowlist is enforced</td></tr>
+<tr><td><code>last_backup_at</code></td><td><code>lastBackupAt</code></td><td><code>DateTime</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Latest snapshot timestamp</td></tr>
+<tr><td><code>created_at</code></td><td><code>createdAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>now()</code></td><td>—</td><td>Creation timestamp</td></tr>
+<tr><td><code>updated_at</code></td><td><code>updatedAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>@updatedAt</code></td><td>—</td><td>Last update timestamp</td></tr>
+</tbody></table>
+<h4>19. <code>database_backups</code> (Prisma Model: <code>DatabaseBackup</code>)</h4>
+<p>Snapshot metadata for managed database dumps stored in MinIO/S3.</p>
+<table><thead><tr><th>DB Column</th><th>Prisma Field</th><th>Type</th><th>Nullable</th><th>Default</th><th>Constraints / Indexes</th><th>Purpose &amp; Logic</th></tr></thead><tbody>
+<tr><td><code>id</code></td><td><code>id</code></td><td><code>UUID / String</code></td><td>No</td><td><code>uuid()</code></td><td>PK</td><td>Backup UUID</td></tr>
+<tr><td><code>database_id</code></td><td><code>databaseId</code></td><td><code>UUID / String</code></td><td>No</td><td>—</td><td>FK → <code>database_instances.id</code> (<code>Cascade</code>)</td><td>Source database</td></tr>
+<tr><td><code>name</code></td><td><code>name</code></td><td><code>VarChar(150)</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Optional backup label</td></tr>
+<tr><td><code>status</code></td><td><code>status</code></td><td><code>VarChar(50)</code></td><td>No</td><td><code>'COMPLETED'</code></td><td>—</td><td><code>'PENDING'</code> \</td><td><code>'COMPLETED'</code> \</td><td><code>'FAILED'</code></td></tr>
+<tr><td><code>storage_key</code></td><td><code>storageKey</code></td><td><code>VarChar(255)</code></td><td>No</td><td>—</td><td>—</td><td>Object key in MinIO backup bucket</td></tr>
+<tr><td><code>size_mb</code></td><td><code>sizeMb</code></td><td><code>Float</code></td><td>No</td><td><code>0.0</code></td><td>—</td><td>Dump file size (MB)</td></tr>
+<tr><td><code>created_at</code></td><td><code>createdAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>now()</code></td><td>—</td><td>Backup timestamp</td></tr>
+</tbody></table>
+<h4>20. <code>storage_buckets</code> (Prisma Model: <code>StorageBucket</code>)</h4>
+<p>S3-compatible MinIO object storage buckets scoped to a workspace and metered against <code>Plan.maxStorageMb</code>.</p>
+<table><thead><tr><th>DB Column</th><th>Prisma Field</th><th>Type</th><th>Nullable</th><th>Default</th><th>Constraints / Indexes</th><th>Purpose &amp; Logic</th></tr></thead><tbody>
+<tr><td><code>id</code></td><td><code>id</code></td><td><code>UUID / String</code></td><td>No</td><td><code>uuid()</code></td><td>PK</td><td>Bucket UUID</td></tr>
+<tr><td><code>owner_id</code></td><td><code>ownerId</code></td><td><code>UUID / String</code></td><td>No</td><td>—</td><td>FK → <code>users.id</code> (<code>Cascade</code>)</td><td>Creator user</td></tr>
+<tr><td><code>organization_id</code></td><td><code>organizationId</code></td><td><code>UUID / String</code></td><td>Yes</td><td><code>null</code></td><td>FK → <code>organizations.id</code> <em>(no cascade)</em></td><td>Owning workspace</td></tr>
+<tr><td><code>name</code></td><td><code>name</code></td><td><code>VarChar(150)</code></td><td>No</td><td>—</td><td>—</td><td>S3 bucket name</td></tr>
+<tr><td><code>tier</code></td><td><code>tier</code></td><td><code>VarChar(50)</code></td><td>No</td><td>—</td><td>—</td><td><code>'STARTER_1GB'</code> \</td><td><code>'PRO_20GB'</code> \</td><td><code>'SCALE_100GB'</code></td></tr>
+<tr><td><code>size_mb</code></td><td><code>sizeMb</code></td><td><code>Int</code></td><td>No</td><td>—</td><td>—</td><td>Allocated quota (e.g., <code>1024</code>, <code>20480</code>, <code>102400</code>)</td></tr>
+<tr><td><code>used_mb</code></td><td><code>usedMb</code></td><td><code>Float</code></td><td>No</td><td><code>0.0</code></td><td>—</td><td>Consumed storage (MB)</td></tr>
+<tr><td><code>access_key</code></td><td><code>accessKey</code></td><td><code>VarChar(150)</code></td><td>No</td><td>—</td><td>—</td><td>Per-bucket IAM access key</td></tr>
+<tr><td><code>secret_key</code></td><td><code>secretKey</code></td><td><code>VarChar(255)</code></td><td>No</td><td>—</td><td>Encrypted (<code>enc:v1:...</code>)</td><td>Per-bucket IAM secret key</td></tr>
+<tr><td><code>endpoint_url</code></td><td><code>endpointUrl</code></td><td><code>VarChar(255)</code></td><td>No</td><td>—</td><td>—</td><td>MinIO S3 endpoint URL</td></tr>
+<tr><td><code>is_public</code></td><td><code>isPublic</code></td><td><code>Boolean</code></td><td>No</td><td><code>true</code></td><td>—</td><td>Public vs private read policy</td></tr>
+<tr><td><code>created_at</code></td><td><code>createdAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>now()</code></td><td>—</td><td>Creation timestamp</td></tr>
+<tr><td><code>updated_at</code></td><td><code>updatedAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>@updatedAt</code></td><td>—</td><td>Last update timestamp</td></tr>
+</tbody></table>
+<hr/>
+<h3>Domain E: Billing, Plans &amp; ETB Transactions (3 Tables)</h3>
+<h4>21. <code>plans</code> (Prisma Model: <code>Plan</code>)</h4>
+<p>Subscription tier definitions with ETB pricing and resource quota ceilings.</p>
+<p>Default tiers defined in <a href="file:///c:/Users/Hp/Projects/ethiocloud/apps/api/src/billing/billing.service.ts#L36-L69">billing.service.ts</a>:</p>
+<ul>
+<li><code>free</code>: 0 ETB — 2 projects, 512 MB RAM, 0.5 vCPU, 1,024 MB storage, 1 DB</li>
+<li><code>starter</code>: 450 ETB — 10 projects, 2,048 MB RAM, 1.0 vCPU, 20,480 MB storage, 5 DBs</li>
+<li><code>pro</code>: 1,800 ETB — 50 projects, 4,096 MB RAM, 2.0 vCPU, 102,400 MB storage, 20 DBs</li>
+</ul>
+<table><thead><tr><th>DB Column</th><th>Prisma Field</th><th>Type</th><th>Nullable</th><th>Default</th><th>Constraints / Indexes</th><th>Purpose &amp; Logic</th></tr></thead><tbody>
+<tr><td><code>id</code></td><td><code>id</code></td><td><code>VarChar(50)</code></td><td>No</td><td>—</td><td>PK</td><td>Plan slug (<code>'free'</code>, <code>'starter'</code>, <code>'pro'</code>, custom)</td></tr>
+<tr><td><code>name</code></td><td><code>name</code></td><td><code>VarChar(100)</code></td><td>No</td><td>—</td><td>—</td><td>Display plan name</td></tr>
+<tr><td><code>price_etb</code></td><td><code>priceEtb</code></td><td><code>Int</code></td><td>No</td><td>—</td><td>—</td><td>Monthly price in Ethiopian Birr (ETB)</td></tr>
+<tr><td><code>max_projects</code></td><td><code>maxProjects</code></td><td><code>Int</code></td><td>No</td><td>—</td><td>—</td><td>Max projects (<code>-1</code> = unlimited)</td></tr>
+<tr><td><code>max_memory_mb</code></td><td><code>maxMemoryMb</code></td><td><code>Int</code></td><td>No</td><td>—</td><td>—</td><td>Max RAM per project/DB (MB)</td></tr>
+<tr><td><code>max_cpu</code></td><td><code>maxCpu</code></td><td><code>Float</code></td><td>No</td><td><code>0.5</code></td><td>—</td><td>Max vCPU per project/DB</td></tr>
+<tr><td><code>max_storage_mb</code></td><td><code>maxStorageMb</code></td><td><code>Int</code></td><td>No</td><td>—</td><td>—</td><td>Total workspace bucket allocation (MB)</td></tr>
+<tr><td><code>max_databases</code></td><td><code>maxDatabases</code></td><td><code>Int</code></td><td>No</td><td>—</td><td>—</td><td>Max managed DBs (<code>-1</code> = unlimited)</td></tr>
+<tr><td><code>description</code></td><td><code>description</code></td><td><code>Text</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Plan marketing summary</td></tr>
+<tr><td><code>created_at</code></td><td><code>createdAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>now()</code></td><td>—</td><td>Creation timestamp</td></tr>
+<tr><td><code>updated_at</code></td><td><code>updatedAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>@updatedAt</code></td><td>—</td><td>Last admin update timestamp</td></tr>
+</tbody></table>
+<h4>22. <code>subscriptions</code> (Prisma Model: <code>Subscription</code>)</h4>
+<p>One active billing subscription per workspace (<code>organization_id @unique</code>), preventing cross-workspace overwrites.</p>
+<table><thead><tr><th>DB Column</th><th>Prisma Field</th><th>Type</th><th>Nullable</th><th>Default</th><th>Constraints / Indexes</th><th>Purpose &amp; Logic</th></tr></thead><tbody>
+<tr><td><code>id</code></td><td><code>id</code></td><td><code>UUID / String</code></td><td>No</td><td><code>uuid()</code></td><td>PK</td><td>Subscription UUID</td></tr>
+<tr><td><code>user_id</code></td><td><code>userId</code></td><td><code>UUID / String</code></td><td>No</td><td>—</td><td>FK → <code>users.id</code> (<code>Cascade</code>), <code>@@index([userId])</code></td><td>Subscribing user</td></tr>
+<tr><td><code>organization_id</code></td><td><code>organizationId</code></td><td><code>UUID / String</code></td><td>Yes</td><td><code>null</code></td><td><code>@unique</code>, FK → <code>organizations.id</code> (<code>Cascade</code>)</td><td>Workspace owning this subscription</td></tr>
+<tr><td><code>plan_id</code></td><td><code>planId</code></td><td><code>VarChar(50)</code></td><td>No</td><td><code>'free'</code></td><td>FK → <code>plans.id</code> <em>(no cascade)</em></td><td>Active plan ID</td></tr>
+<tr><td><code>status</code></td><td><code>status</code></td><td><code>VarChar(50)</code></td><td>No</td><td><code>'ACTIVE'</code></td><td>—</td><td><code>'ACTIVE'</code> \</td><td><code>'PAST_DUE'</code> \</td><td><code>'CANCELLED'</code></td></tr>
+<tr><td><code>provider</code></td><td><code>provider</code></td><td><code>VarChar(50)</code></td><td>No</td><td><code>'FREE'</code></td><td>—</td><td><code>'FREE'</code> \</td><td><code>'CHAPA'</code> \</td><td><code>'TELEBIRR'</code></td></tr>
+<tr><td><code>current_period_start</code></td><td><code>currentPeriodStart</code></td><td><code>DateTime</code></td><td>No</td><td><code>now()</code></td><td>—</td><td>Billing cycle start</td></tr>
+<tr><td><code>current_period_end</code></td><td><code>currentPeriodEnd</code></td><td><code>DateTime</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Billing cycle renewal/end date</td></tr>
+<tr><td><code>grace_period_ends_at</code></td><td><code>gracePeriodEndsAt</code></td><td><code>DateTime</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Automated <code>PAST_DUE</code> → <code>'free'</code> downgrade deadline</td></tr>
+<tr><td><code>cancelled_at</code></td><td><code>cancelledAt</code></td><td><code>DateTime</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>User cancellation timestamp</td></tr>
+<tr><td><code>created_at</code></td><td><code>createdAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>now()</code></td><td>—</td><td>Creation timestamp</td></tr>
+<tr><td><code>updated_at</code></td><td><code>updatedAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>@updatedAt</code></td><td>—</td><td>Last update timestamp</td></tr>
+</tbody></table>
+<h4>23. <code>payment_transactions</code> (Prisma Model: <code>PaymentTransaction</code>)</h4>
+<p>ETB payment ledger for Chapa and Telebirr checkouts, webhook reconciliation, and invoice generation.</p>
+<table><thead><tr><th>DB Column</th><th>Prisma Field</th><th>Type</th><th>Nullable</th><th>Default</th><th>Constraints / Indexes</th><th>Purpose &amp; Logic</th></tr></thead><tbody>
+<tr><td><code>id</code></td><td><code>id</code></td><td><code>UUID / String</code></td><td>No</td><td><code>uuid()</code></td><td>PK</td><td>Transaction UUID</td></tr>
+<tr><td><code>user_id</code></td><td><code>userId</code></td><td><code>UUID / String</code></td><td>No</td><td>—</td><td>FK → <code>users.id</code> (<code>Cascade</code>), <code>@@index([userId, createdAt])</code></td><td>Paying user</td></tr>
+<tr><td><code>organization_id</code></td><td><code>organizationId</code></td><td><code>UUID / String</code></td><td>Yes</td><td><code>null</code></td><td>FK → <code>organizations.id</code> (<code>SetNull</code>), <code>@@index([organizationId, createdAt])</code></td><td>Target workspace (<code>SetNull</code> preserves audit ledger)</td></tr>
+<tr><td><code>plan_id</code></td><td><code>planId</code></td><td><code>VarChar(50)</code></td><td>No</td><td>—</td><td>FK → <code>plans.id</code> <em>(no cascade)</em></td><td>Purchased plan</td></tr>
+<tr><td><code>tx_ref</code></td><td><code>txRef</code></td><td><code>VarChar(150)</code></td><td>No</td><td>—</td><td><code>@unique</code></td><td>Idempotent merchant reference (<code>semay-...</code>)</td></tr>
+<tr><td><code>amount_etb</code></td><td><code>amountEtb</code></td><td><code>Int</code></td><td>No</td><td>—</td><td>—</td><td>Charge amount in ETB</td></tr>
+<tr><td><code>currency</code></td><td><code>currency</code></td><td><code>VarChar(10)</code></td><td>No</td><td><code>'ETB'</code></td><td>—</td><td>Currency code</td></tr>
+<tr><td><code>provider</code></td><td><code>provider</code></td><td><code>VarChar(50)</code></td><td>No</td><td><code>'CHAPA'</code></td><td>—</td><td><code>'CHAPA'</code> \</td><td><code>'TELEBIRR'</code></td></tr>
+<tr><td><code>status</code></td><td><code>status</code></td><td><code>VarChar(50)</code></td><td>No</td><td><code>'PENDING'</code></td><td>—</td><td><code>'PENDING'</code> \</td><td><code>'SUCCESS'</code> \</td><td><code>'FAILED'</code></td></tr>
+<tr><td><code>checkout_url</code></td><td><code>checkoutUrl</code></td><td><code>Text</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Hosted payment page URL</td></tr>
+<tr><td><code>chapa_reference</code></td><td><code>chapaReference</code></td><td><code>VarChar(150)</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Gateway-returned reference ID</td></tr>
+<tr><td><code>raw_webhook_payload</code></td><td><code>rawWebhookPayload</code></td><td><code>Text</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Raw JSON webhook body for auditing</td></tr>
+<tr><td><code>verified_at</code></td><td><code>verifiedAt</code></td><td><code>DateTime</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Timestamp payment was verified</td></tr>
+<tr><td><code>created_at</code></td><td><code>createdAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>now()</code></td><td>Indexed</td><td>Initiation timestamp</td></tr>
+<tr><td><code>updated_at</code></td><td><code>updatedAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>@updatedAt</code></td><td>—</td><td>Update timestamp</td></tr>
+</tbody></table>
+<hr/>
+<h3>Domain F: Platform Compute, Pipelines, Routing &amp; Tooling (11 Tables)</h3>
+<blockquote>All 11 tables use logical <code>organization_id</code> / <code>project_id</code> indexing without SQL foreign-key constraints.</blockquote>
+<h4>24. <code>quality_check_runs</code> (Prisma Model: <code>QualityCheckRun</code>)</h4>
+<p>Stores automated repository/code check execution results (<code>TYPECHECK</code>, <code>LINT</code>, <code>UNIT_TESTS</code>).</p>
+<table><thead><tr><th>DB Column</th><th>Prisma Field</th><th>Type</th><th>Nullable</th><th>Default</th><th>Constraints / Indexes</th><th>Purpose &amp; Logic</th></tr></thead><tbody>
+<tr><td><code>id</code></td><td><code>id</code></td><td><code>UUID / String</code></td><td>No</td><td><code>uuid()</code></td><td>PK</td><td>Run UUID</td></tr>
+<tr><td><code>organization_id</code></td><td><code>organizationId</code></td><td><code>UUID / String</code></td><td>Yes</td><td><code>null</code></td><td><code>@@index([organizationId, createdAt])</code></td><td>Workspace scope</td></tr>
+<tr><td><code>project_id</code></td><td><code>projectId</code></td><td><code>UUID / String</code></td><td>No</td><td>—</td><td>—</td><td>Logical target project</td></tr>
+<tr><td><code>project_name</code></td><td><code>projectName</code></td><td><code>VarChar(150)</code></td><td>No</td><td>—</td><td>—</td><td>Snapshot project name</td></tr>
+<tr><td><code>branch</code></td><td><code>branch</code></td><td><code>VarChar(100)</code></td><td>No</td><td><code>'main'</code></td><td>—</td><td>Checked branch</td></tr>
+<tr><td><code>check_type</code></td><td><code>checkType</code></td><td><code>VarChar(60)</code></td><td>No</td><td>—</td><td>—</td><td><code>'TYPECHECK'</code> \</td><td><code>'LINT'</code> \</td><td><code>'UNIT_TESTS'</code></td></tr>
+<tr><td><code>status</code></td><td><code>status</code></td><td><code>VarChar(30)</code></td><td>No</td><td>—</td><td>—</td><td><code>'PASSED'</code> \</td><td><code>'FAILED'</code> \</td><td><code>'RUNNING'</code></td></tr>
+<tr><td><code>duration_ms</code></td><td><code>durationMs</code></td><td><code>Int</code></td><td>No</td><td><code>0</code></td><td>—</td><td>Execution time in ms</td></tr>
+<tr><td><code>summary</code></td><td><code>summary</code></td><td><code>Text</code></td><td>No</td><td>—</td><td>—</td><td>Output summary / error log</td></tr>
+<tr><td><code>created_at</code></td><td><code>createdAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>now()</code></td><td><code>@@index([organizationId, createdAt])</code></td><td>Run timestamp</td></tr>
+</tbody></table>
+<h4>25. <code>request_traces</code> (Prisma Model: <code>RequestTrace</code>)</h4>
+<p>Distributed request tracing records and nested span timings.</p>
+<table><thead><tr><th>DB Column</th><th>Prisma Field</th><th>Type</th><th>Nullable</th><th>Default</th><th>Constraints / Indexes</th><th>Purpose &amp; Logic</th></tr></thead><tbody>
+<tr><td><code>id</code></td><td><code>id</code></td><td><code>UUID / String</code></td><td>No</td><td><code>uuid()</code></td><td>PK</td><td>Record UUID</td></tr>
+<tr><td><code>organization_id</code></td><td><code>organizationId</code></td><td><code>UUID / String</code></td><td>Yes</td><td><code>null</code></td><td><code>@@index([organizationId, createdAt])</code></td><td>Workspace scope</td></tr>
+<tr><td><code>project_id</code></td><td><code>projectId</code></td><td><code>UUID / String</code></td><td>No</td><td>—</td><td>—</td><td>Logical project ID</td></tr>
+<tr><td><code>project_name</code></td><td><code>projectName</code></td><td><code>VarChar(150)</code></td><td>No</td><td>—</td><td>—</td><td>Snapshot project name</td></tr>
+<tr><td><code>trace_id</code></td><td><code>traceId</code></td><td><code>VarChar(64)</code></td><td>No</td><td>—</td><td>—</td><td>Trace correlation ID</td></tr>
+<tr><td><code>method</code></td><td><code>method</code></td><td><code>VarChar(12)</code></td><td>No</td><td>—</td><td>—</td><td>HTTP verb (<code>GET</code>, <code>POST</code>, etc.)</td></tr>
+<tr><td><code>path</code></td><td><code>path</code></td><td><code>VarChar(255)</code></td><td>No</td><td>—</td><td>—</td><td>Request route path</td></tr>
+<tr><td><code>status_code</code></td><td><code>statusCode</code></td><td><code>Int</code></td><td>No</td><td>—</td><td>—</td><td>HTTP response status</td></tr>
+<tr><td><code>total_ms</code></td><td><code>totalMs</code></td><td><code>Int</code></td><td>No</td><td>—</td><td>—</td><td>End-to-end latency (ms)</td></tr>
+<tr><td><code>spans</code></td><td><code>spans</code></td><td><code>Json</code></td><td>No</td><td>—</td><td>—</td><td>Array of span objects (<code>name</code>, <code>durationMs</code>)</td></tr>
+<tr><td><code>created_at</code></td><td><code>createdAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>now()</code></td><td><code>@@index([organizationId, createdAt])</code></td><td>Trace timestamp</td></tr>
+</tbody></table>
+<h4>26. <code>feature_toggles</code> (Prisma Model: <code>FeatureToggle</code>)</h4>
+<p>Per-project feature flag definitions with percentage rollouts and targeted user emails.</p>
+<table><thead><tr><th>DB Column</th><th>Prisma Field</th><th>Type</th><th>Nullable</th><th>Default</th><th>Constraints / Indexes</th><th>Purpose &amp; Logic</th></tr></thead><tbody>
+<tr><td><code>id</code></td><td><code>id</code></td><td><code>UUID / String</code></td><td>No</td><td><code>uuid()</code></td><td>PK</td><td>Flag UUID</td></tr>
+<tr><td><code>organization_id</code></td><td><code>organizationId</code></td><td><code>UUID / String</code></td><td>Yes</td><td><code>null</code></td><td><code>@@index([organizationId])</code></td><td>Workspace scope</td></tr>
+<tr><td><code>project_id</code></td><td><code>projectId</code></td><td><code>UUID / String</code></td><td>No</td><td>—</td><td><code>@@unique([projectId, key])</code></td><td>Logical project ID</td></tr>
+<tr><td><code>key</code></td><td><code>key</code></td><td><code>VarChar(120)</code></td><td>No</td><td>—</td><td><code>@@unique([projectId, key])</code></td><td>Unique flag key per project</td></tr>
+<tr><td><code>description</code></td><td><code>description</code></td><td><code>VarChar(255)</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Optional toggle description</td></tr>
+<tr><td><code>enabled</code></td><td><code>enabled</code></td><td><code>Boolean</code></td><td>No</td><td><code>false</code></td><td>—</td><td>Global on/off switch</td></tr>
+<tr><td><code>rollout_percent</code></td><td><code>rolloutPercent</code></td><td><code>Int</code></td><td>No</td><td><code>100</code></td><td>—</td><td>Percentage rollout (<code>0</code>–<code>100</code>)</td></tr>
+<tr><td><code>target_emails</code></td><td><code>targetEmails</code></td><td><code>String[]</code></td><td>No</td><td><code>[]</code></td><td>—</td><td>Targeted beta user emails</td></tr>
+<tr><td><code>updated_at</code></td><td><code>updatedAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>@updatedAt</code></td><td>—</td><td>Last edit timestamp</td></tr>
+<tr><td><code>created_at</code></td><td><code>createdAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>now()</code></td><td>—</td><td>Creation timestamp</td></tr>
+</tbody></table>
+<h4>27. <code>security_audit_reports</code> (Prisma Model: <code>SecurityAuditReport</code>)</h4>
+<p>Stores security scan findings from <code>npm audit</code> / Trivy CVE scans and config checks.</p>
+<table><thead><tr><th>DB Column</th><th>Prisma Field</th><th>Type</th><th>Nullable</th><th>Default</th><th>Constraints / Indexes</th><th>Purpose &amp; Logic</th></tr></thead><tbody>
+<tr><td><code>id</code></td><td><code>id</code></td><td><code>UUID / String</code></td><td>No</td><td><code>uuid()</code></td><td>PK</td><td>Report UUID</td></tr>
+<tr><td><code>organization_id</code></td><td><code>organizationId</code></td><td><code>UUID / String</code></td><td>Yes</td><td><code>null</code></td><td><code>@@index([organizationId, createdAt])</code></td><td>Workspace scope</td></tr>
+<tr><td><code>project_id</code></td><td><code>projectId</code></td><td><code>UUID / String</code></td><td>No</td><td>—</td><td>—</td><td>Logical project ID</td></tr>
+<tr><td><code>project_name</code></td><td><code>projectName</code></td><td><code>VarChar(150)</code></td><td>No</td><td>—</td><td>—</td><td>Snapshot project name</td></tr>
+<tr><td><code>scan_kind</code></td><td><code>scanKind</code></td><td><code>VarChar(40)</code></td><td>No</td><td>—</td><td>—</td><td><code>'CONFIG_AUDIT'</code> \</td><td><code>'CVE_SCAN'</code></td></tr>
+<tr><td><code>severity</code></td><td><code>severity</code></td><td><code>VarChar(20)</code></td><td>No</td><td>—</td><td>—</td><td><code>'LOW'</code> \</td><td><code>'MEDIUM'</code> \</td><td><code>'HIGH'</code> \</td><td><code>'PASS'</code></td></tr>
+<tr><td><code>title</code></td><td><code>title</code></td><td><code>VarChar(200)</code></td><td>No</td><td>—</td><td>—</td><td>Finding headline</td></tr>
+<tr><td><code>recommendation</code></td><td><code>recommendation</code></td><td><code>Text</code></td><td>No</td><td>—</td><td>—</td><td>Remediation guidance / CVE details</td></tr>
+<tr><td><code>created_at</code></td><td><code>createdAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>now()</code></td><td><code>@@index([organizationId, createdAt])</code></td><td>Scan timestamp</td></tr>
+</tbody></table>
+<h4>28. <code>model_router_logs</code> (Prisma Model: <code>ModelRouterLog</code>)</h4>
+<p>Telemetry ledger for AI Copilot and Model Router API requests (Gemini / fallback routing).</p>
+<table><thead><tr><th>DB Column</th><th>Prisma Field</th><th>Type</th><th>Nullable</th><th>Default</th><th>Constraints / Indexes</th><th>Purpose &amp; Logic</th></tr></thead><tbody>
+<tr><td><code>id</code></td><td><code>id</code></td><td><code>UUID / String</code></td><td>No</td><td><code>uuid()</code></td><td>PK</td><td>Log UUID</td></tr>
+<tr><td><code>organization_id</code></td><td><code>organizationId</code></td><td><code>UUID / String</code></td><td>Yes</td><td><code>null</code></td><td><code>@@index([organizationId, createdAt])</code></td><td>Workspace scope</td></tr>
+<tr><td><code>provider</code></td><td><code>provider</code></td><td><code>VarChar(60)</code></td><td>No</td><td>—</td><td>—</td><td>Provider name (e.g. <code>google-gemini</code>)</td></tr>
+<tr><td><code>model</code></td><td><code>model</code></td><td><code>VarChar(100)</code></td><td>No</td><td>—</td><td>—</td><td>Model identifier (e.g. <code>gemini-2.5-flash</code>)</td></tr>
+<tr><td><code>fallback_used</code></td><td><code>fallbackUsed</code></td><td><code>Boolean</code></td><td>No</td><td><code>false</code></td><td>—</td><td>Whether fallback route triggered</td></tr>
+<tr><td><code>tokens_used</code></td><td><code>tokensUsed</code></td><td><code>Int</code></td><td>No</td><td><code>0</code></td><td>—</td><td>Total token count</td></tr>
+<tr><td><code>latency_ms</code></td><td><code>latencyMs</code></td><td><code>Int</code></td><td>No</td><td><code>0</code></td><td>—</td><td>Model response latency</td></tr>
+<tr><td><code>cost_usd</code></td><td><code>costUsd</code></td><td><code>Float</code></td><td>No</td><td><code>0</code></td><td>—</td><td>Estimated request cost (USD)</td></tr>
+<tr><td><code>status</code></td><td><code>status</code></td><td><code>VarChar(30)</code></td><td>No</td><td>—</td><td>—</td><td>Execution status (<code>SUCCEEDED</code>, <code>FAILED</code>)</td></tr>
+<tr><td><code>created_at</code></td><td><code>createdAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>now()</code></td><td><code>@@index([organizationId, createdAt])</code></td><td>Request timestamp</td></tr>
+</tbody></table>
+<h4>29. <code>cloud_pods</code> (Prisma Model: <code>CloudPod</code>)</h4>
+<p>Ephemeral cloud compute container pods with automatic expiration timestamps.</p>
+<table><thead><tr><th>DB Column</th><th>Prisma Field</th><th>Type</th><th>Nullable</th><th>Default</th><th>Constraints / Indexes</th><th>Purpose &amp; Logic</th></tr></thead><tbody>
+<tr><td><code>id</code></td><td><code>id</code></td><td><code>UUID / String</code></td><td>No</td><td><code>uuid()</code></td><td>PK</td><td>Pod UUID</td></tr>
+<tr><td><code>organization_id</code></td><td><code>organizationId</code></td><td><code>UUID / String</code></td><td>Yes</td><td><code>null</code></td><td><code>@@index([organizationId])</code></td><td>Workspace scope</td></tr>
+<tr><td><code>name</code></td><td><code>name</code></td><td><code>VarChar(120)</code></td><td>No</td><td>—</td><td>—</td><td>Pod name</td></tr>
+<tr><td><code>runtime</code></td><td><code>runtime</code></td><td><code>VarChar(80)</code></td><td>No</td><td><code>'node:20-alpine'</code></td><td>—</td><td>Docker image runtime</td></tr>
+<tr><td><code>cpu_limit</code></td><td><code>cpuLimit</code></td><td><code>Float</code></td><td>No</td><td><code>0.5</code></td><td>—</td><td>vCPU allocation</td></tr>
+<tr><td><code>memory_mb</code></td><td><code>memoryMb</code></td><td><code>Int</code></td><td>No</td><td><code>512</code></td><td>—</td><td>Memory allocation (MB)</td></tr>
+<tr><td><code>container_id</code></td><td><code>containerId</code></td><td><code>VarChar(120)</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Docker container ID</td></tr>
+<tr><td><code>status</code></td><td><code>status</code></td><td><code>VarChar(30)</code></td><td>No</td><td><code>'RUNNING'</code></td><td>—</td><td>Pod lifecycle status</td></tr>
+<tr><td><code>expires_at</code></td><td><code>expiresAt</code></td><td><code>DateTime</code></td><td>No</td><td>—</td><td>—</td><td>Scheduled cleanup expiry</td></tr>
+<tr><td><code>created_at</code></td><td><code>createdAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>now()</code></td><td>—</td><td>Creation timestamp</td></tr>
+</tbody></table>
+<h4>30. <code>persistent_volumes</code> (Prisma Model: <code>PersistentVolume</code>)</h4>
+<p>Persistent storage volume definitions and host-mount bindings attached to compute pods/projects.</p>
+<table><thead><tr><th>DB Column</th><th>Prisma Field</th><th>Type</th><th>Nullable</th><th>Default</th><th>Constraints / Indexes</th><th>Purpose &amp; Logic</th></tr></thead><tbody>
+<tr><td><code>id</code></td><td><code>id</code></td><td><code>UUID / String</code></td><td>No</td><td><code>uuid()</code></td><td>PK</td><td>Volume UUID</td></tr>
+<tr><td><code>organization_id</code></td><td><code>organizationId</code></td><td><code>UUID / String</code></td><td>Yes</td><td><code>null</code></td><td><code>@@index([organizationId])</code></td><td>Workspace scope</td></tr>
+<tr><td><code>name</code></td><td><code>name</code></td><td><code>VarChar(120)</code></td><td>No</td><td>—</td><td>—</td><td>Volume name</td></tr>
+<tr><td><code>size_gb</code></td><td><code>sizeGb</code></td><td><code>Int</code></td><td>No</td><td><code>10</code></td><td>—</td><td>Allocated capacity (GB)</td></tr>
+<tr><td><code>mount_path</code></td><td><code>mountPath</code></td><td><code>VarChar(200)</code></td><td>No</td><td><code>'/data'</code></td><td>—</td><td>Container mount target path</td></tr>
+<tr><td><code>host_path</code></td><td><code>hostPath</code></td><td><code>VarChar(500)</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Host filesystem path for <code>-v</code> bind mount</td></tr>
+<tr><td><code>attached_to</code></td><td><code>attachedTo</code></td><td><code>VarChar(120)</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Attached container/resource name</td></tr>
+<tr><td><code>created_at</code></td><td><code>createdAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>now()</code></td><td>—</td><td>Creation timestamp</td></tr>
+</tbody></table>
+<h4>31. <code>background_workers</code> (Prisma Model: <code>BackgroundWorker</code>)</h4>
+<p>Managed background worker jobs associated with a project.</p>
+<table><thead><tr><th>DB Column</th><th>Prisma Field</th><th>Type</th><th>Nullable</th><th>Default</th><th>Constraints / Indexes</th><th>Purpose &amp; Logic</th></tr></thead><tbody>
+<tr><td><code>id</code></td><td><code>id</code></td><td><code>UUID / String</code></td><td>No</td><td><code>uuid()</code></td><td>PK</td><td>Worker UUID</td></tr>
+<tr><td><code>organization_id</code></td><td><code>organizationId</code></td><td><code>UUID / String</code></td><td>Yes</td><td><code>null</code></td><td><code>@@index([organizationId])</code></td><td>Workspace scope</td></tr>
+<tr><td><code>project_id</code></td><td><code>projectId</code></td><td><code>UUID / String</code></td><td>No</td><td>—</td><td>—</td><td>Logical parent project</td></tr>
+<tr><td><code>project_name</code></td><td><code>projectName</code></td><td><code>VarChar(150)</code></td><td>No</td><td>—</td><td>—</td><td>Snapshot project name</td></tr>
+<tr><td><code>name</code></td><td><code>name</code></td><td><code>VarChar(120)</code></td><td>No</td><td>—</td><td>—</td><td>Worker process label</td></tr>
+<tr><td><code>command</code></td><td><code>command</code></td><td><code>VarChar(255)</code></td><td>No</td><td>—</td><td>—</td><td>Worker CLI command</td></tr>
+<tr><td><code>status</code></td><td><code>status</code></td><td><code>VarChar(30)</code></td><td>No</td><td><code>'RUNNING'</code></td><td>—</td><td>Worker runtime status</td></tr>
+<tr><td><code>pid</code></td><td><code>pid</code></td><td><code>Int</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>OS/process PID</td></tr>
+<tr><td><code>restarts</code></td><td><code>restarts</code></td><td><code>Int</code></td><td>No</td><td><code>0</code></td><td>—</td><td>Restart counter</td></tr>
+<tr><td><code>created_at</code></td><td><code>createdAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>now()</code></td><td>—</td><td>Creation timestamp</td></tr>
+</tbody></table>
+<h4>32. <code>durable_pipelines</code> (Prisma Model: <code>DurablePipeline</code>)</h4>
+<p>Multi-step durable workflow state records.</p>
+<table><thead><tr><th>DB Column</th><th>Prisma Field</th><th>Type</th><th>Nullable</th><th>Default</th><th>Constraints / Indexes</th><th>Purpose &amp; Logic</th></tr></thead><tbody>
+<tr><td><code>id</code></td><td><code>id</code></td><td><code>UUID / String</code></td><td>No</td><td><code>uuid()</code></td><td>PK</td><td>Pipeline run UUID</td></tr>
+<tr><td><code>organization_id</code></td><td><code>organizationId</code></td><td><code>UUID / String</code></td><td>Yes</td><td><code>null</code></td><td><code>@@index([organizationId, createdAt])</code></td><td>Workspace scope</td></tr>
+<tr><td><code>name</code></td><td><code>name</code></td><td><code>VarChar(150)</code></td><td>No</td><td>—</td><td>—</td><td>Workflow name</td></tr>
+<tr><td><code>status</code></td><td><code>status</code></td><td><code>VarChar(30)</code></td><td>No</td><td>—</td><td>—</td><td><code>'SUCCEEDED'</code> \</td><td><code>'FAILED'</code> \</td><td><code>'RETRYING'</code></td></tr>
+<tr><td><code>steps</code></td><td><code>steps</code></td><td><code>Json</code></td><td>No</td><td>—</td><td>—</td><td>Step statuses, retries, and payloads</td></tr>
+<tr><td><code>created_at</code></td><td><code>createdAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>now()</code></td><td><code>@@index([organizationId, createdAt])</code></td><td>Start timestamp</td></tr>
+<tr><td><code>updated_at</code></td><td><code>updatedAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>@updatedAt</code></td><td>—</td><td>Last transition timestamp</td></tr>
+</tbody></table>
+<h4>33. <code>media_domain_rules</code> (Prisma Model: <code>MediaDomainRule</code>)</h4>
+<p>Image optimization whitelist rules (allowed hostnames, target formats, max dimensions).</p>
+<table><thead><tr><th>DB Column</th><th>Prisma Field</th><th>Type</th><th>Nullable</th><th>Default</th><th>Constraints / Indexes</th><th>Purpose &amp; Logic</th></tr></thead><tbody>
+<tr><td><code>id</code></td><td><code>id</code></td><td><code>UUID / String</code></td><td>No</td><td><code>uuid()</code></td><td>PK</td><td>Rule UUID</td></tr>
+<tr><td><code>organization_id</code></td><td><code>organizationId</code></td><td><code>UUID / String</code></td><td>Yes</td><td><code>null</code></td><td><code>@@index([organizationId])</code></td><td>Workspace scope</td></tr>
+<tr><td><code>hostname</code></td><td><code>hostname</code></td><td><code>VarChar(255)</code></td><td>No</td><td>—</td><td>—</td><td>Allowed origin media hostname</td></tr>
+<tr><td><code>formats</code></td><td><code>formats</code></td><td><code>String[]</code></td><td>No</td><td><code>["webp", "avif"]</code></td><td>—</td><td>Output compression formats</td></tr>
+<tr><td><code>max_width</code></td><td><code>maxWidth</code></td><td><code>Int</code></td><td>No</td><td><code>1920</code></td><td>—</td><td>Max output pixel width</td></tr>
+<tr><td><code>created_at</code></td><td><code>createdAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>now()</code></td><td>—</td><td>Creation timestamp</td></tr>
+</tbody></table>
+<h4>34. <code>private_link_configs</code> (Prisma Model: <code>PrivateLinkConfig</code>)</h4>
+<p>Static outbound IP / private VPC peering settings per project.</p>
+<table><thead><tr><th>DB Column</th><th>Prisma Field</th><th>Type</th><th>Nullable</th><th>Default</th><th>Constraints / Indexes</th><th>Purpose &amp; Logic</th></tr></thead><tbody>
+<tr><td><code>id</code></td><td><code>id</code></td><td><code>UUID / String</code></td><td>No</td><td><code>uuid()</code></td><td>PK</td><td>Config UUID</td></tr>
+<tr><td><code>organization_id</code></td><td><code>organizationId</code></td><td><code>UUID / String</code></td><td>Yes</td><td><code>null</code></td><td><code>@@index([organizationId])</code></td><td>Workspace scope</td></tr>
+<tr><td><code>project_id</code></td><td><code>projectId</code></td><td><code>UUID / String</code></td><td>No</td><td>—</td><td><code>@unique</code></td><td>1:1 per logical project</td></tr>
+<tr><td><code>project_name</code></td><td><code>projectName</code></td><td><code>VarChar(150)</code></td><td>No</td><td>—</td><td>—</td><td>Snapshot project name</td></tr>
+<tr><td><code>static_ip</code></td><td><code>staticIp</code></td><td><code>VarChar(64)</code></td><td>No</td><td>—</td><td>—</td><td>Assigned static IP address</td></tr>
+<tr><td><code>vpc_peer_id</code></td><td><code>vpcPeerId</code></td><td><code>VarChar(120)</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Optional VPC peer identifier</td></tr>
+<tr><td><code>enabled</code></td><td><code>enabled</code></td><td><code>Boolean</code></td><td>No</td><td><code>true</code></td><td>—</td><td>Enabled flag</td></tr>
+<tr><td><code>updated_at</code></td><td><code>updatedAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>@updatedAt</code></td><td>—</td><td>Last update timestamp</td></tr>
+</tbody></table>
+<hr/>
+<h3>Domain G: Governance, Notifications, Support &amp; Super Admin (5 Tables)</h3>
+<h4>35. <code>audit_logs</code> (Prisma Model: <code>AuditLog</code>)</h4>
+<p>Immutable security &amp; operational event log across user actions, workspace changes, billing, and Super Admin operations.</p>
+<table><thead><tr><th>DB Column</th><th>Prisma Field</th><th>Type</th><th>Nullable</th><th>Default</th><th>Constraints / Indexes</th><th>Purpose &amp; Logic</th></tr></thead><tbody>
+<tr><td><code>id</code></td><td><code>id</code></td><td><code>UUID / String</code></td><td>No</td><td><code>uuid()</code></td><td>PK</td><td>Event UUID</td></tr>
+<tr><td><code>organization_id</code></td><td><code>organizationId</code></td><td><code>UUID / String</code></td><td>Yes</td><td><code>null</code></td><td><code>@@index([organizationId, createdAt])</code></td><td>Workspace scope (if org-scoped)</td></tr>
+<tr><td><code>actor_user_id</code></td><td><code>actorUserId</code></td><td><code>UUID / String</code></td><td>Yes</td><td><code>null</code></td><td><code>@@index([actorUserId, createdAt])</code></td><td>Acting user UUID</td></tr>
+<tr><td><code>actor_email</code></td><td><code>actorEmail</code></td><td><code>VarChar(255)</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Snapshot actor email</td></tr>
+<tr><td><code>category</code></td><td><code>category</code></td><td><code>VarChar(50)</code></td><td>No</td><td>—</td><td><code>@@index([category, createdAt])</code></td><td><code>'auth'</code>, <code>'team'</code>, <code>'api_key'</code>, <code>'billing'</code>, <code>'admin'</code>, <code>'deploy'</code>, <code>'database'</code>, <code>'storage'</code>, <code>'domain'</code></td></tr>
+<tr><td><code>action</code></td><td><code>action</code></td><td><code>VarChar(100)</code></td><td>No</td><td>—</td><td>—</td><td>Machine-readable action key</td></tr>
+<tr><td><code>title</code></td><td><code>title</code></td><td><code>VarChar(255)</code></td><td>No</td><td>—</td><td>—</td><td>Human-readable summary</td></tr>
+<tr><td><code>subtitle</code></td><td><code>subtitle</code></td><td><code>Text</code></td><td>No</td><td>—</td><td>—</td><td>Detailed action description</td></tr>
+<tr><td><code>ip_address</code></td><td><code>ipAddress</code></td><td><code>VarChar(64)</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Request IP captured via request context</td></tr>
+<tr><td><code>user_agent</code></td><td><code>userAgent</code></td><td><code>VarChar(255)</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Request User-Agent captured via request context</td></tr>
+<tr><td><code>metadata</code></td><td><code>metadata</code></td><td><code>Json</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Structured event diff/context payload</td></tr>
+<tr><td><code>created_at</code></td><td><code>createdAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>now()</code></td><td>Indexed in all 3 composite indexes</td><td>Event timestamp</td></tr>
+</tbody></table>
+<h4>36. <code>notifications</code> (Prisma Model: <code>Notification</code>)</h4>
+<p>In-app notification inbox per user and workspace.</p>
+<table><thead><tr><th>DB Column</th><th>Prisma Field</th><th>Type</th><th>Nullable</th><th>Default</th><th>Constraints / Indexes</th><th>Purpose &amp; Logic</th></tr></thead><tbody>
+<tr><td><code>id</code></td><td><code>id</code></td><td><code>UUID / String</code></td><td>No</td><td><code>uuid()</code></td><td>PK</td><td>Notification UUID</td></tr>
+<tr><td><code>user_id</code></td><td><code>userId</code></td><td><code>UUID / String</code></td><td>No</td><td>—</td><td><code>@@index([userId, readAt, createdAt])</code></td><td>Recipient user</td></tr>
+<tr><td><code>organization_id</code></td><td><code>organizationId</code></td><td><code>UUID / String</code></td><td>Yes</td><td><code>null</code></td><td><code>@@index([organizationId, createdAt])</code></td><td>Optional workspace context</td></tr>
+<tr><td><code>category</code></td><td><code>category</code></td><td><code>VarChar(50)</code></td><td>No</td><td>—</td><td>—</td><td>Alert category</td></tr>
+<tr><td><code>title</code></td><td><code>title</code></td><td><code>VarChar(255)</code></td><td>No</td><td>—</td><td>—</td><td>Notification headline</td></tr>
+<tr><td><code>subtitle</code></td><td><code>subtitle</code></td><td><code>Text</code></td><td>No</td><td>—</td><td>—</td><td>Notification body text</td></tr>
+<tr><td><code>read_at</code></td><td><code>readAt</code></td><td><code>DateTime</code></td><td>Yes</td><td><code>null</code></td><td><code>@@index([userId, readAt, createdAt])</code></td><td><code>null</code> = unread</td></tr>
+<tr><td><code>created_at</code></td><td><code>createdAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>now()</code></td><td>Indexed</td><td>Creation timestamp</td></tr>
+</tbody></table>
+<h4>37. <code>support_tickets</code> (Prisma Model: <code>SupportTicket</code>)</h4>
+<p>User support requests linked optionally to failing deployments and triaged by Super Admins.</p>
+<table><thead><tr><th>DB Column</th><th>Prisma Field</th><th>Type</th><th>Nullable</th><th>Default</th><th>Constraints / Indexes</th><th>Purpose &amp; Logic</th></tr></thead><tbody>
+<tr><td><code>id</code></td><td><code>id</code></td><td><code>UUID / String</code></td><td>No</td><td><code>uuid()</code></td><td>PK</td><td>Ticket UUID</td></tr>
+<tr><td><code>organization_id</code></td><td><code>organizationId</code></td><td><code>UUID / String</code></td><td>Yes</td><td><code>null</code></td><td><code>@@index([organizationId, createdAt])</code></td><td>Workspace context</td></tr>
+<tr><td><code>user_id</code></td><td><code>userId</code></td><td><code>UUID / String</code></td><td>No</td><td>—</td><td>—</td><td>Submitter user ID</td></tr>
+<tr><td><code>subject</code></td><td><code>subject</code></td><td><code>VarChar(200)</code></td><td>No</td><td>—</td><td>—</td><td>Ticket title</td></tr>
+<tr><td><code>description</code></td><td><code>description</code></td><td><code>Text</code></td><td>No</td><td>—</td><td>—</td><td>Issue details</td></tr>
+<tr><td><code>deployment_id</code></td><td><code>deploymentId</code></td><td><code>VarChar(100)</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Optional linked deployment ID</td></tr>
+<tr><td><code>priority</code></td><td><code>priority</code></td><td><code>VarChar(20)</code></td><td>No</td><td><code>'NORMAL'</code></td><td>—</td><td>Priority tier</td></tr>
+<tr><td><code>status</code></td><td><code>status</code></td><td><code>VarChar(30)</code></td><td>No</td><td><code>'OPEN'</code></td><td>—</td><td>Ticket status (e.g., <code>OPEN</code>, <code>RESOLVED</code>)</td></tr>
+<tr><td><code>resolution_note</code></td><td><code>resolutionNote</code></td><td><code>Text</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Admin resolution response</td></tr>
+<tr><td><code>created_at</code></td><td><code>createdAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>now()</code></td><td><code>@@index([organizationId, createdAt])</code></td><td>Opened timestamp</td></tr>
+<tr><td><code>updated_at</code></td><td><code>updatedAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>now()</code> / <code>@updatedAt</code></td><td>—</td><td>Last response/update timestamp</td></tr>
+</tbody></table>
+<h4>38. <code>platform_announcements</code> (Prisma Model: <code>PlatformAnnouncement</code>)</h4>
+<p>Global banners published by <code>SUPER_ADMIN</code> with scheduling windows.</p>
+<table><thead><tr><th>DB Column</th><th>Prisma Field</th><th>Type</th><th>Nullable</th><th>Default</th><th>Constraints / Indexes</th><th>Purpose &amp; Logic</th></tr></thead><tbody>
+<tr><td><code>id</code></td><td><code>id</code></td><td><code>UUID / String</code></td><td>No</td><td><code>uuid()</code></td><td>PK</td><td>Announcement UUID</td></tr>
+<tr><td><code>title</code></td><td><code>title</code></td><td><code>VarChar(200)</code></td><td>No</td><td>—</td><td>—</td><td>Banner title</td></tr>
+<tr><td><code>message</code></td><td><code>message</code></td><td><code>Text</code></td><td>No</td><td>—</td><td>—</td><td>Banner body</td></tr>
+<tr><td><code>severity</code></td><td><code>severity</code></td><td><code>VarChar(20)</code></td><td>No</td><td><code>'INFO'</code></td><td>—</td><td>Banner severity (<code>INFO</code>, <code>WARNING</code>, <code>CRITICAL</code>)</td></tr>
+<tr><td><code>active</code></td><td><code>active</code></td><td><code>Boolean</code></td><td>No</td><td><code>true</code></td><td><code>@@index([active, createdAt])</code></td><td>Visibility toggle</td></tr>
+<tr><td><code>starts_at</code></td><td><code>startsAt</code></td><td><code>DateTime</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Optional publish start time</td></tr>
+<tr><td><code>ends_at</code></td><td><code>endsAt</code></td><td><code>DateTime</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Optional auto-expiry time</td></tr>
+<tr><td><code>created_by_id</code></td><td><code>createdById</code></td><td><code>UUID / String</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Publishing <code>SUPER_ADMIN</code> user ID</td></tr>
+<tr><td><code>created_at</code></td><td><code>createdAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>now()</code></td><td><code>@@index([active, createdAt])</code></td><td>Creation timestamp</td></tr>
+<tr><td><code>updated_at</code></td><td><code>updatedAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>@updatedAt</code></td><td>—</td><td>Update timestamp</td></tr>
+</tbody></table>
+<h4>39. <code>system_settings</code> (Prisma Model: <code>SystemSetting</code>)</h4>
+<p>Key-value global platform settings managed by <code>SUPER_ADMIN</code>.</p>
+<table><thead><tr><th>DB Column</th><th>Prisma Field</th><th>Type</th><th>Nullable</th><th>Default</th><th>Constraints / Indexes</th><th>Purpose &amp; Logic</th></tr></thead><tbody>
+<tr><td><code>key</code></td><td><code>key</code></td><td><code>VarChar(100)</code></td><td>No</td><td>—</td><td>PK</td><td>Setting key (<code>signupsEnabled</code>, <code>maintenanceMode</code>, etc.)</td></tr>
+<tr><td><code>value</code></td><td><code>value</code></td><td><code>Json</code></td><td>No</td><td>—</td><td>—</td><td>Typed JSON configuration value</td></tr>
+<tr><td><code>description</code></td><td><code>description</code></td><td><code>VarChar(255)</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Admin help description</td></tr>
+<tr><td><code>updated_by_id</code></td><td><code>updatedById</code></td><td><code>UUID / String</code></td><td>Yes</td><td><code>null</code></td><td>—</td><td>Last modifying <code>SUPER_ADMIN</code> ID</td></tr>
+<tr><td><code>updated_at</code></td><td><code>updatedAt</code></td><td><code>DateTime</code></td><td>No</td><td><code>@updatedAt</code></td><td>—</td><td>Last modification timestamp</td></tr>
+</tbody></table>
+<hr/>
+<h2>4. Database Business Logic &amp; Operational Flows</h2>
+<h3>4.1 Workspace Multi-Tenancy &amp; RBAC</h3>
+<ul>
+<li>Every workspace request carries an active organization context (validated against <code>organization_members</code> in <code>OrgRoleGuard</code>), enforcing:</li>
+<li><strong><code>VIEWER</code>:</strong> Read-only across projects, logs, analytics, billing, and platform views.</li>
+<li><strong><code>DEVELOPER</code>:</strong> Can deploy, manage env vars, domains, databases, storage, and platform tools.</li>
+<li><strong><code>OWNER</code>:</strong> Full workspace administration (team invites/roles, org webhook/2FA settings, billing checkout/cancellation, org deletion).</li>
+<li><code>organizations.require_2fa = true</code> causes <code>OrgRoleGuard</code> to deny non-2FA users access to organization resources.</li>
+</ul>
+<h3>4.2 Database-to-Project Attachment Logic</h3>
+<ul>
+<li><code>database_instances</code> belong to a workspace (<code>organizations.id</code>), not a single project.</li>
+<li>Calling <code>attachToProject</code> (<a href="file:///c:/Users/Hp/Projects/ethiocloud/apps/api/src/databases/databases.service.ts#L1318-L1350">databases.service.ts</a>) decrypts the database's <code>internal_connection_string</code> and upserts <code>REDIS_URL</code> (for <code>REDIS</code>) or <code>DATABASE_URL</code> (for <code>POSTGRES</code>/<code>MYSQL</code>/<code>MONGODB</code>) into <code>environment_variables</code> for that project, allowing one database instance to be shared across multiple projects in the same workspace.</li>
+</ul>
+<h3>4.3 Quota &amp; Billing Enforcement</h3>
+<ul>
+<li>Before creating or scaling resources, <a href="file:///c:/Users/Hp/Projects/ethiocloud/apps/api/src/billing/billing.service.ts">billing.service.ts</a> counts workspace rows against the workspace <code>Subscription</code>'s <code>Plan</code>:</li>
+<li><code>projects</code> count ≤ <code>plans.max_projects</code></li>
+<li><code>database_instances</code> count ≤ <code>plans.max_databases</code></li>
+<li>Sum of <code>storage_buckets.size_mb</code> ≤ <code>plans.max_storage_mb</code></li>
+<li>Project/DB <code>cpu_limit</code> ≤ <code>plans.max_cpu</code> and <code>memory_limit_mb</code> ≤ <code>plans.max_memory_mb</code></li>
+<li>On paid checkout (<code>CHAPA</code> or <code>TELEBIRR</code>), <code>payment_transactions</code> guarantees idempotency via <code>tx_ref @unique</code>; successful webhook verification transitions <code>subscriptions.plan_id</code>, <code>status = 'ACTIVE'</code>, and period timestamps. Failed renewals set <code>PAST_DUE</code> with <code>grace_period_ends_at</code> (default 3 days via <code>BILLING_GRACE_DAYS</code>), after which an automated reconciliation job downgrades expired grace-period subscriptions back to <code>'free'</code>.</li>
+</ul>
+<h3>4.4 Cascade &amp; Restrictive Foreign-Key Matrix</h3>
+<ul>
+<li><strong>Cascade Delete (<code>onDelete: Cascade</code>):</strong></li>
+<li><code>users</code> → <code>refresh_tokens</code>, <code>oauth_accounts</code>, <code>organization_members</code>, <code>database_instances</code> (→ <code>database_backups</code>), <code>storage_buckets</code>, <code>subscriptions</code>, <code>payment_transactions</code>, <code>api_keys</code></li>
+<li><code>organizations</code> → <code>organization_members</code>, <code>organization_invitations</code>, <code>subscriptions</code>, <code>api_keys</code></li>
+<li><code>projects</code> → <code>deployments</code>, <code>environment_variables</code>, <code>custom_domains</code>, <code>container_metrics</code>, <code>project_page_views</code>, <code>project_web_vitals</code>, <code>project_firewall_configs</code></li>
+<li><strong>Set Null (<code>onDelete: SetNull</code>):</strong></li>
+<li><code>organizations</code> → <code>payment_transactions.organization_id</code> (preserves financial transaction ledger)</li>
+<li><strong>No Cascade (Explicit Service Cleanup Required):</strong></li>
+<li><code>organizations.owner_id</code> → <code>users.id</code></li>
+<li><code>projects.owner_id</code> → <code>users.id</code></li>
+<li><code>projects.organization_id</code> → <code>organizations.id</code></li>
+<li><code>database_instances.organization_id</code> → <code>organizations.id</code></li>
+<li><code>storage_buckets.organization_id</code> → <code>organizations.id</code></li>
+<li><code>subscriptions.plan_id</code> / <code>payment_transactions.plan_id</code> → <code>plans.id</code></li>
+</ul>
+<hr/>
+<h2>5. Prisma Migration History</h2>
+<table><thead><tr><th>Migration Folder</th><th>Purpose</th></tr></thead><tbody>
+<tr><td><code>20260714134113_init_database</code></td><td>Initial PostgreSQL schema baseline</td></tr>
+<tr><td><code>20261215103000_deployment_runtime_enhancements</code></td><td>Archive uploads (<code>source_type</code>, <code>archive_key</code>), project archiving (<code>archived_at</code>), <code>tags</code>, multi-replica scaling (<code>replicas</code>, <code>min_replicas</code>, <code>max_replicas</code>, <code>container_ids</code>)</td></tr>
+<tr><td><code>20261215123000_billing_grace_and_cancel</code></td><td>Subscription cancellation (<code>cancelled_at</code>) and automated grace period (<code>grace_period_ends_at</code>)</td></tr>
+<tr><td><code>20261218140000_security_fixes_2fa_env_audit</code></td><td>TOTP 2FA fields, environment-scoped <code>environment_variables</code> unique constraint, <code>refresh_tokens</code> &amp; <code>audit_logs</code> IP/User-Agent tracking</td></tr>
+<tr><td><code>20261219100000_super_admin_srs_3_16</code></td><td>Super Admin <code>platform_announcements</code>, <code>system_settings</code>, and SRS 3.16 updates</td></tr>
+</tbody></table>
+<script type="module">
+  import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';
+  mermaid.initialize({ startOnLoad: true, theme: 'default' });
+</script>
+</body>
+</html>

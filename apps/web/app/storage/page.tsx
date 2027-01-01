@@ -61,7 +61,15 @@ export default function StorageList() {
         setBuckets(res.data);
       }
     } catch (err: any) {
-      console.error("Failed to fetch storage buckets", err);
+      if (err?.response?.status === 401) {
+        localStorage.removeItem("user");
+        window.location.href = "/login";
+        return;
+      }
+      setErrorMsg(
+        err?.response?.data?.message ||
+          "Failed to load storage buckets. Please try again.",
+      );
     } finally {
       setLoading(false);
     }
@@ -144,6 +152,12 @@ export default function StorageList() {
           ) : undefined
         }
       />
+
+      {errorMsg && !showCreateModal && (
+        <div className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-400">
+          {errorMsg}
+        </div>
+      )}
 
       {/* 3 Real Stat Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-3 border border-[var(--border-hairline)] rounded-md bg-[var(--bg-surface)] divide-y sm:divide-y-0 sm:divide-x divide-[var(--border-hairline)]">
