@@ -195,11 +195,11 @@ export default function HelpDeskPage() {
   }, [tickets, filterStatus, search, sort]);
 
   return (
-    <ConsoleShell breadcrumb="Help Desk">
+    <ConsoleShell breadcrumb="Support">
       <PageContainer>
         <PageHeader
-          title={"Help Desk"}
-          description={"Open a support ticket. Attach a deployment for faster help, then track every ticket here."}
+          title={"Support"}
+          description={"Ask the Semay team for help. First step: open a ticket below and say what went wrong — attach the deployment if it is about a deploy, and track replies here."}
           action={
             <button
               type="button"

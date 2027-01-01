@@ -11,7 +11,7 @@ const TABS: { id: VaultTab; label: string; icon: typeof Database }[] = [
   { id: "postgres", label: "PostgreSQL 16", icon: Database },
   { id: "mongo", label: "MongoDB 7", icon: Layers },
   { id: "s3", label: "MinIO S3 Buckets", icon: HardDrive },
-  { id: "autolink", label: "Auto-Linking (NEXT_PUBLIC_API_URL)", icon: Link2 },
+  { id: "autolink", label: "Connect frontend to backend", icon: Link2 },
 ];
 
 export function InteractiveCanvasSection() {
@@ -23,7 +23,7 @@ export function InteractiveCanvasSection() {
         <div className="grid grid-cols-12 gap-8 items-end border-b border-[var(--border-hairline)] pb-10">
           <div className="col-span-12 lg:col-span-8 space-y-3">
             <ScrambleLabel
-              text="SECTION 04 · DATABASE, STORAGE & AUTO-LINKING"
+              text="DATABASE, STORAGE & CONNECTING YOUR APPS"
               className="text-xs uppercase tracking-[0.22em] semay-accent-text block"
             />
             <h2
@@ -154,7 +154,7 @@ export function InteractiveCanvasSection() {
                 >
                   <div className="flex justify-between">
                     <span className="font-display text-xl font-bold text-[var(--text-primary)]">
-                      Backend-to-Frontend Auto-Linking
+                      Your website finds your backend automatically
                     </span>
                     <span className="semay-accent-text">SYNCED ON DEPLOY</span>
                   </div>

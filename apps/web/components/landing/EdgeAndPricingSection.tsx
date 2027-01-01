@@ -69,7 +69,7 @@ export function EdgeAndPricingSection() {
           <div className="grid grid-cols-12 gap-8 items-end">
             <div className="col-span-12 lg:col-span-8 space-y-3">
               <ScrambleLabel
-                text="SECTION 08 · TRANSPARENT PRICING LEDGER"
+                text="PRICES — NO HIDDEN FEES"
                 className="text-xs uppercase tracking-[0.22em] semay-accent-text block"
               />
               <h2
@@ -83,7 +83,7 @@ export function EdgeAndPricingSection() {
               </h2>
             </div>
             <p className="col-span-12 lg:col-span-4 text-sm text-[var(--text-muted)]">
-              {"Select any tier row to inspect compute, database, and storage allocations. Settle anytime via Chapa or Telebirr. No USD card needed."}
+              {"Tap a plan to see what you get: server space, database and storage. Pay anytime with Chapa or Telebirr. No USD card needed."}
             </p>
           </div>
 
@@ -181,7 +181,7 @@ export function EdgeAndPricingSection() {
                 className="font-display font-bold text-[var(--text-primary)] leading-[0.98]"
                 style={{ fontSize: "clamp(2.2rem, 4.5vw, 3.6rem)", letterSpacing: "-0.04em" }}
               >
-                Ready to deploy under one sky?
+                Ready to put your app online?
               </h2>
             </div>
 

@@ -121,7 +121,7 @@ export function ResourceMetricsPanel({
         <div className="flex items-center gap-2">
           <Activity className="w-4 h-4 text-[#10B981]" />
           <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
-            Resource usage
+            How much you are using
           </h2>
         </div>
 

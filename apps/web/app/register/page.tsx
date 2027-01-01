@@ -114,7 +114,7 @@ function RegisterContent() {
     setResending(true);
     try {
       await axios.post(`${API_URL}/auth/resend-verification`, { email });
-      setResendMsg("A new 6-digit OTP has been sent.");
+      setResendMsg("A new 6-digit code has been sent.");
       setCooldown(60);
     } catch (err: unknown) {
       setError(getAuthErrorMessage(err, "Failed to resend code."));
@@ -141,7 +141,7 @@ function RegisterContent() {
           >
             <div className="space-y-2">
               <p className="font-mono text-[12px] uppercase tracking-[0.2em] semay-accent-text">
-                Step 01 / 02 · Provisioning
+                Step 1 of 2 · Create your account
               </p>
               <h1
                 className="font-display font-bold tracking-tight text-[var(--text-primary)]"
@@ -149,6 +149,7 @@ function RegisterContent() {
               >
                 {"Create your Semay workspace."}
               </h1>
+              <p className="text-sm text-[var(--text-muted)]">Free to start. First step: fill in your name, email and a password — then we email you a 6-digit code to confirm it is you.</p>
               {intendedPlanLabel && (
                 <p role="status" className="rounded-md border border-[#10B981]/35 bg-[#10B981]/10 px-4 py-3 text-xs font-mono semay-accent-text">
                   You picked {intendedPlanLabel}. Your workspace starts on Free —
@@ -281,7 +282,7 @@ function RegisterContent() {
           >
             <div className="space-y-2">
               <p className="font-mono text-[12px] uppercase tracking-[0.2em] semay-accent-text">
-                Step 02 / 02 · Verify Email OTP
+                Step 02 / 02 · Check your email code
               </p>
               <h1
                 className="font-display font-bold tracking-tight text-[var(--text-primary)]"
@@ -317,7 +318,7 @@ function RegisterContent() {
                 disabled={verifying || otp.length < 6}
                 className="w-full h-11 rounded-md semay-btn-primary inline-flex items-center justify-center gap-2 text-sm font-semibold cursor-pointer disabled:opacity-50"
               >
-                <span>{verifying ? "Activating..." : "Verify & Activate Workspace"}</span>
+                <span>{verifying ? "Activating..." : "Check code and open my workspace"}</span>
                 {!verifying && <ArrowRight className="w-4 h-4" />}
               </button>
             </form>
@@ -329,7 +330,7 @@ function RegisterContent() {
                 disabled={resending || cooldown > 0}
                 className="inline-flex min-h-10 items-center px-1 text-[var(--text-muted)] semay-accent-hover cursor-pointer disabled:opacity-50 semay-focusable"
               >
-                {resending ? "Sending..." : cooldown > 0 ? `Resend OTP (${cooldown}s)` : "Resend OTP"}
+                {resending ? "Sending..." : cooldown > 0 ? `Resend code (${cooldown}s)` : "Resend code"}
               </button>
               <button
                 type="button"

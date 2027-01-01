@@ -30,17 +30,17 @@ const capabilities = [
   {
     title: "Managed databases",
     spec: "PostgreSQL · MySQL · MongoDB · Redis",
-    desc: "Create database instances next to your app, with backup and restore from the console.",
+    desc: "Create a database next to your app, and back it up or restore it from the console.",
   },
   {
     title: "S3 storage",
-    spec: "MinIO · presigned URLs · scoped keys",
-    desc: "Create storage buckets, upload files, and control access with scoped keys.",
+    spec: "File storage · private links · limited keys",
+    desc: "Create file folders (buckets), upload files, and control who may open them.",
   },
   {
     title: "Monitoring",
-    spec: "CPU · memory · network samples",
-    desc: "Read samples from your running containers when the API reports them — no sample data, no invented charts.",
+    spec: "CPU · memory · network",
+    desc: "See real measurements from your running apps — no example data, no invented charts.",
   },
   {
     title: "Security center",
@@ -73,9 +73,9 @@ export default function About() {
           </h1>
           <div className="grid md:grid-cols-2 gap-8 mt-10 max-w-5xl">
             <p className="text-base sm:text-lg text-[var(--text-muted)] leading-relaxed">
-              Semay — ሰማይ, “sky” — is a developer cloud platform built in
-              Addis Ababa. It brings app hosting, managed databases, S3
-              storage, and Ethiopian Birr billing into one console.
+              Semay — ሰማይ, “sky” — puts your app online from Addis Ababa:
+              hosting, databases and file storage in one place, paid in
+              Ethiopian Birr.
             </p>
             <p className="text-base text-[var(--text-muted)] leading-relaxed">
               Developers in Ethiopia often pay for foreign cloud services

@@ -76,9 +76,9 @@ export default function Contact() {
             <span className="font-serif italic font-normal semay-accent-text">help?</span>
           </h1>
           <p className="mt-5 text-base sm:text-lg text-[var(--text-muted)] max-w-2xl leading-relaxed">
-            Send a message and we will reply by email.
-            Billing question, deploy stuck, Spend Guard confusion — include
-            your workspace name and what you expected to happen.
+            First step: send a message below and we will reply by email.
+            Billing question, deploy stuck, or confused by the Birr cap?
+            Include your workspace name and what you expected to happen.
           </p>
 
           <div className="grid lg:grid-cols-12 gap-12 mt-14 items-start">
@@ -93,7 +93,7 @@ export default function Contact() {
                   {SUPPORT_EMAIL}
                 </a>
                 <p className="text-[var(--text-muted)] leading-relaxed">
-                  The fastest route for account and billing questions.
+                  The fastest way to get help with your account or bill.
                 </p>
               </div>
               <div className="border-b border-[var(--border-hairline)] py-5 space-y-1.5">

@@ -166,7 +166,7 @@ export function OtpCodeInput({
           onChange={(e) => handleChange(idx, e.target.value)}
           onKeyDown={(e) => handleKeyDown(idx, e)}
           onPaste={handlePaste}
-          aria-label={`OTP digit ${idx + 1}`}
+          aria-label={`Code digit ${idx + 1}`}
           className="h-12 w-full min-w-0 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-center font-mono text-lg font-bold text-[var(--text-primary)] focus:outline-none focus:border-[#10B981] transition-colors"
         />
       ))}

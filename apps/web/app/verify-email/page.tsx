@@ -47,7 +47,7 @@ function VerifyEmailContent() {
       await axios.post(`${API_URL}/auth/resend-verification`, {
         email: emailInput.trim(),
       });
-      setResendMsg("A new 6-digit OTP has been sent. Check your inbox.");
+      setResendMsg("A new 6-digit code has been sent. Check your inbox.");
       setCooldown(60);
     } catch (err: unknown) {
       setErrorMsg(getAuthErrorMessage(err, "Could not resend the code. Please try again."));
@@ -133,7 +133,7 @@ function VerifyEmailContent() {
         window.location.href = "/login?verified=true";
       }, 900);
     } catch (err: unknown) {
-      setErrorMsg(getAuthErrorMessage(err, "Invalid or expired OTP code."));
+      setErrorMsg(getAuthErrorMessage(err, "That code is wrong or has expired. Request a new one."));
     } finally {
       setSubmitting(false);
     }
@@ -149,10 +149,10 @@ function VerifyEmailContent() {
               <span>AUTHENTICATING SESSION...</span>
             </div>
             <h1 className="font-display text-2xl font-bold text-[var(--text-primary)]">
-              Exchanging secure credentials.
+              Checking your sign-in…
             </h1>
             <p className="text-[var(--text-muted)]">
-              Redirecting to your Semay workspace shortly.
+              Taking you to your Semay workspace…
             </p>
           </div>
         )}
@@ -164,10 +164,10 @@ function VerifyEmailContent() {
               <span>VERIFIED</span>
             </div>
             <h1 className="font-display text-2xl font-bold text-[var(--text-primary)]">
-              Identity confirmed.
+              Email confirmed.
             </h1>
             <p className="text-sm text-[var(--text-muted)] font-mono">
-              Redirecting to your workspace...
+              Taking you to your workspace…
             </p>
           </div>
         )}
@@ -184,7 +184,7 @@ function VerifyEmailContent() {
                 onClick={() => setStatus("otp")}
                 className="h-11 px-5 rounded-md semay-btn-primary cursor-pointer"
               >
-                Enter OTP manually
+                Enter code manually
               </button>
               <Link href="/login" className="inline-flex min-h-10 items-center px-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] semay-focusable">
                 Back to Sign in
@@ -207,7 +207,7 @@ function VerifyEmailContent() {
                 <span className="font-serif italic font-normal semay-accent-text">email</span>.
               </h1>
               <p className="text-sm text-[var(--text-muted)]">
-                Enter your work email and the 6-digit OTP sent to your inbox.
+                Enter your work email and the 6-digit code sent to your inbox.
               </p>
             </div>
 
@@ -238,7 +238,7 @@ function VerifyEmailContent() {
 
               <div className="space-y-1.5">
                 <label className="block font-mono text-[12px] uppercase tracking-wider text-[var(--text-muted)]">
-                  6-Digit OTP Code
+                  6-digit code from your email
                 </label>
                 <OtpCodeInput value={otpInput} onChange={setOtpInput} />
               </div>
@@ -266,7 +266,7 @@ function VerifyEmailContent() {
                 disabled={resending || cooldown > 0}
                 className="inline-flex min-h-10 items-center px-1 text-[var(--text-muted)] semay-accent-hover cursor-pointer disabled:opacity-50 semay-focusable"
               >
-                {resending ? "Sending..." : cooldown > 0 ? `Resend OTP (${cooldown}s)` : "Resend OTP"}
+                {resending ? "Sending..." : cooldown > 0 ? `Resend code (${cooldown}s)` : "Resend code"}
               </button>
               <span className="text-[var(--text-muted)]">Code expired? Send a fresh one.</span>
             </div>

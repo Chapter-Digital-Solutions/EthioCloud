@@ -42,8 +42,6 @@ import {
   Building2,
   ChevronsUpDown,
   Users,
-  KeyRound,
-  ScrollText,
   Server,
   Waypoints,
   Workflow,
@@ -79,19 +77,19 @@ interface NavItem {
    the notification bell, the New-project CTA, or the command palette. */
 const ADMIN_NAV_GROUPS: Array<{ label: string; items: NavItem[] }> = [
   {
-    label: "Platform Operations",
+    label: "Platform",
     items: [
-      { label: "Health & Resources", href: "/admin?tab=overview", icon: Activity, match: "/admin", tab: "overview" },
+      { label: "Platform Health", href: "/admin?tab=overview", icon: Activity, match: "/admin", tab: "overview" },
       { label: "Users & Projects", href: "/admin?tab=users", icon: Shield, match: "/admin", tab: "users" },
-      { label: "Plans & Subscriptions", href: "/admin?tab=billing", icon: CreditCard, match: "/admin", tab: "billing" },
+      { label: "Plans & Payments", href: "/admin?tab=billing", icon: CreditCard, match: "/admin", tab: "billing" },
     ],
   },
   {
-    label: "Governance & Support",
+    label: "Support & Safety",
     items: [
-      { label: "Support & Announcements", href: "/admin?tab=support", icon: LifeBuoy, match: "/admin", tab: "support" },
-      { label: "Audit Logs, Config & DR", href: "/admin?tab=audit", icon: Sliders, match: "/admin", tab: "audit" },
-      { label: "Reports & Analytics", href: "/admin?tab=reports", icon: FileText, match: "/admin", tab: "reports" },
+      { label: "Support & News", href: "/admin?tab=support", icon: LifeBuoy, match: "/admin", tab: "support" },
+      { label: "Audit & Settings", href: "/admin?tab=audit", icon: Sliders, match: "/admin", tab: "audit" },
+      { label: "Reports", href: "/admin?tab=reports", icon: FileText, match: "/admin", tab: "reports" },
     ],
   },
 ];
@@ -113,30 +111,28 @@ const NAV_GROUPS: Array<{ label: string; items: NavItem[] }> = [
       { label: "Databases", href: "/databases", icon: Database, match: "/databases" },
       { label: "Storage", href: "/storage", icon: HardDrive, match: "/storage" },
       { label: "Domains", href: "/domains", icon: Globe, match: "/domains" },
-      { label: "Cloud Compute", href: "/compute", icon: Server, match: "/compute" },
-      { label: "Durable Pipelines", href: "/pipelines", icon: Workflow, match: "/pipelines" },
-      { label: "Model Router", href: "/model-router", icon: Cpu, match: "/model-router" },
-      { label: "Outbound IP & Media", href: "/network", icon: Network, match: "/network" },
+      { label: "Servers", href: "/compute", icon: Server, match: "/compute" },
+      { label: "Pipelines & Cron Jobs", href: "/pipelines", icon: Workflow, match: "/pipelines" },
+      { label: "AI Models", href: "/model-router", icon: Cpu, match: "/model-router" },
+      { label: "Outbound IP & Images", href: "/network", icon: Network, match: "/network" },
     ],
   },
   {
-    label: "Observe & Secure",
+    label: "Monitor & Protect",
     items: [
-      { label: "Monitoring & Usage", href: "/monitoring", icon: Activity, match: "/monitoring" },
-      { label: "Request Traces", href: "/traces", icon: Waypoints, match: "/traces" },
+      { label: "Monitoring", href: "/monitoring", icon: Activity, match: "/monitoring" },
+      { label: "Request History", href: "/traces", icon: Waypoints, match: "/traces" },
       { label: "Edge Cache", href: "/edge-cache", icon: Zap, match: "/edge-cache" },
       { label: "Security Center", href: "/security-center", icon: Shield, match: "/security-center" },
-      { label: "Feature Toggles", href: "/toggles", icon: Sliders, match: "/toggles" },
+      { label: "Feature Switches", href: "/toggles", icon: Sliders, match: "/toggles" },
     ],
   },
   {
     label: "Workspace",
     items: [
-      { label: "Teams & Roles", href: "/teams", icon: Users, match: "/teams" },
-      { label: "API Keys", href: "/api-keys", icon: KeyRound, match: "/api-keys" },
-      { label: "Audit Logs", href: "/audit-logs", icon: ScrollText, match: "/audit-logs" },
+      { label: "Team", href: "/teams", icon: Users, match: "/teams" },
       { label: "Semay Copilot", href: "/copilot", icon: Bot, match: "/copilot" },
-      { label: "Help Desk", href: "/support", icon: LifeBuoy, match: "/support" },
+      { label: "Support", href: "/support", icon: LifeBuoy, match: "/support" },
     ],
   },
 ];
@@ -177,6 +173,8 @@ export function ConsoleShell({
   const { isViewer, canMutate } = useOrgRole();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [storedUser, setStoredUser] = useState<ConsoleUser | null>(null);
+  // Admin visibility is server-verified only; never trust localStorage role.
+  const [verifiedRole, setVerifiedRole] = useState<string | null>(null);
   const [signingOut, setSigningOut] = useState(false);
   const [showProfileMenu, setShowProfileMenu] = useState(false);
   const [orgs, setOrgs] = useState<Org[]>([]);
@@ -323,9 +321,26 @@ export function ConsoleShell({
   }, []);
 
   useEffect(() => {
-    if (propUser) return;
-    const hydrated = useAuthStore.getState().hydrate();
-    if (hydrated) setStoredUser(hydrated);
+    if (!propUser) {
+      const hydrated = useAuthStore.getState().hydrate();
+      if (hydrated) setStoredUser(hydrated);
+    }
+    let cancelled = false;
+    api
+      .get("/auth/profile", { timeout: 4000 })
+      .then((res) => {
+        const profile = res.data?.data || res.data;
+        if (!cancelled && profile) {
+          setVerifiedRole(typeof profile.role === "string" ? profile.role : "USER");
+          setStoredUser((prev) => ({ ...prev, ...profile }));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setVerifiedRole("USER");
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [propUser]);
 
   // Esc + outside-click for menus; drawer gets scroll-lock, initial focus,
@@ -393,7 +408,7 @@ export function ConsoleShell({
   }, [mobileOpen]);
 
   const activeUser = propUser ?? storedUser;
-  const isSuperAdmin = activeUser?.role === "SUPER_ADMIN";
+  const isSuperAdmin = verifiedRole === "SUPER_ADMIN";
   const displayName =
     activeUser?.firstName || activeUser?.lastName
       ? `${activeUser.firstName ?? ""} ${activeUser.lastName ?? ""}`.trim()
@@ -479,6 +494,8 @@ export function ConsoleShell({
         : [
             { id: "billing", label: "Billing & Plans", hint: "Workspace", keywords: "birr etb payment", run: go("/billing") },
             { id: "settings", label: "Settings", hint: "Workspace", run: go("/settings") },
+            { id: "api-keys", label: "API Keys", hint: "Settings", keywords: "token secret key", run: go("/settings?tab=api-keys") },
+            { id: "audit-logs", label: "Audit Logs", hint: "Settings", keywords: "history activity who did", run: go("/settings?tab=audit-logs") },
           ]),
       {
         id: "theme",
@@ -721,7 +738,7 @@ export function ConsoleShell({
           <div className="flex items-center justify-between rounded-md border border-[#10B981]/35 bg-[#10B981]/10 px-2.5 py-2">
             <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold uppercase tracking-wider text-[var(--accent-text)]">
               <Shield className="h-3.5 w-3.5" aria-hidden="true" />
-              Super Admin
+              Platform Admin
             </span>
             <span className="h-1.5 w-1.5 rounded-full bg-[#10B981]" aria-hidden="true" />
           </div>
@@ -786,7 +803,7 @@ export function ConsoleShell({
           </nav>
         ) : (
           <nav
-            aria-label={isSuperAdmin ? "Super Admin Navigation" : "Console Navigation"}
+            aria-label={isSuperAdmin ? "Platform admin navigation" : "Console navigation"}
             className="space-y-4 pt-1"
           >
             {(isSuperAdmin ? ADMIN_NAV_GROUPS : NAV_GROUPS).map((group) => (
@@ -809,9 +826,6 @@ export function ConsoleShell({
           : [
               { label: "Billing", href: "/billing", icon: CreditCard, match: "/billing" },
               { label: "Settings", href: "/settings", icon: Settings, match: "/settings" },
-              ...(activeUser?.role === "ADMIN" || activeUser?.role === "SUPER_ADMIN"
-                ? [{ label: "Admin", href: "/admin", icon: Shield, match: "/admin" }]
-                : []),
             ]
         ).map((item) => renderNavItem(item, collapsed))}
       </div>
@@ -1043,7 +1057,7 @@ export function ConsoleShell({
                       className="flex min-h-10 items-center gap-2.5 px-4 text-[13px] text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-surface)]"
                     >
                       <Crown className="h-4 w-4 text-[var(--accent-text)]" aria-hidden="true" />
-                      <span>{isSuperAdmin ? "Plans & Subscriptions" : "Billing & Plans"}</span>
+                      <span>{isSuperAdmin ? "Plans & Payments" : "Billing & Plans"}</span>
                     </Link>
                     <div className="flex min-h-10 items-center justify-between gap-2.5 px-4 md:hidden">
                       <span className="text-[13px] text-[var(--text-primary)]">Language</span>

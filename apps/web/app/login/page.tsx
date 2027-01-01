@@ -130,9 +130,9 @@ function LoginContent() {
     setResendMsg("");
     try {
       await axios.post(`${API_URL}/auth/resend-verification`, { email });
-      setResendMsg("6-digit verification OTP sent. Check your inbox.");
+      setResendMsg("6-digit verification code sent. Check your inbox.");
     } catch {
-      setResendMsg("Could not resend verification OTP. Please try again.");
+      setResendMsg("Could not resend verification code. Please try again.");
     } finally {
       setResending(false);
     }
@@ -156,7 +156,7 @@ function LoginContent() {
             {"Sign in to Semay."}
           </h1>
           <p className="text-sm text-[var(--text-muted)]">
-            {"Access your deployments, databases, and ETB billing console."}
+            {"Sign in to see your apps, databases and Birr bill."}
           </p>
         </div>
 
@@ -181,13 +181,13 @@ function LoginContent() {
                   disabled={resending}
                   className="inline-flex min-h-10 items-center px-1 font-mono text-[12px] semay-accent-text hover:underline cursor-pointer disabled:opacity-50 semay-focusable"
                 >
-                  {resending ? "Sending OTP..." : "Resend 6-digit OTP"}
+                  {resending ? "Sending code..." : "Resend 6-digit code"}
                 </button>
                 <Link
                   href={`/verify-email?email=${encodeURIComponent(email)}`}
                   className="inline-flex min-h-10 items-center px-1 font-mono text-[12px] text-[var(--text-primary)] hover:underline semay-focusable"
                 >
-                  Enter OTP &rarr;
+                  Enter code &rarr;
                 </Link>
               </div>
             )}
@@ -200,13 +200,13 @@ function LoginContent() {
             <div className="rounded-md border border-[#10B981]/30 bg-[#10B981]/10 px-4 py-3 text-xs text-[var(--text-primary)] flex items-start gap-2.5">
               <ShieldCheck className="w-4 h-4 semay-accent-text shrink-0 mt-0.5" />
               <span>
-                Two-Factor Authentication is enabled on your account. Enter the 6-digit code from your authenticator app or a recovery backup code.
+                One more step to keep your account safe: enter the 6-digit code from your authenticator app, or a backup code.
               </span>
             </div>
 
             <div className="space-y-1.5">
               <label htmlFor="login-2fa-code" className="block font-mono text-[12px] uppercase tracking-wider text-[var(--text-muted)]">
-                Verification or Backup Code
+                6-digit code or backup code
               </label>
               <input
                 id="login-2fa-code"

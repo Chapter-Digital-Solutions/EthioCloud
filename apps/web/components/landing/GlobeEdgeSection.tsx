@@ -50,7 +50,7 @@ export function GlobeEdgeSection() {
         <div className="grid grid-cols-12 gap-8 items-end border-b border-[var(--border-hairline)] pb-10">
           <div className="col-span-12 lg:col-span-7 space-y-3">
             <ScrambleLabel
-              text="SECTION 06 · LOCAL ETB BILLING & REGION MAP"
+              text="PAY IN BIRR · WHERE SEMAY RUNS"
               className="text-xs uppercase tracking-[0.22em] semay-accent-text block"
             />
             <h2

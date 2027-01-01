@@ -134,7 +134,7 @@ function ResetPasswordContent() {
                 </div>
                 <div className="space-y-1.5">
                   <label className="block font-mono text-[12px] uppercase tracking-wider text-[var(--text-muted)]">
-                    6-Digit OTP
+                    6-digit code from your email
                   </label>
                   <OtpCodeInput value={otp} onChange={setOtp} />
                 </div>
@@ -197,7 +197,7 @@ function ResetPasswordContent() {
 
           <p className="text-xs text-[var(--text-muted)] font-mono">
             <Link href="/forgot-password" className="hover:text-[var(--text-primary)] underline underline-offset-4">
-              Request a new OTP
+              Request a new code
             </Link>
           </p>
         </div>

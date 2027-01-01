@@ -115,7 +115,7 @@ export function DeploySimulatorSection() {
         <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 border-b border-[var(--border-hairline)] pb-8">
           <div className="space-y-3">
             <ScrambleLabel
-              text="SECTION 02 · DEPLOY ILLUSTRATION (NOT A LIVE DEPLOY)"
+              text="SEE HOW DEPLOYING WORKS (EXAMPLE, NOT A LIVE DEPLOY)"
               className="text-xs uppercase tracking-[0.22em] semay-accent-text block"
             />
             <h2

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { Download, KeyRound, Mail, MonitorSmartphone, Bell } from "lucide-react";
-import { api, getApiErrorMessage } from "../../lib/api";
+import { api, clearClientSessionStorage, getApiErrorMessage } from "../../lib/api";
 
 /**
  * Account-level settings that were missing vs Vercel/Railway: email change
@@ -12,7 +12,6 @@ import { api, getApiErrorMessage } from "../../lib/api";
  */
 export function SettingsAccountTab({
   profile,
-  onRefresh,
 }: {
   profile: { email: string; twoFactorEnabled?: boolean; hasPassword?: boolean };
   onRefresh: () => Promise<void> | void;
@@ -28,16 +27,21 @@ export function SettingsAccountTab({
   const [otp, setOtp] = useState("");
 
   const [prefs, setPrefs] = useState<Record<string, boolean> | null>(null);
+  const [prefsError, setPrefsError] = useState("");
   const [backupCodes, setBackupCodes] = useState<string[]>([]);
   const [regenPassword, setRegenPassword] = useState("");
   const [regenCode, setRegenCode] = useState("");
 
   const loadPrefs = useCallback(async () => {
+    setPrefsError("");
     try {
       const res = await api.get("/auth/notification-preferences");
       setPrefs(res.data);
-    } catch {
+    } catch (err) {
       setPrefs(null);
+      setPrefsError(
+        getApiErrorMessage(err, "Email preferences could not be loaded."),
+      );
     }
   }, []);
 
@@ -83,7 +87,7 @@ export function SettingsAccountTab({
           <Mail className="w-4 h-4" /> {"Change email"}
         </h2>
         <p className="text-xs text-[var(--text-muted)] leading-relaxed">
-          {`Current email: ${profile.email}. We send a 6-digit code to the new address; the old email keeps working until you enter it. After the change, every session is signed out and the old address is warned.`}
+          {`You sign in with ${profile.email}. We email a 6-digit code to the new address (it works for 15 minutes). After the change you are signed out everywhere and must sign in with the new email.`}
         </p>
         {!pendingEmail ? (
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -91,12 +95,18 @@ export function SettingsAccountTab({
               <span className="text-[var(--text-muted)]">{"New email"}</span>
               <input type="email" value={newEmail} onChange={(e) => setNewEmail(e.target.value)} className={inputCls} autoComplete="email" />
             </label>
+            {profile.hasPassword !== false && (
+              <label className="space-y-1 text-xs">
+                <span className="text-[var(--text-muted)]">{"Your password"}</span>
+                <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} className={inputCls} autoComplete="current-password" />
+              </label>
+            )}
             <label className="space-y-1 text-xs">
-              <span className="text-[var(--text-muted)]">{"Current password"}</span>
-              <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} className={inputCls} autoComplete="current-password" />
-            </label>
-            <label className="space-y-1 text-xs">
-              <span className="text-[var(--text-muted)]">{"Or 2FA / backup code"}</span>
+              <span className="text-[var(--text-muted)]">
+                {profile.hasPassword === false
+                  ? "2FA / backup code (if 2FA is on)"
+                  : "Or 2FA / backup code"}
+              </span>
               <input type="text" value={code} onChange={(e) => setCode(e.target.value)} className={inputCls} autoComplete="one-time-code" />
             </label>
           </div>
@@ -130,7 +140,7 @@ export function SettingsAccountTab({
                 })
               }
             >
-              {"Send verification code"}
+              {busy === "email" ? "Sending code…" : "Send code to new email"}
             </button>
           ) : (
             <>
@@ -147,12 +157,21 @@ export function SettingsAccountTab({
                     setPendingEmail("");
                     setOtp("");
                     setNewEmail("");
-                    await onRefresh();
-                    return `${res.data.message} (${res.data.email})`;
+                    // The API revoked every session (including this one) and
+                    // cleared the auth cookies, so refreshing settings would
+                    // just bounce to /login with no explanation. Say what
+                    // happened, then go to sign-in deliberately.
+                    clearClientSessionStorage();
+                    window.setTimeout(() => {
+                      window.location.href = "/login";
+                    }, 3000);
+                    return `Email changed to ${res.data.email}. You are signed out everywhere — taking you to sign in with the new email…`;
                   })
                 }
               >
-                {"Confirm email change"}
+                {busy === "email"
+                  ? "Changing email…"
+                  : "Change my email and sign me out"}
               </button>
               <button
                 type="button"
@@ -171,16 +190,23 @@ export function SettingsAccountTab({
           <Bell className="w-4 h-4" /> {"Notification emails"}
         </h2>
         <p className="text-xs text-[var(--text-muted)] leading-relaxed">
-          {"In-app notifications are always recorded. These control email copies. Security email (password/email/2FA changes) cannot be turned off — it is the account-takeover alarm."}
+          {"Choose which emails Semay sends you. Security emails stay on, so you always hear if your password, email, or 2FA changes."}
         </p>
-        {prefs === null ? (
-          <p className="text-xs text-[var(--text-muted)]">{"Loading preferences…"}</p>
+        {prefs === null && prefsError ? (
+          <div role="alert" className="flex flex-wrap items-center gap-3 text-xs text-rose-400">
+            <span>{prefsError}</span>
+            <button type="button" onClick={() => void loadPrefs()} className="min-h-8 underline font-medium cursor-pointer">
+              {"Try again"}
+            </button>
+          </div>
+        ) : prefs === null ? (
+          <p className="text-xs text-[var(--text-muted)]">{"Loading…"}</p>
         ) : (
           <div className="space-y-2">
             {(
               [
                 ["emailBilling", "Billing and plan changes"],
-                ["emailSupport", "Support ticket replies"],
+                ["emailSupport", "Replies to my support tickets"],
                 ["emailSecurity", "Security alerts (always on)"],
                 ["emailProduct", "Product news"],
               ] as Array<[string, string]>
@@ -197,7 +223,7 @@ export function SettingsAccountTab({
                         [key]: e.target.checked,
                       });
                       setPrefs(res.data);
-                      return "Preferences saved.";
+                      return "Email choices saved.";
                     })
                   }
                   className="h-4 w-4 cursor-pointer disabled:cursor-not-allowed"
@@ -210,24 +236,33 @@ export function SettingsAccountTab({
 
       <section className={cardCls}>
         <h2 className="font-display text-sm font-semibold text-[var(--text-primary)] inline-flex items-center gap-2">
-          <MonitorSmartphone className="w-4 h-4" /> {"Sessions & your data"}
+          <MonitorSmartphone className="w-4 h-4" /> {"Other devices & your data"}
         </h2>
         <p className="text-xs text-[var(--text-muted)] leading-relaxed">
-          {"Sign out every other device immediately (this session stays), or download what Semay holds about your account. Secrets — password hash, 2FA secret, API key values, env vars — are never exported."}
+          {"Sign out every other device (this one stays signed in), or download a copy of your account data. Passwords, 2FA secrets, and API key values are never in the download."}
         </p>
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
             disabled={busy === "sessions"}
             className={btnCls}
-            onClick={() =>
+            onClick={() => {
+              if (
+                !window.confirm(
+                  "Sign out every other device now? Anyone using your account elsewhere will have to sign in again. This device stays signed in.",
+                )
+              ) {
+                return;
+              }
               void run("sessions", async () => {
                 const res = await api.post("/auth/sessions/revoke-others");
-                return `Revoked ${res.data.revoked} other session(s). This device stays signed in.`;
-              })
-            }
+                return res.data.revoked > 0
+                  ? `Signed out ${res.data.revoked} other device(s). This device stays signed in.`
+                  : "No other devices were signed in. Nothing changed.";
+              });
+            }}
           >
-            {"Sign out other sessions"}
+            {busy === "sessions" ? "Signing out…" : "Sign out other devices"}
           </button>
           <button
             type="button"
@@ -235,19 +270,36 @@ export function SettingsAccountTab({
             className={btnCls}
             onClick={() =>
               void run("export", async () => {
-                const res = await api.get("/auth/account/export", { responseType: "blob" });
+                let res;
+                try {
+                  res = await api.get("/auth/account/export", { responseType: "blob" });
+                } catch (err) {
+                  // With responseType blob, an API error body arrives as a
+                  // Blob, so the normal error reader cannot see its message.
+                  const data = (err as { response?: { data?: unknown } })?.response?.data;
+                  if (data instanceof Blob) {
+                    const parsed = await data
+                      .text()
+                      .then((t) => JSON.parse(t))
+                      .catch(() => null);
+                    if (typeof parsed?.message === "string" && parsed.message) {
+                      throw new Error(parsed.message);
+                    }
+                  }
+                  throw err;
+                }
                 const url = URL.createObjectURL(new Blob([res.data], { type: "application/json" }));
                 const a = document.createElement("a");
                 a.href = url;
                 a.download = "semay-account-export.json";
                 a.click();
                 URL.revokeObjectURL(url);
-                return "Your account data export downloaded.";
+                return "Downloaded semay-account-export.json with your account data.";
               })
             }
           >
             <Download className="w-3.5 h-3.5" />
-            {"Export my data"}
+            {busy === "export" ? "Preparing download…" : "Download my account data"}
           </button>
         </div>
       </section>
@@ -259,15 +311,19 @@ export function SettingsAccountTab({
         {profile.twoFactorEnabled ? (
           <>
             <p className="text-xs text-[var(--text-muted)] leading-relaxed">
-              {"Regenerating immediately invalidates the old codes. New codes are shown once — store them somewhere safe."}
+              {"Lost your backup codes? Make new ones. The old codes stop working right away, and the new ones are shown only once."}
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {profile.hasPassword !== false && (
+                <label className="space-y-1 text-xs">
+                  <span className="text-[var(--text-muted)]">{"Your password"}</span>
+                  <input type="password" value={regenPassword} onChange={(e) => setRegenPassword(e.target.value)} className={inputCls} autoComplete="current-password" />
+                </label>
+              )}
               <label className="space-y-1 text-xs">
-                <span className="text-[var(--text-muted)]">{"Current password"}</span>
-                <input type="password" value={regenPassword} onChange={(e) => setRegenPassword(e.target.value)} className={inputCls} autoComplete="current-password" />
-              </label>
-              <label className="space-y-1 text-xs">
-                <span className="text-[var(--text-muted)]">{"Or 2FA / backup code"}</span>
+                <span className="text-[var(--text-muted)]">
+                  {profile.hasPassword === false ? "2FA / backup code" : "Or 2FA / backup code"}
+                </span>
                 <input type="text" value={regenCode} onChange={(e) => setRegenCode(e.target.value)} className={inputCls} autoComplete="one-time-code" />
               </label>
             </div>
@@ -275,7 +331,14 @@ export function SettingsAccountTab({
               type="button"
               disabled={busy === "backup"}
               className={btnCls}
-              onClick={() =>
+              onClick={() => {
+                if (
+                  !window.confirm(
+                    "Make new backup codes? Your old backup codes will stop working immediately.",
+                  )
+                ) {
+                  return;
+                }
                 void run("backup", async () => {
                   const res = await api.post("/auth/2fa/backup-codes/regenerate", {
                     ...(regenPassword ? { password: regenPassword } : {}),
@@ -285,16 +348,33 @@ export function SettingsAccountTab({
                   setRegenPassword("");
                   setRegenCode("");
                   return res.data.message;
-                })
-              }
+                });
+              }}
             >
-              {"Regenerate backup codes"}
+              {busy === "backup" ? "Making new codes…" : "Make new backup codes"}
             </button>
             {backupCodes.length > 0 && (
               <div className="rounded border border-amber-500/40 bg-amber-500/10 px-4 py-3">
-                <p className="text-xs font-medium text-amber-300">
-                  {"Save these now — they will not be shown again:"}
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-medium text-amber-300">
+                    {"Save these now — they will not be shown again:"}
+                  </p>
+                  <button
+                    type="button"
+                    className="min-h-8 text-xs text-amber-300 underline cursor-pointer"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(backupCodes.join("\n"));
+                        setNotice("Backup codes copied. Store them somewhere safe.");
+                        setError("");
+                      } catch {
+                        setError("Could not copy automatically — write the codes down or copy them by hand.");
+                      }
+                    }}
+                  >
+                    {"Copy all codes"}
+                  </button>
+                </div>
                 <ul className="mt-2 grid grid-cols-2 gap-1 font-mono text-xs text-[var(--text-primary)]">
                   {backupCodes.map((c) => (
                     <li key={c}>{c}</li>

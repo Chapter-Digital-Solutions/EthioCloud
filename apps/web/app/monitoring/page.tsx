@@ -266,7 +266,7 @@ export default function MonitoringPage() {
       <PageContainer>
         <PageHeader
           title="Monitoring & Logs"
-          description="Real container CPU/memory sampled about every 30s from Docker, plus recent build events. Usage figures below are estimates derived from those samples."
+          description="See if your apps are healthy: how much CPU and memory they use, and their latest logs. First step: look for apps using too much, then open their logs. Numbers are measured about every 30 seconds, so treat them as close estimates."
           action={
             <div className="flex flex-wrap items-center gap-2">
               <select
@@ -386,7 +386,7 @@ export default function MonitoringPage() {
                     {summary.monthlyUsage.plan.atLimit
                       ? "You have reached your monthly plan limit."
                       : "You are approaching your monthly plan limit."}{" "}
-                    Upgrade your plan with Chapa to unlock higher quotas.
+                    Upgrade your plan to get higher limits.
                   </span>
                 </div>
                 <Link
@@ -491,7 +491,7 @@ export default function MonitoringPage() {
           ) : (
             <div className="space-y-8">
               <SvgLineChart
-                title="CPU utilization (%)"
+                title="CPU use (%)"
                 unit="%"
                 points={cpuPoints}
                 color="#10B981"
@@ -685,7 +685,7 @@ export default function MonitoringPage() {
                 <div className="flex items-center gap-2">
                   <Terminal className="w-4 h-4 text-[#10B981]" />
                   <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
-                    Container runtime logs (polled)
+                    App logs (updated for you)
                   </h2>
                 </div>
                 <button

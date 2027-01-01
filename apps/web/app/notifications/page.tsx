@@ -125,7 +125,7 @@ export default function NotificationsPage() {
       <PageContainer>
         <PageHeader
           title={"Notifications"}
-          description={"Workspace alerts for deployments, team invites, and billing settlements."}
+          description={"Messages about your workspace: finished deploys, team invites and payments. First step: open anything unread below."}
           action={
             unreadCount > 0 ? (
               <button
@@ -226,7 +226,7 @@ export default function NotificationsPage() {
                   ? "No notifications match the current search or filter."
                   : filter === "unread"
                     ? "No unread notifications in your workspace."
-                    : "No notifications recorded yet."
+                    : "No notifications yet. Deploy an app or invite a teammate — messages about it will appear here."
               }
             />
           ) : (

@@ -94,7 +94,7 @@ export function SettingsGeneralTab({
         lastName: lastName.trim(),
         defaultOrganizationId: defaultOrgId || undefined,
       });
-      setProfileMsg("Personal profile updated.");
+      setProfileMsg("Profile saved.");
       await onRefresh();
     } catch (err: any) {
       setProfileErr(
@@ -124,7 +124,7 @@ export function SettingsGeneralTab({
         name: orgName.trim(),
         slug: orgSlug.trim(),
       });
-      setOrgMsg("Workspace details updated.");
+      setOrgMsg("Workspace saved.");
       await onRefresh();
     } catch (err: any) {
       setOrgErr(
@@ -148,7 +148,7 @@ export function SettingsGeneralTab({
 
   const handleLeaveWorkspace = async () => {
     if (!activeOrg || isSoleOwner) return;
-    if (!confirm(`Leave workspace "${activeOrg.name}"?`)) return;
+    if (!confirm(`Leave "${activeOrg.name}"? You will lose access right away.`)) return;
     setLeaving(true);
     setDangerErr("");
     try {
@@ -225,9 +225,12 @@ export function SettingsGeneralTab({
         <div className="flex items-center gap-2">
           <User className="w-4 h-4 text-[#10B981]" />
           <h2 className="font-display text-base font-semibold text-[var(--text-primary)]">
-            {"Personal Profile"}
+            {"Your profile"}
           </h2>
         </div>
+        <p className="text-xs text-[var(--text-muted)]">
+          {"Your name and the workspace Semay opens first when you sign in."}
+        </p>
 
         <form onSubmit={handleSaveProfile} className="space-y-4">
           <div className="flex flex-wrap items-center gap-4">
@@ -265,14 +268,18 @@ export function SettingsGeneralTab({
               {activeOrg && (
                 <p className="text-xs text-[var(--text-muted)]">
                   {"Your role in this workspace"}:{" "}
-                  <span className="font-mono text-[var(--text-primary)]">
-                    {activeOrg.role}
+                  <span className="font-medium text-[var(--text-primary)]">
+                    {activeOrg.role === "OWNER"
+                      ? "Owner"
+                      : activeOrg.role === "DEVELOPER"
+                        ? "Developer"
+                        : "Viewer (read-only)"}
                   </span>{" "}
                   · {activeOrg.name}
                 </p>
               )}
               <p className="text-xs text-[var(--text-muted)] max-w-sm">
-                {avatarUrl ? "Avatar from your linked Google/GitHub account." : "No avatar yet — link Google or GitHub under Authentication & Security and Semay will use that picture."}
+                {avatarUrl ? "Picture from your linked Google or GitHub account." : "No picture yet — connect Google or GitHub in the Security tab and Semay will use that picture."}
               </p>
             </div>
           </div>
@@ -285,6 +292,7 @@ export function SettingsGeneralTab({
               <input
                 type="text"
                 required
+                maxLength={100}
                 value={firstName}
                 onChange={(e) => setFirstName(e.target.value)}
                 className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-sm text-[var(--text-primary)] outline-none focus:border-[#10B981]"
@@ -297,6 +305,7 @@ export function SettingsGeneralTab({
               <input
                 type="text"
                 required
+                maxLength={100}
                 value={lastName}
                 onChange={(e) => setLastName(e.target.value)}
                 className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-sm text-[var(--text-primary)] outline-none focus:border-[#10B981]"
@@ -307,7 +316,7 @@ export function SettingsGeneralTab({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                {"Primary email address"}
+                {"Email you sign in with"}
               </label>
               <input
                 type="email"
@@ -317,12 +326,12 @@ export function SettingsGeneralTab({
                 className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/50 font-mono text-sm text-[var(--text-primary)]"
               />
               <p className="mt-1 text-[12px] text-[var(--text-muted)]">
-                {"This is the email you sign in with. It cannot be changed here — contact support if you need it changed."}
+                {"To change this email, use the Account tab above."}
               </p>
             </div>
             <div>
               <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                {"Default landing workspace"}
+                {"Workspace Semay opens first"}
               </label>
               <select
                 value={defaultOrgId}
@@ -331,7 +340,13 @@ export function SettingsGeneralTab({
               >
                 {orgs.map((o) => (
                   <option key={o.id} value={o.id}>
-                    {o.name} ({o.role})
+                    {o.name} (
+                    {o.role === "OWNER"
+                      ? "Owner"
+                      : o.role === "DEVELOPER"
+                        ? "Developer"
+                        : "Viewer"}
+                    )
                   </option>
                 ))}
               </select>
@@ -348,7 +363,7 @@ export function SettingsGeneralTab({
             disabled={savingProfile}
             className="h-9 px-4 rounded-md semay-btn-primary text-xs font-semibold disabled:opacity-50"
           >
-            {savingProfile ? "Saving…" : "Save Profile"}
+            {savingProfile ? "Saving…" : "Save my profile"}
           </button>
         </form>
       </section>
@@ -360,7 +375,7 @@ export function SettingsGeneralTab({
             <div className="flex items-center gap-2">
               <Building2 className="w-4 h-4 text-[#10B981]" />
               <h2 className="font-display text-base font-semibold text-[var(--text-primary)]">
-                {"Workspace Identity"}
+                {"Workspace"}
               </h2>
             </div>
             <button
@@ -377,6 +392,12 @@ export function SettingsGeneralTab({
             </button>
           </div>
 
+          <p className="text-xs text-[var(--text-muted)]">
+            {isOwner
+              ? "The name and short name everyone in this workspace sees."
+              : `You are ${activeOrg.role === "VIEWER" ? "a Viewer (read-only)" : "a Developer"} in this workspace. Only the Owner can change its name — ask them if it needs changing.`}
+          </p>
+
           <form onSubmit={handleSaveWorkspace} className="space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
@@ -386,6 +407,7 @@ export function SettingsGeneralTab({
                 <input
                   type="text"
                   disabled={!isOwner}
+                  maxLength={150}
                   value={orgName}
                   onChange={(e) => setOrgName(e.target.value)}
                   className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-sm text-[var(--text-primary)] disabled:opacity-60"
@@ -393,7 +415,7 @@ export function SettingsGeneralTab({
               </div>
               <div>
                 <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                  {"URL slug (semay.cloud/...)"}
+                  {"Short name in links (slug)"}
                 </label>
                 <input
                   type="text"
@@ -414,7 +436,7 @@ export function SettingsGeneralTab({
                 disabled={savingOrg}
                 className="h-9 px-4 rounded-md semay-btn-primary text-xs font-semibold disabled:opacity-50"
               >
-                {savingOrg ? "Saving…" : "Save Workspace"}
+                {savingOrg ? "Saving…" : "Save workspace"}
               </button>
             )}
           </form>
@@ -425,8 +447,11 @@ export function SettingsGeneralTab({
       <section className="rounded-md border border-red-500/30 bg-red-500/5 p-6 space-y-5">
         <div className="flex items-center gap-2 text-red-400">
           <AlertTriangle className="w-4 h-4" />
-          <h2 className="font-display text-base font-semibold">{"Danger Zone"}</h2>
+          <h2 className="font-display text-base font-semibold">{"Danger zone"}</h2>
         </div>
+        <p className="text-xs text-[var(--text-muted)]">
+          {"Leaving and deleting cannot be undone. Read each line before you click."}
+        </p>
 
         {dangerErr && <p className="text-xs text-red-400">{dangerErr}</p>}
         {dangerMsg && <p className="text-xs text-emerald-400">{dangerMsg}</p>}
@@ -435,12 +460,12 @@ export function SettingsGeneralTab({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-red-500/20 pb-4">
             <div>
               <p className="text-sm font-medium text-[var(--text-primary)]">
-                {"Leave Workspace"}
+                {"Leave this workspace"}
               </p>
               <p className="text-xs text-[var(--text-muted)]">
                 {isSoleOwner
-                  ? "Disabled because you are the sole Owner of this workspace."
-                  : `Revoke your own membership from "${activeOrg.name}".`}
+                  ? "You are the only Owner, so you cannot leave. Make someone else an Owner first (Team members page), or delete the workspace below."
+                  : `You will lose access to "${activeOrg.name}" right away. An Owner would have to invite you back.`}
               </p>
             </div>
             <button
@@ -450,7 +475,7 @@ export function SettingsGeneralTab({
               className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md border border-red-500/40 text-xs font-medium text-red-400 hover:bg-red-500/10 disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
             >
               <LogOut className="w-3.5 h-3.5" />
-              <span>{leaving ? "Leaving…" : "Leave Workspace"}</span>
+              <span>{leaving ? "Leaving…" : "Leave this workspace"}</span>
             </button>
           </div>
         )}
@@ -459,15 +484,14 @@ export function SettingsGeneralTab({
           <div className="space-y-3 border-b border-red-500/20 pb-4">
             <div>
               <p className="text-sm font-medium text-[var(--text-primary)]">
-                {"Delete Workspace"}
+                {"Delete this workspace"}
               </p>
               <p className="text-xs text-[var(--text-muted)]">
-                All projects, custom domains, and databases must be deleted or
-                transferred before deleting{" "}
+                {"Delete every project, database, domain, and bucket in "}
                 <strong className="text-[var(--text-primary)]">
                   {activeOrg.name}
                 </strong>
-                .
+                {" first — Semay will refuse while anything is left, and will tell you what remains."}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -485,7 +509,7 @@ export function SettingsGeneralTab({
                 className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-red-600 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                <span>{deletingOrg ? "Deleting..." : "Delete Workspace"}</span>
+                <span>{deletingOrg ? "Deleting…" : "Delete this workspace"}</span>
               </button>
             </div>
           </div>
@@ -494,28 +518,32 @@ export function SettingsGeneralTab({
         <div className="space-y-3">
           <div>
             <p className="text-sm font-medium text-[var(--text-primary)]">
-              {"Delete Personal Account"}
+              {"Delete my account"}
             </p>
             <p className="text-xs text-[var(--text-muted)]">
-              Permanently delete your account and revoke all active sessions.
+              {"Deletes your account for good and signs you out everywhere. Workspaces where you are the only member are deleted too; if other people share a workspace you own, make one of them an Owner first or Semay will refuse. Download your data from the Account tab first if you want a copy."}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <input
-              type="password"
-              value={deleteAccountPassword}
-              onChange={(e) => setDeleteAccountPassword(e.target.value)}
-              placeholder="Current password"
-              autoComplete="current-password"
-              className="h-8 px-3 rounded-md border border-red-500/30 bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)]"
-            />
-            <input
-              type="text"
-              value={deleteAccountCode}
-              onChange={(e) => setDeleteAccountCode(e.target.value)}
-              placeholder="2FA / backup code (if enabled)"
-              className="h-8 px-3 rounded-md border border-red-500/30 bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)]"
-            />
+            {profile.hasPassword && (
+              <input
+                type="password"
+                value={deleteAccountPassword}
+                onChange={(e) => setDeleteAccountPassword(e.target.value)}
+                placeholder="Your password"
+                autoComplete="current-password"
+                className="h-8 px-3 rounded-md border border-red-500/30 bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)]"
+              />
+            )}
+            {profile.twoFactorEnabled && (
+              <input
+                type="text"
+                value={deleteAccountCode}
+                onChange={(e) => setDeleteAccountCode(e.target.value)}
+                placeholder="Or 2FA / backup code"
+                className="h-8 px-3 rounded-md border border-red-500/30 bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)]"
+              />
+            )}
             <input
               type="text"
               value={deleteAccountConfirm}
@@ -530,7 +558,7 @@ export function SettingsGeneralTab({
               className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-red-600 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
             >
               <Trash2 className="w-3.5 h-3.5" />
-              <span>{deletingAccount ? "Deleting..." : "Delete Account"}</span>
+              <span>{deletingAccount ? "Deleting…" : "Delete my account"}</span>
             </button>
           </div>
         </div>

@@ -125,7 +125,7 @@ export function ProjectsLedger({
       <div className="py-4 border-b border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
-            Application deployments
+            Your projects
           </h2>
           <p className="text-xs text-[var(--text-muted)]">
             {loading
@@ -183,7 +183,7 @@ export function ProjectsLedger({
         ) : (
           <EmptyState
             icon={<Boxes className="w-5 h-5" />}
-            title="No applications yet"
+            title="No projects yet"
             description={
               canMutate
                 ? "Deploy a starter template or connect a Git repository to launch your first service."
@@ -346,7 +346,7 @@ export function ProjectsLedger({
                             rel="noreferrer"
                             className="inline-flex items-center gap-1 text-[#10B981] hover:underline"
                           >
-                            <span>Visit</span>
+                            <span>Open app</span>
                             <ExternalLink className="w-3 h-3" />
                           </a>
                         )}

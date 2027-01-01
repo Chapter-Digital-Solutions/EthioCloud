@@ -25,7 +25,18 @@ const FULL_ACCESS_SCOPES = [
   "storage:write",
 ];
 const READ_ONLY_SCOPES = ["projects:read", "databases:read", "storage:read"];
-const ALL_SCOPES = [...FULL_ACCESS_SCOPES];
+// Every scope the API accepts (ALLOWED_API_SCOPES), with plain labels.
+// billing:read is custom-only: the presets do not grant it.
+const ALL_SCOPES = [...FULL_ACCESS_SCOPES, "billing:read"];
+const SCOPE_LABELS: Record<string, string> = {
+  "projects:read": "See projects",
+  "projects:deploy": "Deploy projects",
+  "databases:read": "See databases",
+  "databases:write": "Change databases",
+  "storage:read": "See storage",
+  "storage:write": "Change storage",
+  "billing:read": "See billing",
+};
 
 export function SettingsApiKeysTab() {
   const { canMutate } = useOrgRole();
@@ -45,6 +56,7 @@ export function SettingsApiKeysTab() {
   const [revealedKey, setRevealedKey] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [err, setErr] = useState("");
+  const [msg, setMsg] = useState("");
   const [loadError, setLoadError] = useState("");
   const [revokingId, setRevokingId] = useState<string | null>(null);
 
@@ -84,7 +96,7 @@ export function SettingsApiKeysTab() {
             ? READ_ONLY_SCOPES
             : customScopes;
       if (scopes.length === 0) {
-        setErr("Pick at least one scope for this key.");
+        setErr("Pick at least one thing this key may do.");
         setCreating(false);
         return;
       }
@@ -94,6 +106,14 @@ export function SettingsApiKeysTab() {
         scopes,
         expiresInDays: exp,
       });
+      if (!res.data.rawKey) {
+        setErr(
+          "The key was created but its value was not returned, so it can never be shown. Revoke it in the list below and create a new one.",
+        );
+        setShowModal(false);
+        await loadKeys();
+        return;
+      }
       setRevealedKey(res.data.rawKey);
       setName("");
       setShowModal(false);
@@ -107,7 +127,7 @@ export function SettingsApiKeysTab() {
 
   const handleRevoke = async (id: string, name: string) => {
     if (revokingId) return;
-    if (!confirm(`Revoke API key "${name}" immediately? CI scripts using it will fail.`)) {
+    if (!confirm(`Delete API key "${name}" now? Anything using it will stop working right away.`)) {
       return;
     }
     setRevokingId(id);
@@ -115,6 +135,7 @@ export function SettingsApiKeysTab() {
     try {
       await api.delete(`/api-keys/${id}`);
       setKeys((prev) => prev.filter((k) => k.id !== id));
+      setMsg(`API key "${name}" deleted. It no longer works.`);
     } catch (e) {
       setErr(getApiErrorMessage(e, "Failed to revoke API key."));
     } finally {
@@ -144,11 +165,11 @@ export function SettingsApiKeysTab() {
       <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-8 text-center space-y-2">
         <KeyRound className="w-6 h-6 mx-auto text-[var(--text-muted)]" />
         <p className="text-sm font-medium text-[var(--text-primary)]">
-          API keys are owner/developer only
+          API keys are not for Viewers
         </p>
         <p className="text-xs text-[var(--text-muted)]">
-          Read-only viewers cannot see or create API keys in this workspace.
-          Ask a workspace Owner or Developer if you need a key for CI/CD.
+          You are a Viewer (read-only) in this workspace, so you cannot see or
+          create API keys. Ask an Owner or Developer if you need one.
         </p>
       </div>
     );
@@ -159,11 +180,11 @@ export function SettingsApiKeysTab() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="font-display text-base font-semibold text-[var(--text-primary)]">
-            API Keys
+            API keys
           </h2>
           <p className="text-xs text-[var(--text-muted)]">
-            Generate bearer tokens (`smy_live_...`) for CI/CD, GitHub Actions,
-            and CLI automation.
+            Keys let scripts (like GitHub Actions) deploy without your password.
+            Each key is shown once when created — save it then.
           </p>
         </div>
         {canMutate && (
@@ -173,12 +194,19 @@ export function SettingsApiKeysTab() {
             className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-md semay-btn-primary text-xs font-semibold"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>Create API Key</span>
+            <span>Create API key</span>
           </button>
         )}
       </div>
 
       {err && <p role="alert" className="text-xs text-red-400">{err}</p>}
+      {msg && <p className="text-xs text-emerald-400">{msg}</p>}
+      {!canMutate && !loadError && (
+        <p className="text-xs text-[var(--text-muted)]">
+          Your role in this workspace looks read-only, so creating and deleting
+          keys is hidden. If that is wrong, switch workspace or refresh the page.
+        </p>
+      )}
       {loadError && (
         <div role="alert" className="rounded-md border border-red-500/35 bg-red-500/10 px-4 py-3 text-xs text-red-400 flex flex-wrap items-center gap-3">
           <span>{loadError} Existing keys may still be active.</span>
@@ -246,7 +274,7 @@ export function SettingsApiKeysTab() {
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                Key Name
+                Key name
               </label>
               <input
                 type="text"
@@ -260,7 +288,7 @@ export function SettingsApiKeysTab() {
             </div>
             <div>
               <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                Permission Scope
+                What this key may do
               </label>
               <select
                 value={permissionMode}
@@ -269,14 +297,14 @@ export function SettingsApiKeysTab() {
                 }
                 className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)]"
               >
-                <option value="full">Full Access (Deploy &amp; Storage)</option>
-                <option value="readonly">Read-Only (Projects &amp; DBs)</option>
-                <option value="custom">Custom scopes…</option>
+                <option value="full">Deploy and change things (projects, databases, storage)</option>
+                <option value="readonly">Only look (projects, databases, storage)</option>
+                <option value="custom">Choose myself…</option>
               </select>
             </div>
             <div>
               <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                Expiration
+                Key stops working after
               </label>
               <select
                 value={expiresInDays}
@@ -292,7 +320,7 @@ export function SettingsApiKeysTab() {
           {permissionMode === "custom" && (
             <fieldset className="space-y-2">
               <legend className="text-xs font-medium text-[var(--text-secondary)]">
-                Scopes for this key (least privilege wins)
+                This key may: (give only what the script needs)
               </legend>
               <div className="flex flex-wrap gap-2">
                 {ALL_SCOPES.map((scope) => (
@@ -312,7 +340,8 @@ export function SettingsApiKeysTab() {
                       }
                       className="h-3.5 w-3.5 accent-[#10B981]"
                     />
-                    {scope}
+                    {SCOPE_LABELS[scope] || scope}
+                    <span className="text-[var(--text-muted)]">({scope})</span>
                   </label>
                 ))}
               </div>
@@ -324,7 +353,7 @@ export function SettingsApiKeysTab() {
               disabled={creating}
               className="h-9 px-4 rounded-md semay-btn-primary text-xs font-semibold disabled:opacity-50"
             >
-              {creating ? "Generating..." : "Generate Key"}
+              {creating ? "Creating…" : "Create key"}
             </button>
             <button
               type="button"
@@ -385,11 +414,11 @@ export function SettingsApiKeysTab() {
           <div className="p-10 text-center space-y-2">
             <KeyRound className="w-6 h-6 mx-auto text-[var(--text-muted)]" />
             <p className="text-sm font-medium text-[var(--text-primary)]">
-              {keys.length === 0 ? "No active API keys" : "No keys match your search"}
+              {keys.length === 0 ? "No API keys yet" : "No keys match your search"}
             </p>
             <p className="text-xs text-[var(--text-muted)]">
               {keys.length === 0
-                ? "Create a scoped token to deploy from CI/CD pipelines."
+                ? "Create a key to deploy from GitHub Actions or your own scripts."
                 : "Try a different name, prefix or scope."}
             </p>
           </div>
@@ -421,7 +450,7 @@ export function SettingsApiKeysTab() {
                       ) : null)}
                   </div>
                   <p className="text-[var(--text-muted)]">
-                    Scopes: {k.scopes.join(", ")} · Created{" "}
+                    May: {k.scopes.map((sc) => SCOPE_LABELS[sc] || sc).join(", ")} · Created{" "}
                     {formatRelativeTime(k.createdAt)} ·{" "}
                     {k.lastUsedAt
                       ? `Last used ${formatRelativeTime(k.lastUsedAt)}`
@@ -440,7 +469,7 @@ export function SettingsApiKeysTab() {
                     className="inline-flex items-center gap-1 rounded border border-red-500/30 px-2.5 py-1 text-xs text-red-400 hover:bg-red-500/10 shrink-0"
                   >
                     <Trash2 className="w-3 h-3" />
-                    <span>{revokingId === k.id ? "Revoking…" : "Revoke"}</span>
+                    <span>{revokingId === k.id ? "Deleting…" : "Delete key"}</span>
                   </button>
                 )}
               </div>

@@ -11,7 +11,7 @@ import { useOrgRole } from "../../hooks/useOrgRole";
 import { formatRelativeTime } from "../../lib/format";
 
 export default function TeamsPage() {
-  const { isOwner, role: myRole } = useOrgRole();
+  const { role: storedRole } = useOrgRole();
   const [orgs, setOrgs] = useState<Array<{ id: string; name: string; role: string }>>([]);
   const [activeOrgId, setActiveOrgId] = useState("");
   const [members, setMembers] = useState<Array<{
@@ -35,6 +35,7 @@ export default function TeamsPage() {
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState<"DEVELOPER" | "VIEWER">("DEVELOPER");
   const [newOrgName, setNewOrgName] = useState("");
+  const [acceptToken, setAcceptToken] = useState("");
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
   const [loading, setLoading] = useState(true);
@@ -54,6 +55,13 @@ export default function TeamsPage() {
       const current = list.find((o: { id: string }) => o.id === saved) || list[0];
       if (current) {
         setActiveOrgId(current.id);
+        // Keep the stored workspace/role pointing at the workspace this page
+        // shows, so owner controls never reflect a different workspace.
+        localStorage.setItem("semay_org_id", current.id);
+        if (current.role) {
+          localStorage.setItem("semay_org_role", current.role);
+          window.dispatchEvent(new Event("semay-org-change"));
+        }
         const memRes = await api.get(`/organizations/${current.id}/members`);
         setMembers(memRes.data?.members || []);
         setInvitations(memRes.data?.invitations || []);
@@ -121,8 +129,20 @@ export default function TeamsPage() {
       void loadTeams();
       return;
     }
+    const currentRole = members.find((m) => m.id === memberId)?.role;
+    if (
+      currentRole === "OWNER" &&
+      role !== "OWNER" &&
+      !window.confirm(
+        `${email} will stop being an Owner. They will lose billing, member, and workspace-delete access. Continue?`,
+      )
+    ) {
+      void loadTeams();
+      return;
+    }
     if (
       role === "VIEWER" &&
+      currentRole !== "OWNER" &&
       !window.confirm(`${email} will become read-only and lose deploy access. Continue?`)
     ) {
       void loadTeams();
@@ -159,15 +179,15 @@ export default function TeamsPage() {
     }
   };
 
-  const handleRevokeInvite = async (inviteId: string) => {
+  const handleRevokeInvite = async (inviteId: string, email: string) => {
     if (!activeOrgId || busy) return;
-    if (!window.confirm("Revoke this invitation? The invite link will stop working.")) return;
+    if (!window.confirm(`Cancel the invitation for ${email}? Their invite link will stop working.`)) return;
     setBusy(`revoke:${inviteId}`);
     setMsg("");
     setErr("");
     try {
       await api.delete(`/organizations/${activeOrgId}/invitations/${inviteId}`);
-      setMsg("Invitation revoked.");
+      setMsg("Invitation cancelled. The invite link no longer works.");
       await loadTeams();
     } catch (e: unknown) {
       setErr(getApiErrorMessage(e, "Failed to revoke invitation."));
@@ -223,11 +243,16 @@ export default function TeamsPage() {
   };
 
   const activeOrgName = orgs.find((o) => o.id === activeOrgId)?.name || "Workspace";
+  // Owner controls follow the role in the workspace shown on this page.
+  const myRole =
+    orgs.find((o) => o.id === activeOrgId)?.role || storedRole || "VIEWER";
+  const isOwner = myRole === "OWNER";
+  const ownerCount = members.filter((m) => m.role === "OWNER").length;
+  const isSoleOwner = isOwner && ownerCount <= 1;
 
   const handleLeave = async () => {
     if (!activeOrgId || busy) return;
-    const ownerCount = members.filter((m) => m.role === "OWNER").length;
-    if (isOwner && ownerCount <= 1) {
+    if (isSoleOwner) {
       setErr("You are the sole Owner — promote another member to Owner or delete the workspace in Settings before leaving.");
       return;
     }
@@ -244,6 +269,26 @@ export default function TeamsPage() {
       await loadTeams();
     } catch (e: unknown) {
       setErr(getApiErrorMessage(e, "Failed to leave workspace."));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleAcceptToken = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!acceptToken.trim() || busy) return;
+    setBusy("accept");
+    setMsg("");
+    setErr("");
+    try {
+      await api.post("/organizations/invitations/accept", {
+        token: acceptToken.trim(),
+      });
+      setAcceptToken("");
+      setMsg("You joined the workspace. Switch to it from the workspace menu if it is not shown here.");
+      await loadTeams();
+    } catch (e: unknown) {
+      setErr(getApiErrorMessage(e, "That invite token is not valid or has expired."));
     } finally {
       setBusy(null);
     }
@@ -281,11 +326,11 @@ export default function TeamsPage() {
   }, [members, memberSearch, roleFilter, memberSort]);
 
   return (
-    <ConsoleShell breadcrumb="Teams">
+    <ConsoleShell breadcrumb="Team members">
       <PageContainer>
-        <PageHeader title={"Teams & Roles"} description={"Invite developers and read-only viewers to collaborate on your workspace."} />
+        <PageHeader title={"Team members & roles"} description={"People who can work in this workspace with you. First step: invite someone by email and choose what they may do — change things, or only look."} />
 
-        {!loading && !isOwner && members.length > 0 && (
+        {!loading && !isOwner && activeOrgId && members.length > 0 && (
           <p className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-3 text-xs text-[var(--text-muted)]">
             {"Only the workspace owner can invite members, change roles, or remove people. You can see who is in this workspace."}
           </p>
@@ -339,8 +384,8 @@ export default function TeamsPage() {
                   onChange={(e) => setInviteRole(e.target.value as "DEVELOPER" | "VIEWER")}
                   className="sm:col-span-3 h-9 px-2.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)]"
                 >
-                  <option value="DEVELOPER">{"Developer"}</option>
-                  <option value="VIEWER">{"Viewer"}</option>
+                  <option value="DEVELOPER">{"Developer (can deploy)"}</option>
+                  <option value="VIEWER">{"Viewer (read-only)"}</option>
                 </select>
                 <button
                   type="submit"
@@ -350,6 +395,14 @@ export default function TeamsPage() {
                   {busy === "invite" ? "Inviting…" : "Invite member"}
                 </button>
               </form>
+            )}
+            {isOwner && (
+              <p className="text-[12px] text-[var(--text-muted)]">
+                Developer can deploy and change things. Viewer can only look.
+                Invites last 7 days; the invite link is shown once, so copy it
+                if the email does not arrive. To make someone an Owner, invite
+                them first, then change their role below.
+              </p>
             )}
 
             <div className="flex flex-wrap items-center gap-2">
@@ -403,9 +456,11 @@ export default function TeamsPage() {
                 icon={<Users className="w-5 h-5" />}
                 title={"No members found"}
                 description={
-                  members.length === 0
-                    ? "Invite teammates to collaborate in this workspace."
-                    : "No members match the current search or filter."
+                  !activeOrgId
+                    ? "You have no workspace yet. Create one below."
+                    : members.length === 0
+                      ? "Invite teammates to collaborate in this workspace."
+                      : "No members match the current search or filter."
                 }
               />
             ) : (
@@ -452,6 +507,11 @@ export default function TeamsPage() {
                             <option value="DEVELOPER">{"Developer"}</option>
                             <option value="VIEWER">{"Viewer"}</option>
                           </select>
+                          {m.role === "OWNER" ? (
+                            <span className="text-[12px] text-[var(--text-muted)]">
+                              Change role first to remove
+                            </span>
+                          ) : (
                           <button
                             type="button"
                             disabled={busy === `remove:${m.id}`}
@@ -461,6 +521,7 @@ export default function TeamsPage() {
                             <Trash2 className="w-3 h-3" />
                             <span>{busy === `remove:${m.id}` ? "Removing…" : "Remove"}</span>
                           </button>
+                          )}
                         </>
                       ) : (
                         <span className="text-xs text-[var(--text-muted)]">
@@ -479,7 +540,8 @@ export default function TeamsPage() {
           </div>
         </section>
 
-        {/* Section 2: Pending Invites */}
+        {/* Section 2: Pending Invites (owner only — the API hides them from others) */}
+        {isOwner && (
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 pb-6 border-b border-[var(--border-hairline)] items-start">
           <div className="lg:col-span-4 space-y-1">
             <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
@@ -541,10 +603,10 @@ export default function TeamsPage() {
                         <button
                           type="button"
                           disabled={busy === `revoke:${inv.id}`}
-                          onClick={() => handleRevokeInvite(inv.id)}
+                          onClick={() => handleRevokeInvite(inv.id, inv.email)}
                           className="min-h-9 px-2.5 rounded-md border border-[#EF4444]/30 bg-[#EF4444]/10 text-[#EF4444] text-xs cursor-pointer"
                         >
-                          {busy === `revoke:${inv.id}` ? "Revoking…" : "Revoke"}
+                          {busy === `revoke:${inv.id}` ? "Cancelling…" : "Cancel invite"}
                         </button>
                       )}
                     </div>
@@ -554,6 +616,7 @@ export default function TeamsPage() {
             )}
           </div>
         </section>
+        )}
 
         {/* Section 3: Create Team */}
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -584,18 +647,47 @@ export default function TeamsPage() {
                 {busy === "create-org" ? "Creating…" : "Create team"}
               </button>
             </form>
+            <form
+              onSubmit={handleAcceptToken}
+              className="mt-6 border-t border-[var(--border-hairline)] pt-4 space-y-2"
+            >
+              <p className="text-xs font-medium text-[var(--text-primary)]">
+                {"Were you invited to another workspace?"}
+              </p>
+              <p className="text-[12px] text-[var(--text-muted)]">
+                {"Paste the invite token from your invitation here to join. The invitation must be for this account's email."}
+              </p>
+              <div className="flex flex-col sm:flex-row gap-2 max-w-md">
+                <input
+                  type="text"
+                  value={acceptToken}
+                  onChange={(e) => setAcceptToken(e.target.value)}
+                  placeholder="Paste invite token"
+                  className="flex-1 h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[#10B981]"
+                />
+                <button
+                  type="submit"
+                  disabled={busy === "accept" || !acceptToken.trim()}
+                  className="h-9 px-4 rounded-md border border-[var(--border-hairline)] text-xs font-medium text-[var(--text-primary)] hover:border-[#10B981] cursor-pointer disabled:opacity-50"
+                >
+                  {busy === "accept" ? "Joining…" : "Join workspace"}
+                </button>
+              </div>
+            </form>
             {activeOrgId && (
               <div className="mt-6 border-t border-[var(--border-hairline)] pt-4">
                 <button
                   type="button"
-                  disabled={busy === "leave"}
+                  disabled={busy === "leave" || isSoleOwner}
                   onClick={() => void handleLeave()}
                   className="min-h-10 rounded-md border border-[#EF4444]/30 bg-[#EF4444]/10 px-3.5 text-xs font-medium text-[#EF4444] cursor-pointer disabled:opacity-50"
                 >
                   {busy === "leave" ? "Leaving…" : "Leave this workspace"}
                 </button>
                 <p className="mt-2 text-[12px] text-[var(--text-muted)]">
-                  {myRole} · {activeOrgName}
+                  {isSoleOwner
+                    ? `You are the only Owner of ${activeOrgName}, so you cannot leave. Make someone else an Owner first, or delete the workspace in Settings.`
+                    : `You are ${myRole === "OWNER" ? "an Owner" : myRole === "DEVELOPER" ? "a Developer" : "a Viewer (read-only)"} in ${activeOrgName}. Leaving removes your access right away.`}
                 </p>
               </div>
             )}

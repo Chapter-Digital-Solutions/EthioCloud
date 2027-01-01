@@ -470,7 +470,7 @@ export default function GlobalDeploymentsPage() {
       <PageContainer>
         <PageHeader
           title="Deployments"
-          description="Build history across all projects in your workspace. Queued and building deployments refresh automatically. PR and branch previews expire after 7 days without a redeploy and can be password-protected per project (project → Deployments → Deployment Protection)."
+          description="Every time Semay built and published one of your apps, newest first. This page updates itself while a build is running. Test links for pull requests and branches stop working after 7 days unless you deploy again; you can protect them with a password in the project settings."
         />
 
         {actionMsg && (

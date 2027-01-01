@@ -59,10 +59,10 @@ export default function ForgotPassword() {
     setResending(true);
     try {
       await axios.post(`${API_URL}/auth/forgot-password`, { email });
-      setInfoMsg("If registered, a new 6-digit OTP has been sent.");
+      setInfoMsg("If registered, a new 6-digit code has been sent.");
       setCooldown(60);
     } catch (err: unknown) {
-      setError(getAuthErrorMessage(err, "Failed to resend OTP."));
+      setError(getAuthErrorMessage(err, "Could not resend the code. Try again."));
     } finally {
       setResending(false);
     }
@@ -89,7 +89,7 @@ export default function ForgotPassword() {
       });
       setStep("done");
     } catch (err: unknown) {
-      setError(getAuthErrorMessage(err, "Invalid or expired OTP."));
+      setError(getAuthErrorMessage(err, "That code is wrong or has expired. Request a new one."));
     } finally {
       setLoading(false);
     }
@@ -119,7 +119,7 @@ export default function ForgotPassword() {
                 <span className="font-serif italic font-normal semay-accent-text">password</span>.
               </h1>
               <p className="text-sm text-[var(--text-muted)]">
-                Enter your email and we&apos;ll send a 6-digit recovery OTP.
+                Enter your email and we&apos;ll send a 6-digit recovery code.
               </p>
             </div>
 
@@ -153,7 +153,7 @@ export default function ForgotPassword() {
                 disabled={loading}
                 className="w-full h-11 rounded-md semay-btn-primary inline-flex items-center justify-center gap-2 text-sm font-semibold cursor-pointer disabled:opacity-50"
               >
-                <span>{loading ? "Sending OTP..." : "Send 6-digit OTP"}</span>
+                <span>{loading ? "Sending code..." : "Send 6-digit code"}</span>
                 {!loading && <ArrowRight className="w-4 h-4" />}
               </button>
             </form>
@@ -188,7 +188,7 @@ export default function ForgotPassword() {
                 <span className="font-serif italic font-normal semay-accent-text">update</span>.
               </h1>
               <p className="text-sm text-[var(--text-muted)]">
-                Enter the 6-digit OTP sent to <span className="font-mono text-[var(--text-primary)]">{email}</span>.
+                Enter the 6-digit code sent to <span className="font-mono text-[var(--text-primary)]">{email}</span>.
               </p>
             </div>
 
@@ -208,7 +208,7 @@ export default function ForgotPassword() {
             <form onSubmit={handleResetWithOtp} className="space-y-4">
               <div className="space-y-1.5">
                 <label className="block font-mono text-[12px] uppercase tracking-wider text-[var(--text-muted)]">
-                  6-Digit OTP
+                  6-digit code from your email
                 </label>
                 <OtpCodeInput value={otp} onChange={setOtp} />
               </div>
@@ -274,7 +274,7 @@ export default function ForgotPassword() {
                 disabled={resending || cooldown > 0}
                 className="inline-flex min-h-10 items-center px-1 text-[var(--text-muted)] semay-accent-hover cursor-pointer disabled:opacity-50 semay-focusable"
               >
-                {resending ? "Sending..." : cooldown > 0 ? `Resend OTP (${cooldown}s)` : "Resend OTP"}
+                {resending ? "Sending..." : cooldown > 0 ? `Resend code (${cooldown}s)` : "Resend code"}
               </button>
               <button
                 type="button"

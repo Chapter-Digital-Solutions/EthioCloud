@@ -562,30 +562,29 @@ export default function AdminPage() {
 
   if (gate !== "admin") {
     return (
-      <ConsoleShell breadcrumb="Super Admin">
+      <ConsoleShell breadcrumb="Not available">
         <PageContainer>
           <div className="mx-auto max-w-md rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-8 text-center space-y-3">
             <Shield className="mx-auto h-6 w-6 text-[var(--text-muted)]" />
             {gate === "checking" ? (
               <p className="text-xs text-[var(--text-muted)] inline-flex items-center gap-2">
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                Checking platform access…
+                Checking your access…
               </p>
             ) : (
               <>
                 <h1 className="font-display text-base font-semibold text-[var(--text-primary)]">
-                  Super Admin access required
+                  This page is not available
                 </h1>
                 <p className="text-xs leading-relaxed text-[var(--text-muted)]">
-                  This console is for Semay platform operators. Your account
-                  does not have the SUPER_ADMIN role, so no platform data was
-                  loaded. If you believe this is a mistake, contact support.
+                  Your account cannot open this page. Go back to your
+                  workspace to keep working on your projects.
                 </p>
                 <a
                   href="/dashboard"
                   className="inline-flex min-h-10 items-center rounded-md semay-btn-primary px-4 text-xs font-semibold"
                 >
-                  Back to your workspace
+                  Go to my workspace
                 </a>
               </>
             )}
@@ -596,12 +595,12 @@ export default function AdminPage() {
   }
 
   return (
-    <ConsoleShell breadcrumb="Super Admin">
+    <ConsoleShell breadcrumb="Platform Admin">
       <PageContainer>
         <div className="space-y-6">
           <PageHeader
-            title="Super Admin Console"
-            description="Centralized platform operations: users, project oversight, subscriptions, support, service health, audit logs, and DR backups."
+            title="Platform Admin"
+            description="For Semay operators only: users, projects, payments, support, health, and backups."
           />
 
           {errorMsg && (

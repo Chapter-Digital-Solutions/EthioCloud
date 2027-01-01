@@ -171,7 +171,7 @@ export function SpendGuardPanel({ isOwner }: { isOwner: boolean }) {
                     {formatFullDate(guard.periodStart)} – {formatFullDate(guard.periodEnd)}
                   </span>
                 </span>
-                {guard.monthlyCapEtb === null && <span>{"No cap set"}</span>}
+                {guard.monthlyCapEtb === null && <span>{"No monthly cap set yet"}</span>}
               </div>
               {guard.monthlyCapEtb !== null && (
                 <p className="text-[var(--text-muted)]">
@@ -230,7 +230,7 @@ export function SpendGuardPanel({ isOwner }: { isOwner: boolean }) {
                   inputMode="numeric"
                   value={capInput}
                   onChange={(e) => setCapInput(e.target.value)}
-                  placeholder={"No cap set"}
+                  placeholder={"No monthly cap set yet"}
                   className="h-9 w-44 px-3 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)] focus:outline-none focus:border-[#10B981]"
                 />
               </div>

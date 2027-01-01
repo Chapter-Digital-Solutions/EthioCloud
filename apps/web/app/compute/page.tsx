@@ -447,11 +447,11 @@ export default function CloudComputePage() {
   };
 
   return (
-    <ConsoleShell breadcrumb="Cloud Compute">
+    <ConsoleShell breadcrumb="Extra server space">
       <PageContainer>
         <PageHeader
-          title="Cloud Compute"
-          description="Sandbox pods, persistent volumes, and background workers that run on your workspace."
+          title="Extra server space"
+          description="Extra room to run things next to your apps: short test boxes (pods), folders that keep files (volumes), and always-on background tasks (workers). First step: choose a tab below and create one."
           action={
             <button
               type="button"
@@ -477,13 +477,13 @@ export default function CloudComputePage() {
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           <StatTile
             icon={<Box className="w-4 h-4 text-[#10B981]" />}
-            label="Running pods"
+            label="Test boxes running (pods)"
             value={`${runningPods.length}`}
             hint={`${data.pods.length} total`}
           />
           <StatTile
             icon={<HardDrive className="w-4 h-4 text-[#10B981]" />}
-            label="Volume storage"
+            label="File folders (volumes)"
             value={formatBytes(usedStorageBytes)}
             hint={`of ${totalStorageGb} GB allocated`}
             bar={storagePercent}
@@ -491,7 +491,7 @@ export default function CloudComputePage() {
           />
           <StatTile
             icon={<Cpu className="w-4 h-4 text-amber-400" />}
-            label="Running workers"
+            label="Background tasks running"
             value={`${runningWorkers.length}`}
             hint={`${data.workers.length} total`}
           />
@@ -509,9 +509,9 @@ export default function CloudComputePage() {
             <div className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-1 gap-1">
               {(
                 [
-                  { key: "pods", label: "Pods", icon: Box },
-                  { key: "volumes", label: "Volumes", icon: HardDrive },
-                  { key: "workers", label: "Workers", icon: Cpu },
+                  { key: "pods", label: "Test boxes (pods)", icon: Box },
+                  { key: "volumes", label: "File folders (volumes)", icon: HardDrive },
+                  { key: "workers", label: "Background tasks", icon: Cpu },
                 ] as Array<{ key: Tab; label: string; icon: typeof Box }>
               ).map((t) => {
                 const Icon = t.icon;
@@ -563,7 +563,7 @@ export default function CloudComputePage() {
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search by name..."
-                aria-label="Search compute items"
+                aria-label="Search test boxes, folders and tasks"
                 className="h-8 w-full pl-8 pr-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[#10B981]"
               />
             </div>
@@ -586,7 +586,7 @@ export default function CloudComputePage() {
             <select
               value={sort}
               onChange={(e) => setSort(e.target.value as typeof sort)}
-              aria-label="Sort compute items"
+              aria-label="Sort this list"
               className="h-8 px-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[#10B981]"
             >
               <option value="name">Name A–Z</option>
@@ -638,10 +638,10 @@ export default function CloudComputePage() {
             <ItemList
               items={pageItems as Pod[]}
               emptyIcon={<Box className="w-5 h-5" />}
-              emptyTitle={data.pods.length === 0 ? "No pods yet" : "No pods match"}
+              emptyTitle={data.pods.length === 0 ? "No test boxes yet" : "No test boxes match"}
               emptyText={
                 data.pods.length === 0
-                  ? "Launch a short-life sandbox container for tests, scripts, or quick experiments."
+                  ? "Start a short-lived test box for scripts and quick experiments. First step: launch one below."
                   : "Try a different search or filter."
               }
               emptyAction={
@@ -652,7 +652,7 @@ export default function CloudComputePage() {
                     className={btnPrimary}
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    <span>Launch a pod</span>
+                    <span>Launch a test box</span>
                   </button>
                 ) : undefined
               }
@@ -697,10 +697,10 @@ export default function CloudComputePage() {
             <ItemList
               items={pageItems as Volume[]}
               emptyIcon={<HardDrive className="w-5 h-5" />}
-              emptyTitle={data.volumes.length === 0 ? "No volumes yet" : "No volumes match"}
+              emptyTitle={data.volumes.length === 0 ? "No file folders yet" : "No file folders match"}
               emptyText={
                 data.volumes.length === 0
-                  ? "Create a persistent folder to keep uploads, data files, or logs across restarts."
+                  ? "Create a folder that keeps uploads and data files even when apps restart. First step: create one below."
                   : "Try a different search or filter."
               }
               emptyAction={
@@ -773,10 +773,10 @@ export default function CloudComputePage() {
             <ItemList
               items={pageItems as Worker[]}
               emptyIcon={<Cpu className="w-5 h-5" />}
-              emptyTitle={data.workers.length === 0 ? "No workers yet" : "No workers match"}
+              emptyTitle={data.workers.length === 0 ? "No background tasks yet" : "No background tasks match"}
               emptyText={
                 data.workers.length === 0
-                  ? "Start a background worker to run code from a project non-stop, like email queues. For scheduled jobs, use Pipelines."
+                  ? "Run code from a project all the time, like sending queued emails. For jobs on a schedule, use Scheduled jobs instead."
                   : "Try a different search or filter."
               }
               emptyAction={

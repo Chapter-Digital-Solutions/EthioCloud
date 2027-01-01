@@ -71,9 +71,9 @@ function ToggleRow({
         <p className="text-[var(--text-muted)]">
           {projectName} · Rollout: {rollout}%
           {toggle.targetEmails && toggle.targetEmails.length > 0
-            ? ` · Always on for ${toggle.targetEmails.length} targeted identifier(s)`
+            ? ` · Always on for ${toggle.targetEmails.length} named user(s)`
             : ""}
-          {!toggle.enabled ? " · OFF overrides rollout and targeting (kill switch)" : ""}
+          {!toggle.enabled ? " · OFF wins over everything — the feature is off for all users" : ""}
         </p>
         {toggle.description && (
           <p className="text-[var(--text-muted)]">{toggle.description}</p>
@@ -94,7 +94,7 @@ function ToggleRow({
               type="text"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="What does this toggle control?"
+              placeholder="What does this switch turn on or off?"
               aria-label={`Description for ${toggle.key}`}
               className="w-full min-h-9 px-2.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)]"
             />
@@ -198,7 +198,7 @@ export default function FeatureTogglesPage() {
       setToggles(res.data?.toggles || []);
       if (list.length > 0) setProjectId((p) => p || list[0].id);
     } catch (err: unknown) {
-      setError(getApiErrorMessage(err, "Failed to load feature toggles."));
+      setError(getApiErrorMessage(err, "Could not load your feature switches. Try again."));
     } finally {
       setLoading(false);
     }
@@ -211,8 +211,8 @@ export default function FeatureTogglesPage() {
 
   const handleCreate = async (e: FormEvent) => {
     e.preventDefault();
-    if (!projectId) { setError("Create a project first, then add a toggle to it."); return; }
-    if (!key.trim()) { setError("Give the toggle a key, e.g. new-checkout-ui."); return; }
+    if (!projectId) { setError("Create a project first, then add a switch to it."); return; }
+    if (!key.trim()) { setError("Give the switch a name, for example new-checkout-ui."); return; }
     if (!/^[a-z0-9][a-z0-9._-]*$/i.test(key.trim())) { setError("Toggle keys may only contain letters, numbers, dots, dashes and underscores."); return; }
     setCreating(true);
     setError("");
@@ -301,14 +301,14 @@ export default function FeatureTogglesPage() {
   };
 
   const handleDelete = async (t: ToggleItem) => {
-    if (!window.confirm(`Delete toggle "${t.key}"? Apps reading it will get no value for this key.`)) return;
+    if (!window.confirm(`Delete switch "${t.key}"? Apps reading it will no longer find this name.`)) return;
     setBusyId(t.id);
     setError("");
     try {
       await api.delete(`/platform/toggles/${t.id}`);
       setToggles((prev) => prev.filter((x) => x.id !== t.id));
     } catch (err: unknown) {
-      setError(getApiErrorMessage(err, "Failed to delete feature toggle."));
+      setError(getApiErrorMessage(err, "Could not delete that switch. Try again."));
     } finally {
       setBusyId(null);
     }
@@ -362,11 +362,11 @@ if (flags["${exampleKey}"]) { /* new code is ON for this user */ }`;
   }, [toggles, search, stateFilter, projectFilter, projects]);
 
   return (
-    <ConsoleShell breadcrumb="Feature Toggles">
+    <ConsoleShell breadcrumb="Feature switches">
       <PageContainer>
         <PageHeader
-          title="Feature Toggles"
-          description="Turn features on or off and roll them out to a percent of users without redeploying. Your app reads the live state from the public evaluation URL below."
+          title="Feature switches"
+          description="Turn parts of your app on or off — for everyone, or only some users — without deploying again. First step: create a switch below, then let your app read it from the link shown on this page."
         />
 
         {error && (
@@ -388,7 +388,7 @@ if (flags["${exampleKey}"]) { /* new code is ON for this user */ }`;
             className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 flex flex-wrap items-center gap-2.5"
           >
             <select
-              aria-label="Project for this toggle"
+              aria-label="Project for this switch"
               value={projectId}
               onChange={(e) => setProjectId(e.target.value)}
               className="min-h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)]"
@@ -405,7 +405,7 @@ if (flags["${exampleKey}"]) { /* new code is ON for this user */ }`;
               value={key}
               onChange={(e) => setKey(e.target.value)}
               placeholder="new-checkout-ui"
-              aria-label="Toggle key"
+              aria-label="Switch name"
               className="flex-1 min-w-[180px] min-h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)]"
             />
             <label className="inline-flex items-center gap-2 text-xs text-[var(--text-secondary)]">
@@ -423,15 +423,15 @@ if (flags["${exampleKey}"]) { /* new code is ON for this user */ }`;
               value={createDescription}
               onChange={(e) => setCreateDescription(e.target.value)}
               placeholder="Description (optional)"
-              aria-label="Toggle description"
+              aria-label="Switch description"
               className="flex-1 min-w-[160px] min-h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)]"
             />
             <input
               type="text"
               value={createTargets}
               onChange={(e) => setCreateTargets(e.target.value)}
-              placeholder="Always-on identifiers (optional, comma separated)"
-              aria-label="Always-on targeted identifiers"
+              placeholder="Always on for these users (optional, emails separated by commas)"
+              aria-label="Users who always get this feature"
               className="flex-1 min-w-[200px] min-h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)]"
             />
             <label className="inline-flex items-center gap-2 text-xs text-[var(--text-secondary)]">
@@ -448,7 +448,7 @@ if (flags["${exampleKey}"]) { /* new code is ON for this user */ }`;
               className="inline-flex items-center gap-1.5 min-h-10 px-3.5 rounded-md semay-btn-primary text-xs font-semibold disabled:opacity-50 cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
-              <span>{creating ? "Adding…" : "Add Toggle"}</span>
+              <span>{creating ? "Adding…" : "Add switch"}</span>
             </button>
           </form>
         )}
@@ -463,8 +463,8 @@ if (flags["${exampleKey}"]) { /* new code is ON for this user */ }`;
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search toggles by key or project…"
-            aria-label="Search toggles"
+            placeholder="Search switches by name or project…"
+            aria-label="Search switches"
             className="h-9 min-w-[200px] flex-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-xs text-[var(--text-primary)]"
           />
           <select
@@ -507,14 +507,14 @@ if (flags["${exampleKey}"]) { /* new code is ON for this user */ }`;
             <div className="p-10 text-center text-xs text-[var(--text-muted)]">
               <Sliders className="w-6 h-6 mx-auto mb-2" />
               {error && toggles.length === 0
-                ? "Toggles unavailable — this does not mean none exist. Use Retry above."
+                ? "Switches could not be loaded — they may still exist. Use Retry above."
                 : toggles.length > 0
-                  ? "No toggles match the current search or filter."
+                  ? "No switches match your search. Try different words."
                   : projects.length === 0
-                    ? "No feature toggles yet."
+                    ? "No switches yet. Create a project first, then add your first switch above."
                     : canMutate
-                      ? "No feature toggles configured yet. Add one above."
-                      : "No feature toggles configured yet."}
+                      ? "No switches yet. Add your first switch above."
+                      : "No switches yet. An Owner or Developer can add one."}
             </div>
           ) : (
             visibleToggles.map((t) => (
@@ -536,7 +536,7 @@ if (flags["${exampleKey}"]) { /* new code is ON for this user */ }`;
         <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
-              Read toggles in your app
+              Use these switches in your app
               {selectedProject ? ` — ${selectedProject.name}` : ""}
             </h2>
             <button

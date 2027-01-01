@@ -149,12 +149,12 @@ type TabKey =
 const PROJECT_SECTIONS: Array<{ id: TabKey; label: string }> = [
   { id: "overview", label: "Overview" },
   { id: "deployments", label: "Deployments" },
-  { id: "logs", label: "Runtime Logs" },
-  { id: "analytics", label: "Analytics" },
-  { id: "speed", label: "Speed Insights" },
+  { id: "logs", label: "App logs" },
+  { id: "analytics", label: "Visitors" },
+  { id: "speed", label: "Speed" },
   { id: "storage", label: "Storage" },
   { id: "firewall", label: "Firewall" },
-  { id: "env", label: "Env & Linking" },
+  { id: "env", label: "Settings & linking" },
   { id: "domains", label: "Domains & SSL" },
   { id: "settings", label: "Settings" },
 ];
@@ -1284,6 +1284,7 @@ export default function ProjectDashboard({
               >
                 {project.displayName || project.name}
               </h1>
+              <p className="text-sm text-[var(--text-muted)]">This app: is it live, its past deploys, logs and settings. First step: check the status above — if it is not live, deploy it.</p>
               {project.displayName && project.displayName !== project.name && (
                 <p className="font-mono text-xs text-[var(--text-muted)]">
                   subdomain: {project.name}
@@ -1308,7 +1309,7 @@ export default function ProjectDashboard({
                     : effectiveStatus === "ARCHIVED"
                       ? " (project archived)"
                       : knownNotRunning
-                        ? " (no replica running)"
+                        ? " (no copy of the app is running)"
                         : ""}
                   .
                 </p>
@@ -1634,7 +1635,7 @@ export default function ProjectDashboard({
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
                     {(project.tags || []).length === 0 ? (
-                      <span className="text-xs text-[var(--text-muted)]">No tags yet.</span>
+                      <span className="text-xs text-[var(--text-muted)]">No tags yet. Add one to find this project faster.</span>
                     ) : (
                       (project.tags || []).map((t) => (
                         <span
@@ -1782,13 +1783,13 @@ export default function ProjectDashboard({
                     </p>
                   </div>
                   <div className="rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3">
-                    <p className="text-[var(--text-muted)] font-mono text-xs uppercase">Total Allocated</p>
+                    <p className="text-[var(--text-muted)] font-mono text-xs uppercase">Total given to this app</p>
                     <p className="mt-1 font-mono text-[var(--text-primary)] font-semibold">
                       {Math.round((project.cpuLimit ?? 0.5) * (project.replicas ?? 1) * 100) / 100} vCPU · {(project.memoryLimitMb ?? 512) * (project.replicas ?? 1)} MB
                     </p>
                   </div>
                   <div className="rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3">
-                    <p className="text-[var(--text-muted)] font-mono text-xs uppercase">Load Balancer</p>
+                    <p className="text-[var(--text-muted)] font-mono text-xs uppercase">Traffic sharing</p>
                     <p className="mt-1 font-mono text-[var(--text-primary)] font-semibold">
                       {scalingInfo?.loadBalancer
                         ? `${scalingInfo.loadBalancer.provider} (${scalingInfo.loadBalancer.policy})`
@@ -1796,7 +1797,7 @@ export default function ProjectDashboard({
                     </p>
                   </div>
                   <div className="rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3">
-                    <p className="text-[var(--text-muted)] font-mono text-xs uppercase">Replica Bounds</p>
+                    <p className="text-[var(--text-muted)] font-mono text-xs uppercase">Copies of the app (min–max)</p>
                     <p className="mt-1 font-mono text-[var(--text-primary)] font-semibold">
                       Min {project.minReplicas ?? 1} · Max {project.maxReplicas ?? 5}
                     </p>
@@ -1891,7 +1892,7 @@ export default function ProjectDashboard({
                   <div>
                     <h3 className="font-display text-sm font-semibold text-[var(--text-primary)] inline-flex items-center gap-2">
                       <Upload className="w-4 h-4 text-[#10B981]" />
-                      <span>Deploy New ZIP Archive Bundle</span>
+                      <span>Deploy a new ZIP file</span>
                     </h3>
                     <p className="text-xs text-[var(--text-muted)]">
                       Upload a validated .zip build source to trigger a deployment through the pipeline.
@@ -2036,7 +2037,7 @@ export default function ProjectDashboard({
 
                 {project.deployments.length === 0 ? (
                   <p className="font-mono text-xs text-[var(--text-muted)]">
-                    No deployments recorded yet. Use Redeploy above to queue the first build.
+                    No deployments yet. Use Redeploy above to build and publish this app for the first time.
                   </p>
                 ) : (() => {
                   const q = depSearch.trim().toLowerCase();
@@ -2579,11 +2580,11 @@ export default function ProjectDashboard({
                       {linkLoadError} Linking options below may be incomplete — reload to retry.
                     </p>
                   )}
-                  {/* Attach Managed Database */}
+                  {/* Connect a database */}
                   <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 space-y-3">
                     <h3 className="font-display text-sm font-semibold text-[var(--text-primary)] inline-flex items-center gap-2">
                       <Database className="w-4 h-4 text-[#10B981]" />
-                      <span>Attach Managed Database</span>
+                      <span>Connect a database</span>
                     </h3>
                     <p className="text-xs text-[var(--text-muted)]">
                       Injects the database&apos;s connection string as <code className="font-mono text-[#10B981]">DATABASE_URL</code> (<code className="font-mono text-[#10B981]">REDIS_URL</code> for Redis), all environments, replacing any existing value. Applies on the next deployment. To detach, use the Storage tab.
@@ -2791,12 +2792,12 @@ export default function ProjectDashboard({
                             <>
                               {dom.sslStatus === "PENDING_DNS" && dom.verified && (
                                 <p className="text-amber-400">
-                                  Ownership is verified, but no traffic record points at Semay yet, so visitors cannot reach the app and no TLS certificate can be issued. Add the traffic record below, wait for DNS, then Sync Route.
+                                  Ownership is verified, but no traffic record points at Semay yet, so visitors cannot reach the app and no SSL certificate can be issued. Add the traffic record below, wait for DNS, then use Connect domain.
                                 </p>
                               )}
                               {dom.sslStatus === "FAILED" && dom.verified && (
                                 <p className="text-amber-400">
-                                  TLS provisioning failed (usually DNS not pointing at Semay, or the domain is behind a proxy that blocks the ACME challenge). Fix the records below, then Sync Route to retry.
+                                  Getting the SSL certificate failed (usually DNS does not point at Semay yet, or another service in front of the domain blocks the check). Fix the records below, then use Connect domain to retry.
                                 </p>
                               )}
                               {dom.isApex ? (
@@ -2939,7 +2940,7 @@ export default function ProjectDashboard({
                                   const ssl = (res.data?.sslStatus || "").toUpperCase();
                                   if (ssl === "PENDING_PROXY") {
                                     setError(
-                                      `DNS verified for '${dom.domain}', but the Caddy route did not sync (app may not be deployed yet, or Caddy is unreachable). Deploy, then Sync Route.`,
+                                      `DNS verified for '${dom.domain}', but Semay could not connect the domain yet (the app may not be deployed, or the server could not be reached). Deploy, then use Connect domain.`,
                                     );
                                   } else if (ssl === "PENDING_DNS") {
                                     setError(
@@ -2985,7 +2986,7 @@ export default function ProjectDashboard({
                               }}
                               className="text-[#10B981] hover:underline cursor-pointer min-h-10 px-1 disabled:opacity-50"
                             >
-                              {domainActionId === dom.id ? "Syncing…" : "Sync Route"}
+                              {domainActionId === dom.id ? "Connecting…" : "Connect domain"}
                             </button>
                           )}
                           {dom.verified && (

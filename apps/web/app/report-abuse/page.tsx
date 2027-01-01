@@ -26,7 +26,7 @@ export default function ReportAbusePage() {
   return (
     <main className="mx-auto min-h-screen max-w-xl px-4 py-12 text-white">
       <h1 className="text-4xl font-bold">Report abuse</h1>
-      <p className="mt-2 opacity-70">Report a site hosted on Semay for phishing, malware, spam or impersonation. A human reviews every report; confirmed abuse is taken down.</p>
+      <p className="mt-2 opacity-70">Tell us about a bad site hosted on Semay — a fake login page, harmful software, spam, or someone pretending to be another person. First step: paste the site address below. A person reviews every report, and confirmed abuse is taken down.</p>
       <form onSubmit={submit} className="mt-6 space-y-3">
         {msg && <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-3 text-sm">{msg}</div>}
         {err && <div className="rounded-xl border border-red-500/40 bg-red-500/10 p-3 text-sm">{err}</div>}
@@ -39,7 +39,7 @@ export default function ReportAbusePage() {
         <textarea className={input} rows={5} placeholder="What is happening? Include evidence links if you have them." value={description} onChange={(e) => setDescription(e.target.value)} required />
         <input className={input} type="email" placeholder="Your email (optional, for follow-up)" value={reporterEmail} onChange={(e) => setReporterEmail(e.target.value)} />
         <button className="w-full rounded-xl bg-emerald-500 py-3 font-bold text-black disabled:opacity-50" disabled={busy}>
-          {busy ? "Sending…" : "Send report"}
+          {busy ? "Sending…" : "Send this report"}
         </button>
       </form>
     </main>

@@ -190,7 +190,7 @@ export default function StorageList() {
     <PageContainer>
       <PageHeader
         title="Storage"
-        description="S3-compatible MinIO buckets for static assets, uploads, and database backups."
+        description="Folders (buckets) for your files — images, uploads and backups — that your app can read and write. First step: create a bucket, then upload files or connect it to a project."
         action={
           canMutate ? (
             <button

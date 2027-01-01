@@ -97,7 +97,7 @@ export default function QualityChecksPage() {
       <PageContainer>
         <PageHeader
           title="Quality Checks"
-          description="Real TypeScript, lint and test runs on your repository, inside an isolated Docker container. No environment variables are passed to the check."
+          description="Check your code for errors before you deploy: Semay runs your type checks, lint and tests in a safe, separate container. First step: pick a project and run a check. Your secret settings are never shared with the check."
           action={
             canMutate ? (
               <div className="flex flex-wrap items-center gap-2">
@@ -149,7 +149,7 @@ export default function QualityChecksPage() {
 
         {!loading && projects.length === 0 && !error && (
           <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-8 text-center space-y-3">
-            <p className="text-sm text-[var(--text-muted)]">No projects yet — quality checks run against a project repository.</p>
+            <p className="text-sm text-[var(--text-muted)]">No projects yet. Create a project first, then run checks on its code here.</p>
             {canMutate && (
               <Link href="/new" className="inline-flex items-center min-h-10 px-4 rounded-md semay-btn-primary text-xs font-semibold">
                 New project
@@ -217,8 +217,8 @@ export default function QualityChecksPage() {
                   : projects.length === 0
                     ? "No quality check runs yet."
                     : canMutate
-                      ? "No quality check runs yet. Run a check above."
-                      : "No quality check runs yet. An Owner or Developer can run one."}
+                      ? "No checks yet. Pick a project above and run your first check."
+                      : "No checks yet. An Owner or Developer can run the first one."}
             </p>
           ) : (
             visibleRuns.map((r) => (

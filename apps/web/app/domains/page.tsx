@@ -180,11 +180,11 @@ export default function DomainsPage() {
       const ssl = (res.data?.sslStatus || "").toUpperCase();
       if (ssl === "PENDING_PROXY") {
         setErrorMsg(
-          `DNS verified for '${dom.domain}', but the Caddy route did not sync (app may not be deployed yet, or Caddy is unreachable). Deploy the app, then use Sync Route.`,
+          `DNS verified for '${dom.domain}', but the Caddy route did not sync (app may not be deployed yet, or Caddy is unreachable). Deploy the app, then use Connect domain.`,
         );
       } else if (ssl === "FAILED") {
         setErrorMsg(
-          `DNS verified for '${dom.domain}', but TLS provisioning failed. Check the DNS records still point at Semay, then use Sync Route to retry.`,
+          `DNS verified for '${dom.domain}', but TLS provisioning failed. Check the DNS records still point at Semay, then use Connect domain to retry.`,
         );
       } else if (ssl === "PROVISIONING") {
         setActionMsg(`DNS verified and route synced for '${dom.domain}'. TLS certificate is still provisioning — HTTPS may not work yet.`);
@@ -299,8 +299,8 @@ export default function DomainsPage() {
     <ConsoleShell breadcrumb="Domains">
       <PageContainer>
         <PageHeader
-          title="Domains & Edge Routing"
-          description="Manage custom domains, DNS verification, Caddy TLS certificates, and 301/302 HTTP redirects."
+          title="Domains"
+          description="Connect your own web address (like yourshop.et) to an app, with free SSL so it opens safely over HTTPS. First step: add your domain below and copy the DNS record Semay shows you."
         />
 
         {/* Edge TLS Mode Banner */}
@@ -418,7 +418,7 @@ export default function DomainsPage() {
           ) : projects.length === 0 ? (
             <EmptyState
               icon={<Globe className="w-5 h-5" />}
-              title="No project endpoints yet"
+              title="No app web addresses yet"
               description="Deploy a project first to receive an HTTP/HTTPS endpoint."
               action={canMutate ? (
                 <Link href="/new" className="inline-flex items-center min-h-10 px-4 rounded-md semay-btn-primary text-xs font-semibold">New project</Link>
@@ -474,7 +474,7 @@ export default function DomainsPage() {
         <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden">
           <div className="px-5 py-3.5 border-b border-[var(--border-hairline)] flex items-center justify-between">
             <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
-              Custom domains &amp; redirects
+              Your domains &amp; redirects
             </h2>
             <span className="text-xs text-[var(--text-muted)]">
               {visibleDomains.length} of {domains.length} configured
@@ -719,7 +719,7 @@ export default function DomainsPage() {
                             <RefreshCw
                               className={`w-3 h-3 ${verifyingId === dom.id ? "animate-spin" : ""}`}
                             />
-                            <span>{verifyingId === dom.id ? "Syncing..." : "Sync Route"}</span>
+                            <span>{verifyingId === dom.id ? "Connecting..." : "Connect domain"}</span>
                           </button>
                         )}
                         {dom.verified && (

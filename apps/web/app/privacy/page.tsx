@@ -11,7 +11,7 @@ export default function PrivacyPage() {
   return (
     <LegalPage
       title="Privacy Policy"
-      intro="Semay is a cloud platform for Ethiopian developers. Because you deploy real code and store real data here, this policy says plainly what we collect, why, who else touches it, and how you get it back or delete it."
+      intro="In short: your code and data are yours; we collect only what we need to run Semay and bill you in Birr, and we never sell it. This policy says plainly what we collect, why, who else touches it, and how you get it back or delete it."
     >
       <p className="font-mono text-[12px] text-[var(--text-muted)]">
         Last updated 31 December 2026.
@@ -20,10 +20,10 @@ export default function PrivacyPage() {
         <h2>What we collect</h2>
         <ul>
           <li><strong>Account data:</strong> your name, email address, password hash (never the password itself), and — if you enable it — two-factor authentication secrets, which are stored encrypted.</li>
-          <li><strong>Workspace data:</strong> organization names, member roles, invitations, and audit-log entries recording who did what in a workspace.</li>
-          <li><strong>Your content:</strong> the code, container images, environment variables and secrets, databases, and files in object storage that you deploy or upload. This is yours; we process it only to run the service you asked for.</li>
+          <li><strong>Workspace data:</strong> organization names, member roles, invitations, and activity-log entries recording who did what in a workspace.</li>
+          <li><strong>Your content:</strong> the code, container images, environment variables and secrets, databases, and files in file storage that you deploy or upload. This is yours; we process it only to run the service you asked for.</li>
           <li><strong>Billing records:</strong> plan, transaction references, amounts in ETB, provider (Chapa or Telebirr), and payment status. We do not receive or store your card number or Telebirr PIN.</li>
-          <li><strong>Operational data:</strong> build and runtime logs, container resource samples, IP addresses in request and security logs, and support messages you send us.</li>
+          <li><strong>Operational data:</strong> build and runtime logs, measurements of how much CPU and memory your apps use, IP addresses in request and security logs, and support messages you send us.</li>
         </ul>
       </section>
 
@@ -32,7 +32,7 @@ export default function PrivacyPage() {
         <p>
           To operate your deployments, databases, storage, and domains; to bill you in Birr and
           enforce the spend cap you set; to secure accounts (sign-in, two-factor checks, abuse
-          prevention); to show you your own logs, metrics, and audit trail; and to answer support
+          prevention); to show you your own logs, metrics, and activity log; and to answer support
           requests. We do not sell personal data, and we do not use your code or database contents
           to train models or for advertising.
         </p>
@@ -41,9 +41,9 @@ export default function PrivacyPage() {
       <section>
         <h2>Secrets</h2>
         <p>
-          Environment variables and other secrets you store in Semay are encrypted at rest and
-          masked in the console by default; they are revealed only when an authorized workspace
-          member explicitly asks, and they are injected into your containers at runtime. Anyone
+          Environment variables and other secrets you store in Semay are encrypted when stored and
+          hidden in the console by default; they are revealed only when an authorized workspace
+          member explicitly asks, and they are given to your app when it runs. Anyone
           with sufficient workspace role can reveal them, so treat workspace membership as access
           to your secrets and remove people promptly when they leave.
         </p>
@@ -55,8 +55,8 @@ export default function PrivacyPage() {
           <li><strong>Chapa and Telebirr (Ethio telecom):</strong> payment processing for ETB plan purchases. They receive the amount, transaction reference, and the contact details needed to complete payment, under their own privacy policies.</li>
           <li><strong>Let&apos;s Encrypt:</strong> certificate issuance for custom domains; domain names are submitted for validation and appear in public certificate-transparency logs, as with any public TLS certificate.</li>
           <li><strong>GitHub and Google:</strong> only if you choose to sign in or connect a repository through them; we receive the profile and repository access you approve on their consent screens.</li>
-          <li><strong>AI model providers (Google Gemini, Groq, OpenRouter, Cloudflare Workers AI, Anthropic Claude, OpenAI):</strong> only when you use Copilot chat, Deploy Doctor AI diagnosis, or the Model Router. Copilot tries free tiers first; free tiers can have weaker data protections (for example, Gemini&apos;s free tier may use content to improve Google products, and OpenRouter free models run on other companies&apos; servers). Each Copilot answer is labelled with the provider that answered. Your prompt is sent to that provider and processed on servers outside Ethiopia, under the provider&apos;s own terms and privacy policy. Prompts are not stored by Semay beyond request metadata (provider, model, token counts, estimated cost, status) — but the provider receives the full prompt text. Never paste secrets, passwords, API keys, or personal data into Model Router prompts.</li>
-          <li><strong>Our server infrastructure:</strong> Semay currently runs on server infrastructure we operate. Your content is stored there, including database backups in object storage on the same platform. Keep your own off-platform copies of anything you cannot afford to lose.</li>
+          <li><strong>AI model providers (Google Gemini, Groq, OpenRouter, Cloudflare Workers AI, Anthropic Claude, OpenAI):</strong> only when you use Copilot chat, Deploy Doctor AI diagnosis, or the AI model router. Copilot tries free tiers first; free tiers can have weaker data protections (for example, Gemini&apos;s free tier may use content to improve Google products, and OpenRouter free models run on other companies&apos; servers). Each Copilot answer is labelled with the provider that answered. Your prompt is sent to that provider and processed on servers outside Ethiopia, under the provider&apos;s own terms and privacy policy. Prompts are not stored by Semay beyond request metadata (provider, model, token counts, estimated cost, status) — but the provider receives the full prompt text. Never paste secrets, passwords, API keys, or personal data into AI model router prompts.</li>
+          <li><strong>Our server infrastructure:</strong> Semay currently runs on server infrastructure we operate. Your content is stored there, including database backups in file storage on the same platform. Keep your own off-platform copies of anything you cannot afford to lose.</li>
         </ul>
         <p>We disclose data to authorities only when legally required, and we will tell you unless the law prohibits it.</p>
       </section>

@@ -72,7 +72,7 @@ export default function EdgeCachePage() {
   const handlePurge = async () => {
     if (
       !window.confirm(
-        "Purge every cached file for this workspace? Pages will be re-fetched from your apps on the next request.",
+        "Clear every saved file copy for this workspace? Visitors will get fresh files from your apps on their next visit.",
       )
     )
       return;
@@ -146,8 +146,8 @@ export default function EdgeCachePage() {
     <ConsoleShell breadcrumb="Edge Cache">
       <PageContainer>
         <PageHeader
-          title="Edge Cache & Delivery"
-          description="Static files (JavaScript, CSS, images and fonts) from your running apps are cached in the Semay proxy on this server. Repeat requests are served from cache until the file expires or you purge your workspace entries."
+          title="Edge cache — faster file delivery"
+          description="Semay keeps ready copies of your app files (JavaScript, CSS, images, fonts) so visitors load them faster. First step: just deploy — this works on its own. Clear the copies below only if visitors see an old version."
           action={
             canMutate ? (
               <button
@@ -233,7 +233,7 @@ export default function EdgeCachePage() {
             <div className="flex items-center gap-2">
               <Globe className="w-4 h-4 text-[#10B981]" />
               <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
-                Cache by Project
+                Saved file copies by project
               </h2>
             </div>
             <button
@@ -282,7 +282,7 @@ export default function EdgeCachePage() {
                   ? "Cache stats unavailable — this does not mean the cache is empty. Use Retry above."
                   : (stats?.projects || []).length > 0
                     ? "No projects match your search."
-                    : "No projects in this workspace yet."}
+                    : "No projects yet. Create and deploy a project first — its files will be copied here automatically."}
               </p>
               {canMutate && (
                 <Link

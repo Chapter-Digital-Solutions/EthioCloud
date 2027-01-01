@@ -61,7 +61,7 @@ export default function RequestTracesPage() {
       setTraces(res.data?.traces || []);
       if (list.length > 0) setProjectId((p) => p || list[0].id);
     } catch (err: unknown) {
-      setError(getApiErrorMessage(err, "Failed to load request traces."));
+      setError(getApiErrorMessage(err, "Could not load your speed checks. Try again."));
     } finally {
       setLoading(false);
     }
@@ -83,7 +83,7 @@ export default function RequestTracesPage() {
       });
       await load();
     } catch (err: unknown) {
-      setError(getApiErrorMessage(err, "Failed to capture trace."));
+      setError(getApiErrorMessage(err, "Could not run the speed check. Try again."));
     } finally {
       setSampling(false);
     }
@@ -114,11 +114,11 @@ export default function RequestTracesPage() {
   }, [traces, search, statusFilter, sort]);
 
   return (
-    <ConsoleShell breadcrumb="Request Traces">
+    <ConsoleShell breadcrumb="Request history">
       <PageContainer>
         <PageHeader
-          title="Request Traces"
-          description="Manual probe timings: Semay sends one real GET/HEAD directly to your running container (bypassing your domain, TLS and the edge cache) and records connect, app response, and body-read time. This is not continuous tracing of visitor traffic."
+          title="Request history — speed checks"
+          description="Test how fast your app answers. First step: pick a project and run a check — Semay sends one real request straight to your app and saves how long each part took. This only tests when you click; it does not watch your visitors."
           action={
             <div className="flex flex-wrap items-center gap-2">
               <select
@@ -148,13 +148,13 @@ export default function RequestTracesPage() {
                 title={
                   canMutate
                     ? undefined
-                    : "Read-only viewers cannot capture traces"
+                    : "Read-only viewers cannot run speed checks"
                 }
                 onClick={handleSample}
                 className="inline-flex items-center gap-1.5 min-h-10 px-3.5 rounded-md semay-btn-primary text-xs font-semibold disabled:opacity-50"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>{sampling ? "Capturing..." : "Capture Trace"}</span>
+                <span>{sampling ? "Checking..." : "Run speed check"}</span>
               </button>
             </div>
           }
@@ -176,14 +176,14 @@ export default function RequestTracesPage() {
           </div>
         )}
         <p className="text-xs text-[var(--text-muted)]">
-          Traces are captured only when someone clicks Capture Trace, are kept
+          Checks run only when someone clicks Run speed check. Results are kept
           until deleted with the project, and store the path you typed — do not
           paste URLs containing tokens or secrets. Query values are masked in
           this view.
         </p>
         {!canMutate && (
           <p className="text-xs text-[var(--text-muted)]">
-            Read-only viewer: you can inspect traces, but capturing one needs an
+            Read-only viewer: you can see past checks, but running one needs an
             Owner or Developer.
           </p>
         )}
@@ -193,8 +193,8 @@ export default function RequestTracesPage() {
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search traces by project, path or trace id…"
-            aria-label="Search traces"
+            placeholder="Search checks by project or page path…"
+            aria-label="Search speed checks"
             className="h-9 min-w-[200px] flex-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-xs text-[var(--text-primary)]"
           />
           <select
@@ -211,7 +211,7 @@ export default function RequestTracesPage() {
           <select
             value={sort}
             onChange={(e) => setSort(e.target.value as typeof sort)}
-            aria-label="Sort traces"
+            aria-label="Sort speed checks"
             className="h-9 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)]"
           >
             <option value="newest">Newest first</option>
@@ -239,10 +239,10 @@ export default function RequestTracesPage() {
                 ] ?? 0;
               const errors = traces.filter((t) => t.statusCode >= 500).length;
               return [
-                ["Captured probes", String(traces.length)],
+                ["Checks run", String(traces.length)],
                 ["Median total", `${pct(0.5)}ms`],
                 ["p95 total", `${pct(0.95)}ms`],
-                ["5xx probes", `${errors} of ${traces.length}`],
+                ["Checks with server errors (5xx)", `${errors} of ${traces.length}`],
               ].map(([label, value]) => (
                 <div key={label} className="p-4">
                   <p className="text-[var(--text-muted)]">{label}</p>
@@ -258,19 +258,19 @@ export default function RequestTracesPage() {
         <div className="space-y-4">
           {loading ? (
             <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-10 text-center text-sm text-[var(--text-muted)] flex items-center justify-center gap-2">
-              <Loader2 className="w-4 h-4 animate-spin" /> Loading traces…
+              <Loader2 className="w-4 h-4 animate-spin" /> Loading speed checks…
             </div>
           ) : visibleTraces.length === 0 ? (
             <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-10 text-center text-sm text-[var(--text-muted)] space-y-3">
               <Activity className="w-6 h-6 mx-auto" />
               <p>
                 {error && traces.length === 0
-                  ? "Traces unavailable — this does not mean none were captured. Use Retry above."
+                  ? "Speed checks could not be loaded — they may still exist. Use Retry above."
                   : traces.length > 0
-                    ? "No traces match the current search or filter."
+                    ? "No checks match your search. Try different words."
                     : projects.length === 0
-                      ? "No projects yet — traces measure a live request to a running app."
-                      : "No request traces captured yet. Capture one above."}
+                      ? "No projects yet. Create and deploy a project first, then test its speed here."
+                      : "No speed checks yet. Pick a project above and run your first check."}
               </p>
               {projects.length === 0 && canMutate && (
                 <Link

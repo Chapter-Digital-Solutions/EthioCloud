@@ -93,7 +93,7 @@ export default function ProjectsIndexPage() {
       <PageContainer>
         <PageHeader
           title="Projects"
-          description="Deployed services, live URLs, tags, archived workloads, and runtime status."
+          description="All your apps and whether each one is live. First step: click a project to open it, or create a new project."
         />
 
         <div className="flex flex-wrap items-center justify-between gap-3">

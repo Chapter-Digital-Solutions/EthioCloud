@@ -9,7 +9,7 @@ const SECURITY_ROWS = [
     num: "01",
     title: "AES-256-GCM Secret Vault",
     spec: "256-bit authenticated encryption",
-    desc: "Environment variables and secrets are encrypted at rest, masked in the console by default, and only revealed when you explicitly ask.",
+    desc: "Your secret settings are encrypted, hidden in the console by default, and shown only when you explicitly ask.",
     previewLabel: "VAULT_CIPHER · AES-256-GCM",
     previewLines: [
       "EXAMPLE ONLY — not a real key",
@@ -20,9 +20,9 @@ const SECURITY_ROWS = [
   },
   {
     num: "02",
-    title: "Health-Checked Caddy Deploys",
+    title: "New versions are checked before they go live",
     spec: "Health check before traffic switches",
-    desc: "New containers are health-checked before Caddy switches traffic to them, so a broken build does not replace the version that was working.",
+    desc: "Semay checks the new version works before sending visitors to it, so a broken build never replaces the version that was working.",
     previewLabel: "CADDY_INGRESS · EXAMPLE LOG",
     previewLines: [
       "[health] GET 127.0.0.1:41092/api/v1 -> 200 OK",
@@ -34,8 +34,8 @@ const SECURITY_ROWS = [
   {
     num: "03",
     title: "SSL & Custom Domains",
-    spec: "ACME certificates via Caddy",
-    desc: "Attach custom domains and let Caddy obtain and renew Let's Encrypt certificates for them.",
+    spec: "Free SSL certificates, renewed for you",
+    desc: "Connect your own domain and Semay gets and renews its free SSL certificate for you.",
     previewLabel: "ACME_TLS · EXAMPLE DOMAIN",
     previewLines: [
       "DOMAIN: api.your-app.example",
@@ -46,9 +46,9 @@ const SECURITY_ROWS = [
   },
   {
     num: "04",
-    title: "Database Backups to MinIO",
+    title: "Database backups you can restore",
     spec: "Backup & restore from the console",
-    desc: "Create database backups stored in MinIO object storage and restore them from the console. Keep an off-host copy of anything you cannot lose.",
+    desc: "Back up your database into Semay storage and restore it from the console. Keep your own copy somewhere else of anything you cannot lose.",
     previewLabel: "MINIO_BACKUP · EXAMPLE",
     previewLines: [
       "SNAPSHOT: your-database-backup.tar.zst",
@@ -68,7 +68,7 @@ export function SecurityMatrixSection() {
       <div className="max-w-7xl mx-auto w-full space-y-14">
         <div className="max-w-3xl space-y-3">
           <ScrambleLabel
-            text="SECTION 05 · SECURITY, DOMAINS & ROLLBACKS"
+            text="SECURITY, DOMAINS & GOING BACK"
             className="text-xs uppercase tracking-[0.22em] semay-accent-text block"
           />
           <h2

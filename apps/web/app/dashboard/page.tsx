@@ -175,7 +175,7 @@ export default function DashboardPage() {
     <ConsoleShell breadcrumb="Overview" user={user}>
       <PageContainer>
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <PageHeader title={"Overview"} description={"Workspace applications, container health, and resource usage."} />
+          <PageHeader title={"Overview"} description={"Everything in your workspace at a glance: your apps, whether they are running well, and how much you are using. First step: open a project, or create a new one."} />
           <div className="flex items-center gap-3 pt-1">
             {lastUpdated && (
               <span className="font-mono text-xs text-[var(--text-muted)]">

@@ -22,7 +22,7 @@ export default function AcceptInvitePage() {
     setNextPath(window.location.pathname + window.location.search);
     if (!token) {
       setStatus("error");
-      setMessage("Missing invitation token.");
+      setMessage("This invitation link is incomplete. Ask the person who invited you to send a new link.");
       return;
     }
 
@@ -86,7 +86,7 @@ export default function AcceptInvitePage() {
               href="/dashboard"
               className="inline-flex items-center justify-center h-11 px-5 rounded-md semay-btn-secondary text-sm font-semibold"
             >
-              Open dashboard
+              Open my dashboard
             </Link>
           </div>
         )}

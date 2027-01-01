@@ -481,18 +481,19 @@ export default function DatabaseConsole({
               >
                 {db.name}
               </h1>
+              <p className="text-sm text-[var(--text-muted)]">This database and how to connect your app to it. First step: copy the connection details below into your project, or take a backup before big changes.</p>
             </div>
 
             {canMutate && (
               <div className="flex flex-wrap items-center gap-2">
                 {db.status === "PROVISIONING" && (
                   <span className="font-mono text-xs text-amber-400">
-                    Provisioning — lifecycle controls unlock when the container is verified running.
+                    Still being created — start and stop buttons unlock once it is running.
                   </span>
                 )}
                 {db.status === "ERROR" && (
                   <span className="font-mono text-xs text-[#EF4444]">
-                    Provisioning failed. You can delete this instance and create a new one.
+                    Creating this database failed. Delete it and create a new one.
                   </span>
                 )}
                 {db.status === "SUSPENDED" || db.status === "STOPPED" ? (
@@ -503,7 +504,7 @@ export default function DatabaseConsole({
                     className="h-9 px-3.5 rounded-md semay-btn-primary inline-flex items-center gap-1.5 text-xs font-semibold cursor-pointer disabled:opacity-50"
                   >
                     <Play className="w-3.5 h-3.5" />
-                    <span>Start Engine</span>
+                    <span>Start database</span>
                   </button>
                 ) : db.status === "ACTIVE" ? (
                   <button
@@ -559,7 +560,7 @@ export default function DatabaseConsole({
           {showDelete && canMutate && (
             <section className="rounded-md border border-rose-500/40 bg-rose-500/5 p-5 space-y-3">
               <h2 className="font-display text-sm font-semibold text-rose-400">
-                Delete database permanently
+                Delete this database for good
               </h2>
               <p className="text-xs text-[var(--text-muted)]">
                 This deletes <strong className="text-[var(--text-primary)]">{db.name}</strong>,
@@ -686,7 +687,7 @@ export default function DatabaseConsole({
           <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-5">
             <div className="flex items-center justify-between">
               <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
-                Connection &amp; Credentials
+                How to connect
               </h2>
               {db.credentialsRedacted ? (
                 <span className="font-mono text-[12px] text-[var(--text-muted)]">
@@ -805,7 +806,7 @@ export default function DatabaseConsole({
             {/* Attach to Project */}
             <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-4">
               <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
-                Connect to Application
+                Connect to your app
               </h2>
               <p className="text-xs text-[var(--text-muted)]">
                 Injects this instance&apos;s connection string (
@@ -872,7 +873,7 @@ export default function DatabaseConsole({
               <div className="flex items-center justify-between gap-2">
                 <h2 className="font-display text-sm font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5">
                   <Shield className="w-4 h-4 text-[#10B981]" />
-                  <span>Network Security &amp; IP Whitelist</span>
+                  <span>Who can connect (allowed IP addresses)</span>
                 </h2>
                 <span className="font-mono text-[12px] px-2 py-0.5 rounded border border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]">
                   {db.accessEnforced !== false
@@ -1039,7 +1040,7 @@ export default function DatabaseConsole({
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
-                    Backups &amp; Snapshots
+                    Backups
                   </h2>
                   <span className="text-[12px] text-[var(--text-muted)]">
                     Snapshots stored in MinIO object storage
@@ -1061,14 +1062,14 @@ export default function DatabaseConsole({
                     className="h-8 px-3 rounded-md semay-btn-secondary inline-flex items-center gap-1.5 font-mono text-xs cursor-pointer disabled:opacity-50"
                   >
                     <HardDriveDownload className="w-3.5 h-3.5 text-[#10B981]" />
-                    <span>{backingUp ? "Snapshotting..." : "Create Snapshot"}</span>
+                    <span>{backingUp ? "Backing up..." : "Create backup"}</span>
                   </button>
                 )}
               </div>
 
               {!db.backups || db.backups.length === 0 ? (
                 <p className="font-mono text-xs text-[var(--text-muted)] py-4 text-center border border-dashed border-[var(--border-hairline)] rounded-md">
-                  No snapshots recorded yet.{canMutate ? " Click \u201cCreate Snapshot\u201d before risky changes; automatic snapshots also run on the schedule above while the database is ACTIVE." : " An Owner or Developer can create one."}
+                  No backups yet.{canMutate ? " Click \u201cCreate backup\u201d before risky changes; automatic backups also run on the schedule above while the database is running." : " An Owner or Developer can create one."}
                 </p>
               ) : (
                 <div className="divide-y divide-[var(--border-hairline)] border border-[var(--border-hairline)] rounded-md">

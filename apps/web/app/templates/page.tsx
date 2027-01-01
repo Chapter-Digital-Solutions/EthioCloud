@@ -158,7 +158,7 @@ export default function TemplatesPage() {
       <PageContainer>
         <PageHeader
           title="Templates"
-          description="Build presets that pre-fill the new-project form (framework, install/build/start commands, runtime). You still connect your own repository — a preset does not create or deploy code by itself."
+          description="Ready-made starting settings for common app types, so the new-project form is filled in for you. First step: pick one, then connect your own code — a template alone does not create or deploy anything."
           action={
             <div className="inline-flex flex-wrap rounded-md border border-[var(--border-hairline)] p-0.5 bg-[var(--bg-surface)]">
               {CATEGORIES.map((cat) => (

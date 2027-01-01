@@ -75,7 +75,7 @@ export function SystemSummaryReport({ metrics: initialMetrics, loading: initialL
       {/* Header row: title + range tabs + link */}
       <div className="flex items-center justify-between gap-4 flex-wrap">
         <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
-          System health &amp; deployment report
+          Health &amp; deployments
         </h2>
 
         {/* Range tabs — matching ResourceMetricsPanel underline style */}
@@ -149,14 +149,14 @@ export function SystemSummaryReport({ metrics: initialMetrics, loading: initialL
           loading={loading}
         />
         <StatCard
-          label="Active containers"
+          label="Apps running"
           value={metrics === null ? "—" : (mon?.activeContainers ?? 0)}
           dotColor={(mon?.activeContainers ?? 0) > 0 ? "emerald" : "grey"}
-          sublabel={metrics === null ? "metrics unavailable" : "Running workloads"}
+          sublabel={metrics === null ? "metrics unavailable" : "Apps running now"}
           loading={loading}
         />
         <StatCard
-          label="Avg container memory"
+          label="Average app memory"
           value={
             metrics === null || (mon?.activeContainers ?? 0) === 0 ? "—" : `${avgMem} MB`
           }

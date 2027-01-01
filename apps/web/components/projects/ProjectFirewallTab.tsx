@@ -306,7 +306,7 @@ export function ProjectFirewallTab({
                 value={newIp}
                 onChange={(e) => setNewIp(e.target.value)}
                 placeholder="e.g. 203.0.113.5 or 198.51.100.0/24"
-                aria-label="IP address or CIDR to block"
+                aria-label="IP address to block"
                 onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addBlockedIp(); } }}
                 className="min-h-10 px-3 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs font-mono text-[var(--text-primary)] w-64"
               />
@@ -331,7 +331,7 @@ export function ProjectFirewallTab({
         </p>
         {config.blockedIps.length === 0 ? (
           <p className="p-4 text-xs text-[var(--text-muted)]">
-            No blocked IPs configured. Add an IPv4/IPv6 address or CIDR range above.
+            No addresses blocked yet. Add an IP address above to stop it reaching this app.
           </p>
         ) : (
           <div className="divide-y divide-[var(--border-hairline)]">

@@ -9,9 +9,9 @@ const API_URL =
   process.env.NEXT_PUBLIC_API_URL || "/api/v1";
 
 const WEBHOOK_EVENT_OPTIONS = [
-  { id: "deployment.failed", label: "Deployment Failed" },
-  { id: "deployment.ready", label: "Deployment Ready" },
-  { id: "domain.verified", label: "Domain Verified" },
+  { id: "deployment.failed", label: "A deploy fails" },
+  { id: "deployment.ready", label: "A deploy is live" },
+  { id: "domain.verified", label: "A domain is verified" },
 ] as const;
 
 export function SettingsIntegrationsTab({
@@ -40,7 +40,7 @@ export function SettingsIntegrationsTab({
     if (disconnecting) return;
     if (
       !window.confirm(
-        "Disconnect GitHub? Semay will no longer list your repositories or receive push webhooks until you reconnect.",
+        "Disconnect GitHub? Semay will lose access to your GitHub account — you cannot sign in with GitHub or pick repositories until you reconnect.",
       )
     ) {
       return;
@@ -50,7 +50,7 @@ export function SettingsIntegrationsTab({
     setMsg("");
     try {
       await api.delete("/auth/oauth/GITHUB");
-      setMsg("GitHub account disconnected.");
+      setMsg("GitHub disconnected. Semay no longer has access to your GitHub account.");
       await onRefresh();
     } catch (e: any) {
       setErr(getApiErrorMessage(e, "Failed to disconnect GitHub."));
@@ -100,8 +100,8 @@ export function SettingsIntegrationsTab({
       });
       setMsg(
         url
-          ? "Notification webhook settings saved."
-          : "Webhook cleared — no notifications will be sent.",
+          ? "Saved. Semay will send messages to that address."
+          : "Webhook removed — Semay will not send messages anywhere.",
       );
       await onRefresh();
     } catch (e: any) {
@@ -122,7 +122,7 @@ export function SettingsIntegrationsTab({
           <div className="flex items-center gap-2">
             <GitBranch className="w-4 h-4 text-[#10B981]" />
             <h2 className="font-display text-base font-semibold text-[var(--text-primary)]">
-              {"GitHub Integration"}
+              {"GitHub"}
             </h2>
           </div>
           <span
@@ -133,16 +133,16 @@ export function SettingsIntegrationsTab({
             }`}
           >
             {githubConnected
-              ? `Connected${profile.githubAccountId ? ` (#${profile.githubAccountId})` : ""}`
-              : "Not Connected"}
+              ? "Connected"
+              : "Not connected"}
           </span>
         </div>
 
         <p className="text-xs text-[var(--text-secondary)]">
-          Authorize Semay to list repositories, detect frameworks, and
-          listen for Git push / PR preview webhooks.
+          Connect GitHub so Semay can see your repositories and deploy when
+          you push code.
           {githubConnected &&
-            " Reconnecting re-runs GitHub authorization (e.g. after revoking access on GitHub)."}
+            " Reconnect if you removed Semay's access on GitHub and deploys stopped."}
         </p>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -156,17 +156,34 @@ export function SettingsIntegrationsTab({
             </span>
           </a>
 
-          {githubConnected && (
-            <button
-              type="button"
-              disabled={disconnecting}
-              onClick={handleDisconnectGitHub}
-              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-md border border-red-500/40 text-xs font-medium text-red-400 hover:bg-red-500/10"
-            >
-              <Unlink className="w-3.5 h-3.5" />
-              <span>{disconnecting ? "Disconnecting..." : "Disconnect"}</span>
-            </button>
-          )}
+          {githubConnected &&
+            (() => {
+              const onlyMethod =
+                !profile.hasPassword && profile.linkedProviders.length <= 1;
+              return (
+                <>
+                  <button
+                    type="button"
+                    disabled={disconnecting || onlyMethod}
+                    title={
+                      onlyMethod
+                        ? "GitHub is your only way to sign in. Set a password in the Security tab first."
+                        : undefined
+                    }
+                    onClick={handleDisconnectGitHub}
+                    className="inline-flex items-center gap-1.5 h-9 px-3 rounded-md border border-red-500/40 text-xs font-medium text-red-400 hover:bg-red-500/10 disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    <Unlink className="w-3.5 h-3.5" />
+                    <span>{disconnecting ? "Disconnecting…" : "Disconnect GitHub"}</span>
+                  </button>
+                  {onlyMethod && (
+                    <span className="text-xs text-[var(--text-muted)]">
+                      GitHub is your only way to sign in — set a password in the Security tab before disconnecting.
+                    </span>
+                  )}
+                </>
+              );
+            })()}
         </div>
       </section>
 
@@ -176,18 +193,19 @@ export function SettingsIntegrationsTab({
           <div className="flex items-center gap-2">
             <Bell className="w-4 h-4 text-[#10B981]" />
             <h2 className="font-display text-base font-semibold text-[var(--text-primary)]">
-              {"Webhooks & Notifications"}
+              {"Messages to Slack, Discord, or your server"}
             </h2>
           </div>
           <p className="text-xs text-[var(--text-secondary)]">
-            Send real-time HTTP POST notifications to Slack, Discord, or a
-            custom webhook whenever builds or domain verifications complete.
+            Semay can send a message to a Slack or Discord channel (or your
+            own server) when a deploy finishes or a domain is verified. Paste
+            the webhook address from Slack/Discord below.
           </p>
 
           <form onSubmit={handleSaveWebhook} className="space-y-4 max-w-xl">
             <div>
               <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                Webhook URL (Slack / Discord / Custom)
+                Webhook address
               </label>
               <input
                 type="url"
@@ -195,14 +213,14 @@ export function SettingsIntegrationsTab({
                 value={webhookUrl}
                 onChange={(e) => setWebhookUrl(e.target.value)}
                 maxLength={2048}
-                placeholder="https://hooks.slack.com/services/... (leave empty to disable)"
+                placeholder="https://hooks.slack.com/services/… (leave empty for no messages)"
                 className="w-full h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-sm text-[var(--text-primary)] disabled:opacity-60"
               />
             </div>
 
             <div className="space-y-2">
               <p className="text-xs font-medium text-[var(--text-secondary)]">
-                Trigger Events
+                Send a message when
               </p>
               <div className="flex flex-wrap gap-3">
                 {WEBHOOK_EVENT_OPTIONS.map((ev) => (
@@ -224,7 +242,8 @@ export function SettingsIntegrationsTab({
 
             {!isOwner && (
               <p className="text-[12px] text-[var(--text-muted)]">
-                Only the workspace owner can change webhook settings.
+                Only the workspace Owner can see or change this address, so it
+                is hidden from you. Ask the Owner if messages should go somewhere else.
               </p>
             )}
             {isOwner && (
@@ -233,7 +252,11 @@ export function SettingsIntegrationsTab({
                 disabled={savingWebhook}
                 className="h-9 px-4 rounded-md semay-btn-primary text-xs font-semibold disabled:opacity-50"
               >
-                {savingWebhook ? "Saving..." : "Save Webhook Settings"}
+                {savingWebhook
+                  ? "Saving…"
+                  : webhookUrl.trim()
+                    ? "Save message settings"
+                    : "Turn off messages"}
               </button>
             )}
           </form>

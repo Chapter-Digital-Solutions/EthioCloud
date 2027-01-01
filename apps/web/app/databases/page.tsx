@@ -82,7 +82,7 @@ export default function DatabasesList() {
     <PageContainer>
         <PageHeader
           title="Databases"
-          description="Managed PostgreSQL, Redis, MySQL, and MongoDB instances for your workspace."
+          description="Databases Semay runs for you — PostgreSQL, Redis, MySQL and MongoDB. First step: create one, then connect it to your project."
           action={
             canMutate ? (
               <Link
@@ -125,7 +125,7 @@ export default function DatabasesList() {
               className="h-10 px-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)] cursor-pointer">
               <option value="ALL">All statuses</option>
               <option value="ACTIVE">Live</option>
-              <option value="PROVISIONING">Provisioning</option>
+              <option value="PROVISIONING">Creating</option>
               <option value="SUSPENDED">Stopped</option>
               <option value="ERROR">Error</option>
             </select>
@@ -171,7 +171,7 @@ export default function DatabasesList() {
             <EmptyState
               icon={<Database className="w-5 h-5" />}
               title="No databases yet"
-              description="Provision an isolated PostgreSQL, Redis, MySQL, or MongoDB database and attach it to your projects."
+              description="Create a PostgreSQL, Redis, MySQL or MongoDB database and connect it to your projects."
               action={
                 canMutate ? (
                   <Link
@@ -246,7 +246,7 @@ export default function DatabasesList() {
                   </p>
                   {db.publicAccess && (
                     <p className="inline-flex items-center gap-1 text-xs text-amber-400">
-                      <AlertTriangle className="w-3 h-3" /> Public network access enabled — check its IP whitelist.
+                      <AlertTriangle className="w-3 h-3" /> Open to the internet — check which IP addresses are allowed.
                     </p>
                   )}
                   {rawStatus === "PROVISIONING" && (

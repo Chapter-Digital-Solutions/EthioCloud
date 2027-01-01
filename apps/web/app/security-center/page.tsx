@@ -193,11 +193,11 @@ export default function SecurityCenterPage() {
   const lastScanAt = reports[0]?.createdAt;
 
   return (
-    <ConsoleShell breadcrumb="Security Center">
+    <ConsoleShell breadcrumb="Security checks">
       <PageContainer>
         <PageHeader
-          title="Security Audits & Dependency CVEs"
-          description="Real checks on your projects: firewall and TLS posture, committed-secret scan of the repo, dependency CVEs (npm audit in an isolated container; Trivy when installed on the runner), and container-image CVEs. A scan is a point-in-time check, not a guarantee — INFO means that check could not run."
+          title="Security checks"
+          description="Check your projects for security problems: open doors in the firewall, SSL problems, secrets accidentally saved in your code, and known holes (CVEs) in the libraries you use. First step: run a scan below. A scan is a snapshot, not a guarantee — INFO means that check could not run."
           action={
             <div className="flex flex-wrap items-center gap-2">
               <select

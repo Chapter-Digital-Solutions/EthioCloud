@@ -11,7 +11,7 @@ export default function TermsPage() {
   return (
     <LegalPage
       title="Terms of Service"
-      intro="These terms govern your use of Semay, a platform for deploying applications, managed databases, and object storage, billed in Ethiopian Birr. By creating an account or deploying to Semay you agree to them."
+      intro="In short: you bring your code, Semay runs it, and you pay in Birr up to the cap you set. These terms are the full agreement for using Semay; by creating an account or deploying here you agree to them."
     >
       <p className="font-mono text-[12px] text-[var(--text-muted)]">
         Last updated 31 December 2026.

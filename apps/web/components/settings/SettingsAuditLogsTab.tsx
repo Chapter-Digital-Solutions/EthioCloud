@@ -19,15 +19,15 @@ interface AuditLogEvent {
 
 const CATEGORIES = [
   { id: "all", label: "All" },
-  { id: "auth", label: "Auth & 2FA" },
-  { id: "team", label: "Team & Workspace" },
-  { id: "api_key", label: "API Keys" },
-  { id: "deploy", label: "Deploy & Env" },
+  { id: "auth", label: "Sign-in & 2FA" },
+  { id: "team", label: "Team & workspace" },
+  { id: "api_key", label: "API keys" },
+  { id: "deploy", label: "Deploys" },
   { id: "domain", label: "Domains" },
   { id: "database", label: "Databases" },
   { id: "storage", label: "Storage" },
   { id: "billing", label: "Billing" },
-  { id: "project", label: "Projects & Toggles" },
+  { id: "project", label: "Projects" },
   { id: "security", label: "Security" },
 ] as const;
 
@@ -93,8 +93,13 @@ export function SettingsAuditLogsTab() {
   );
 
   const exportCsv = () => {
-    const esc = (v: string | null | undefined) =>
-      `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const esc = (v: string | null | undefined) => {
+      const raw = String(v ?? "");
+      // Spreadsheet formula injection: a cell starting with = + - @ (or a
+      // tab/CR) would run as a formula when the CSV is opened.
+      const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
     const lines = [
       ["created_at", "category", "action", "title", "subtitle", "actor_email", "ip_address"].join(","),
       ...filtered.map((e) =>
@@ -116,11 +121,11 @@ export function SettingsAuditLogsTab() {
       <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-8 text-center space-y-2">
         <FileText className="w-6 h-6 mx-auto text-[var(--text-muted)]" />
         <p className="text-sm font-medium text-[var(--text-primary)]">
-          Audit logs are owner/developer only
+          Audit log is not for Viewers
         </p>
         <p className="text-xs text-[var(--text-muted)]">
-          Read-only viewers cannot see the workspace audit trail. Ask a
-          workspace Owner or Developer if you need an event checked.
+          You are a Viewer (read-only) in this workspace, so you cannot see
+          who did what. Ask an Owner or Developer if you need something checked.
         </p>
       </div>
     );
@@ -128,6 +133,14 @@ export function SettingsAuditLogsTab() {
 
   return (
     <div className="space-y-4">
+      <div>
+        <h2 className="font-display text-base font-semibold text-[var(--text-primary)]">
+          Audit log
+        </h2>
+        <p className="text-xs text-[var(--text-muted)]">
+          A record of important actions in this workspace — who did what, and when.
+        </p>
+      </div>
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-center gap-1 overflow-x-auto pb-1">
           {CATEGORIES.map((c) => (
@@ -151,7 +164,10 @@ export function SettingsAuditLogsTab() {
           <input
             type="text"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setPage(1);
+            }}
             aria-label="Filter audit events by actor or action"
             placeholder={`Filter latest ${limit} by actor or action...`}
             className="w-full h-8 pl-8 pr-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)]"
@@ -170,7 +186,10 @@ export function SettingsAuditLogsTab() {
       <div className="flex flex-wrap items-center gap-2">
         <select
           value={sort}
-          onChange={(e) => setSort(e.target.value as typeof sort)}
+          onChange={(e) => {
+            setSort(e.target.value as typeof sort);
+            setPage(1);
+          }}
           aria-label="Sort audit events"
           className="h-9 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)]"
         >
@@ -183,7 +202,7 @@ export function SettingsAuditLogsTab() {
           disabled={filtered.length === 0}
           className="semay-btn-secondary inline-flex h-9 items-center rounded-md px-3 text-xs font-medium cursor-pointer disabled:opacity-50"
         >
-          Export CSV (loaded events)
+          Download CSV of shown events
         </button>
         <button
           type="button"
@@ -212,11 +231,11 @@ export function SettingsAuditLogsTab() {
           <div className="flex items-center gap-2">
             <FileText className="w-4 h-4 text-[#10B981]" />
             <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
-              Activity History
+              Who did what
             </h2>
           </div>
           <span className="text-xs text-[var(--text-muted)]">
-            {filtered.length} events (latest {limit} loaded)
+            {filtered.length} shown (latest {limit} loaded)
           </span>
         </div>
 

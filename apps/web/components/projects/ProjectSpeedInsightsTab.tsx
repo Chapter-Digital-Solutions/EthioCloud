@@ -116,7 +116,7 @@ export function ProjectSpeedInsightsTab({
 
       <div className="grid grid-cols-2 md:grid-cols-6 border border-[var(--border-hairline)] rounded-md bg-[var(--bg-surface)] divide-y md:divide-y-0 md:divide-x divide-[var(--border-hairline)]">
         <div className="p-4">
-          <p className="text-xs text-[var(--text-muted)]">Semay score</p>
+          <p className="text-xs text-[var(--text-muted)]">Speed score</p>
           <p className={`font-mono text-xl font-semibold mt-1 ${scoreColor}`}>
             {loading ? "—" : data?.score !== null && data?.score !== undefined ? data.score : "N/A"}
           </p>
@@ -189,8 +189,8 @@ export function ProjectSpeedInsightsTab({
           <table className="w-full text-left text-xs">
             <thead className="border-b border-[var(--border-hairline)] text-xs font-mono uppercase text-[var(--text-muted)]">
               <tr>
-                <th className="px-5 py-2.5">Route</th>
-                <th className="px-5 py-2.5">Samples</th>
+                <th className="px-5 py-2.5">Page</th>
+                <th className="px-5 py-2.5">Times measured</th>
                 <th className="px-5 py-2.5">LCP</th>
                 <th className="px-5 py-2.5">CLS</th>
                 <th className="px-5 py-2.5">INP</th>

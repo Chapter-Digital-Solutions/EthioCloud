@@ -124,7 +124,7 @@ export default function PrivateLinkAndMediaPage() {
       setWebhookUrl("");
       await load();
     } catch (err: unknown) {
-      setError(getApiErrorMessage(err, "Failed to save egress IP tracking."));
+      setError(getApiErrorMessage(err, "Could not save the outbound IP watch. Try again."));
     } finally {
       setSavingLink(false);
     }
@@ -149,14 +149,14 @@ export default function PrivateLinkAndMediaPage() {
   };
 
   const deleteLink = async (id: string, name: string) => {
-    if (!window.confirm(`Stop tracking the egress IP for ${name}?`)) return;
+    if (!window.confirm(`Stop watching the outbound IP for ${name}?`)) return;
     setDeletingId(id);
     setError("");
     try {
       await api.delete(`/platform/network-media/private-link/${id}`);
       await load();
     } catch (err: unknown) {
-      setError(getApiErrorMessage(err, "Failed to delete egress IP tracking."));
+      setError(getApiErrorMessage(err, "Could not stop watching that IP. Try again."));
     } finally {
       setDeletingId(null);
     }
@@ -279,11 +279,11 @@ export default function PrivateLinkAndMediaPage() {
   }, [mediaDomains, search]);
 
   return (
-    <ConsoleShell breadcrumb="Egress IP & Media">
+    <ConsoleShell breadcrumb="Outbound IP & images">
       <PageContainer>
         <PageHeader
-          title="Egress IP & Media Optimizer"
-          description="See the egress IP (observed, shared server IP — whitelist this) your projects' outbound traffic appears from, get a signed webhook if it changes, and convert images from allowed domains (WebP/AVIF) via signed, expiring URLs."
+          title="Outbound IP & image optimizer"
+          description="Two tools: (1) see the IP address your apps appear to send from — give this address to outside services that ask you to allow it; (2) shrink images from websites you allow. First step: pick a project below to start watching its IP address."
           action={
             <button
               type="button"
@@ -313,13 +313,13 @@ export default function PrivateLinkAndMediaPage() {
           type="search"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search tracked projects, IPs or media domains…"
+          placeholder="Search projects, IP addresses or image websites…"
           aria-label="Search network records"
           className="h-9 w-full max-w-md rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-xs text-[var(--text-primary)]"
         />
         {!loading && projects.length === 0 && (
           <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-3 text-sm text-[var(--text-muted)] flex flex-wrap items-center gap-3">
-            <span>No projects yet — egress IP tracking is per project.</span>
+            <span>No projects yet. Create a project first — each project gets its own IP watch here.</span>
             {canEdit && <Link href="/new" className="inline-flex items-center min-h-10 px-4 rounded-md semay-btn-primary text-xs font-semibold">New project</Link>}
           </div>
         )}
@@ -329,13 +329,13 @@ export default function PrivateLinkAndMediaPage() {
             <div className="flex items-center gap-2">
               <Network className="w-4 h-4 text-[#10B981]" />
               <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
-                Egress IP (observed, shared server IP — whitelist this)
+                Outbound IP address (shared by this server — give this to services that ask)
               </h2>
             </div>
 
             <div className="rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2">
               <span className="text-[var(--text-muted)]">
-                Egress IP observed right now (shared by all projects on this server, not assigned to yours)
+                The IP address your apps send from right now (shared by all projects on this server — it is not yours alone)
               </span>
               <code className="font-mono text-sky-400">
                 {loading ? "checking…" : outboundIp || "could not detect"}
@@ -362,7 +362,7 @@ export default function PrivateLinkAndMediaPage() {
                 value={webhookUrl}
                 onChange={(e) => setWebhookUrl(e.target.value)}
                 disabled={!canEdit}
-                placeholder="Alert webhook URL (https://..., optional)"
+                placeholder="Send me a message at this web address if it changes (optional)"
                 className="w-full h-9 px-3 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)] disabled:opacity-50"
               />
               <button
@@ -370,10 +370,10 @@ export default function PrivateLinkAndMediaPage() {
                 disabled={savingLink || !projectId || !canEdit}
                 className="min-h-10 px-3.5 rounded semay-btn-primary text-xs font-semibold disabled:opacity-50"
               >
-                {savingLink ? "Detecting..." : "Track egress IP for project"}
+                {savingLink ? "Detecting..." : "Watch this project's IP"}
               </button>
               <p className="text-xs text-[var(--text-muted)]">
-                This is the shared egress IP of the Semay server — it is{" "}
+                This is the shared outbound IP of the Semay server — it is{" "}
                 <strong>not</strong> a static or per-project IP, and it can
                 change. Whitelist it on external firewalls/databases, and add
                 a webhook to be notified (HMAC-signed POST, header{" "}
@@ -390,7 +390,7 @@ export default function PrivateLinkAndMediaPage() {
                     ? "Tracked IPs unavailable — use Retry above."
                     : links.length > 0
                       ? "No tracked projects match your search."
-                      : "No egress IP tracked yet."}
+                      : "No project is being watched yet. Pick a project above to start."}
                 </p>
               )}
               {visibleLinks.map((l) => {
@@ -418,7 +418,7 @@ export default function PrivateLinkAndMediaPage() {
                     </div>
                     <div className="flex flex-wrap items-center gap-2 text-xs">
                       <span className="text-[var(--text-muted)]">
-                        Tracked egress IP (observed):
+                        Watched outbound IP:
                       </span>
                       <code className="font-mono text-emerald-400">
                         {l.staticIp}
@@ -474,7 +474,7 @@ export default function PrivateLinkAndMediaPage() {
             <div className="flex items-center gap-2">
               <ImageIcon className="w-4 h-4 text-violet-400" />
               <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
-                Media Optimizer (Remote Domains)
+                Image optimizer — websites you allow
               </h2>
             </div>
             <form onSubmit={addDomain} className="flex flex-wrap gap-2">
@@ -484,7 +484,7 @@ export default function PrivateLinkAndMediaPage() {
                 value={hostname}
                 onChange={(e) => setHostname(e.target.value)}
                 placeholder="cdn.myshop.com"
-                aria-label="Media domain hostname"
+                aria-label="Website address for images"
                 disabled={!canEdit}
                 className="flex-1 min-w-[160px] h-9 px-3 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)]"
               />
@@ -514,7 +514,7 @@ export default function PrivateLinkAndMediaPage() {
                     ? "Media domains unavailable — use Retry above."
                     : mediaDomains.length > 0
                       ? "No media domains match your search."
-                      : "No domain allowed yet. Add a domain to let the optimizer read its images."}
+                      : "No website allowed yet. Add one above so Semay may shrink its images."}
                 </p>
               )}
               {visibleDomains.map((m) => {

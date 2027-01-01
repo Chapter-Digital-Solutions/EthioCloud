@@ -144,11 +144,11 @@ export default function ModelRouterPage() {
   };
 
   return (
-    <ConsoleShell breadcrumb="Model Router">
+    <ConsoleShell breadcrumb="AI model router">
       <PageContainer>
         <PageHeader
-          title="Model Router"
-          description="One endpoint for AI models. It calls the main model first and switches to the backup model when the main one fails. Every call is saved with tokens, time and an estimated USD cost (not an ETB charge)."
+          title="AI model router"
+          description="One place to call AI models from your app. Semay tries your main model first and switches to your backup if it fails. First step: send a test prompt below. Each call is saved with its size, time and estimated cost in USD (not charged in Birr)."
           action={
             <button
               type="button"
@@ -217,7 +217,7 @@ export default function ModelRouterPage() {
 
         {(noneReady || !enabled) && (
           <div className="rounded-md border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-300">
-            The Model Router is not enabled on this Semay instance. If you
+            The AI model router is not turned on for this Semay server yet. If you
             need it, contact support at{" "}
             <a href={SUPPORT_MAILTO} className="underline font-semibold">
               {SUPPORT_EMAIL}
@@ -235,7 +235,7 @@ export default function ModelRouterPage() {
         <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-              Send a prompt
+              Try it: send a prompt
             </h2>
             <p className="text-xs text-[var(--text-muted)]">
               Route: {labelOf(routing.primary)} → {labelOf(routing.fallback)}
@@ -306,7 +306,7 @@ export default function ModelRouterPage() {
         <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)]">
           <div className="px-5 py-3 border-b border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-              Request history
+              Past AI requests
             </h2>
             <span className="text-xs text-[var(--text-muted)]">
               {visibleLogs.length} of last {logs.length} saved calls · $ is the
@@ -350,10 +350,10 @@ export default function ModelRouterPage() {
             <div className="p-10 text-center text-xs text-[var(--text-muted)]">
               <Cpu className="w-6 h-6 mx-auto mb-2" />
               {error && logs.length === 0
-                ? "Request history unavailable — this does not mean no calls were made. Use Retry above."
+                ? "Past AI requests unavailable — this does not mean no calls were made. Use Retry above."
                 : logs.length > 0
                   ? "No calls match the current search or filter."
-                  : "No Model Router requests logged yet."}
+                  : "No AI requests yet. Send a test prompt above to see your first result here."}
             </div>
           ) : (
             <div className="divide-y divide-[var(--border-hairline)]">

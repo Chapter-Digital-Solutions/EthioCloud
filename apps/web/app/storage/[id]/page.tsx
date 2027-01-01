@@ -309,7 +309,7 @@ export default function BucketExplorer({ params }: { params: Promise<{ id: strin
             <Link
               href="/storage"
               className="p-2 rounded-md bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
-              title="Back to Buckets"
+              title="Back to all buckets"
             >
               <ArrowLeft className="w-4 h-4" />
             </Link>
@@ -327,11 +327,12 @@ export default function BucketExplorer({ params }: { params: Promise<{ id: strin
                   }`}
                 >
                   {bucket.isPublic ? <Globe className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
-                  {bucket.isPublic ? "Public Access" : "Private S3"}
+                  {bucket.isPublic ? "Anyone can read" : "Private"}
                 </span>
               </div>
+              <p className="text-sm text-[var(--text-muted)] mt-1">Files in this bucket. First step: upload a file, or copy the address below into your app.</p>
               <p className="text-xs text-[var(--text-muted)] mt-1 font-mono">
-                Endpoint: {bucket.endpointUrl}
+                Address (endpoint): {bucket.endpointUrl}
               </p>
             </div>
           </div>

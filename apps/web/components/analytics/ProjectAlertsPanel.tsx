@@ -98,7 +98,7 @@ export function ProjectAlertsPanel({ projectId }: { projectId: string }) {
       ) : data && data.alerts.length === 0 ? (
         <p className="flex items-center gap-2 text-xs text-[var(--text-muted)]">
           <CheckCircle2 className="w-4 h-4 text-[#10B981]" />
-          No problems found in the last 24h of deployments, traces, metrics and
+          No problems found in the last 24 hours of deployments, speed checks, measurements and
           vitals.
         </p>
       ) : (

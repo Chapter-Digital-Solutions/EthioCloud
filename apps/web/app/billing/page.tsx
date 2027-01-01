@@ -424,7 +424,7 @@ export default function BillingPage() {
     }
     try {
       const res = await api.post("/billing/refund-request", { txRef: tx.txRef, reason: reason.trim() });
-      setCheckoutMsg(res.data?.message || "Refund request filed. Track it in Help Desk.");
+      setCheckoutMsg(res.data?.message || "Refund request sent. Track it in Support.");
     } catch (err: unknown) {
       setErrorMsg(extractErrorMessage(err, "Failed to file refund request."));
     }
@@ -523,7 +523,7 @@ export default function BillingPage() {
     <ConsoleShell breadcrumb="Billing">
       <PageContainer>
         <div className="flex items-start justify-between gap-3">
-          <PageHeader title={"Billing"} description={"Workspace plan quotas and ETB settlement via Chapa or Telebirr Direct."} />
+          <PageHeader title={"Billing"} description={"See your plan, what it includes, and your payments. Pay in Birr with Chapa or Telebirr — first step: pick a plan below or set your monthly Birr cap."} />
           <button
             type="button"
             onClick={() => void loadBilling()}
@@ -552,7 +552,7 @@ export default function BillingPage() {
               sublabel={
                 summary.plan.maxProjects >= 0 &&
                 summary.usage.projectsCount >= summary.plan.maxProjects
-                  ? "Over plan quota"
+                  ? "Over your plan limit"
                   : undefined
               }
             />
@@ -562,7 +562,7 @@ export default function BillingPage() {
               sublabel={
                 summary.plan.maxDatabases >= 0 &&
                 summary.usage.databasesCount >= summary.plan.maxDatabases
-                  ? "Over plan quota"
+                  ? "Over your plan limit"
                   : undefined
               }
             />
@@ -571,10 +571,10 @@ export default function BillingPage() {
               value={`${summary.usage.usedStorageMb} / ${summary.plan.maxStorageMb} MB`}
               sublabel={`${summary.usage.allocatedStorageMb} MB ${"allocated to buckets"}${
                 summary.usage.usedStorageMb > summary.plan.maxStorageMb
-                  ? ` · ${"Over plan quota"}`
+                  ? ` · ${"Over your plan limit"}`
                   : summary.plan.maxStorageMb > 0 &&
                       summary.usage.usedStorageMb / summary.plan.maxStorageMb >= 0.8
-                    ? ` · ${"Near plan quota"}`
+                    ? ` · ${"Near your plan limit"}`
                     : ""
               }`}
             />
@@ -879,7 +879,7 @@ export default function BillingPage() {
               <p className="text-xs text-[var(--text-muted)]">
                 {summary?.paymentsVisible === false
                   ? "Payment history and invoices are visible to the workspace OWNER only."
-                  : "ETB settlement transactions via Chapa and Telebirr Direct."}
+                  : "Payments you made in Birr with Chapa or Telebirr."}
               </p>
             </div>
             <span className="text-xs text-[var(--text-muted)]">
@@ -1061,7 +1061,7 @@ export default function BillingPage() {
           ) : (
             <div className="px-6 py-8 text-center text-xs text-[var(--text-muted)]">
               {(summary?.payments?.length || 0) === 0
-                ? "No payment transactions recorded yet."
+                ? "No payments yet. Pick a plan above and pay with Chapa or Telebirr — your receipt will appear here."
                 : "No transactions match the current search or filter."}
             </div>
           )}

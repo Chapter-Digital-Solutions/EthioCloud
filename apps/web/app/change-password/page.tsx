@@ -30,14 +30,14 @@ export default function ChangePasswordPage() {
   return (
     <main className="mx-auto flex min-h-screen max-w-md flex-col justify-center px-4 py-10 text-white">
       <h1 className="text-3xl font-bold">Set a new password</h1>
-      <p className="mt-2 text-sm opacity-70">This account was seeded by the server administrator. Choose your own password before continuing, then enable two-factor authentication.</p>
+      <p className="mt-2 text-sm opacity-70">This account was created for you by the server administrator. First step: choose your own password below, then turn on two-factor sign-in for extra safety.</p>
       {done ? (
         <div className="mt-6 space-y-3 rounded-2xl border border-emerald-500/40 bg-emerald-500/10 p-5">
           <p className="font-semibold">Password changed. All other sessions were signed out.</p>
           <p className="text-sm opacity-80">Strongly recommended: enable 2FA now in Settings → Security, especially for admin accounts.</p>
           <div className="flex gap-2">
             <button className="rounded-lg bg-emerald-500 px-4 py-2 font-semibold text-black" onClick={() => router.push("/settings?tab=security")}>Enable 2FA</button>
-            <button className="rounded-lg border border-white/20 px-4 py-2" onClick={() => router.push("/dashboard")}>Continue</button>
+            <button className="rounded-lg border border-white/20 px-4 py-2" onClick={() => router.push("/dashboard")}>Go to my dashboard</button>
           </div>
         </div>
       ) : (

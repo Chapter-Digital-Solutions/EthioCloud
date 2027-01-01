@@ -109,14 +109,14 @@ export default function NewDatabase() {
     if (publicAccess && ipWhitelist.trim()) {
       const bad = ipWhitelist.split(",").map((e) => e.trim()).filter(Boolean).filter((e) => !isValidIpOrCidr(e));
       if (bad.length > 0) {
-        setError(`These whitelist entries are not valid IPs/CIDRs: ${bad.join(", ")}. Use e.g. 203.0.113.10 or 198.51.100.0/24.`);
+        setError(`These allowed addresses are not valid IPs: ${bad.join(", ")}. Use e.g. 203.0.113.10 or 198.51.100.0/24.`);
         return;
       }
     }
     if (publicAccess && !ipWhitelist.trim()) {
       if (
         !window.confirm(
-          "Public access with an empty IP whitelist denies all external IPs (attached Semay apps still connect privately). Provision anyway?",
+          "Public access with an empty IP whitelist denies all external IPs (attached Semay apps still connect privately). Create it anyway?",
         )
       ) {
         return;
@@ -140,7 +140,7 @@ export default function NewDatabase() {
       window.location.href = id ? `/databases/${id}` : "/databases";
     } catch (err: unknown) {
       setQuotaError(isQuotaOrSpendError(err));
-      setError(getApiErrorMessage(err, "Failed to provision database."));
+      setError(getApiErrorMessage(err, "Could not create the database. Try again."));
     } finally {
       setSubmitting(false);
     }
@@ -150,8 +150,8 @@ export default function NewDatabase() {
     <PageContainer>
       <div className="max-w-3xl space-y-6">
         <PageHeader
-          title="Provision database"
-          description="Select an engine, allocate compute & RAM, and configure private/public network isolation."
+          title="Create a database"
+          description="Add a database for your app. First step: pick the type (for example PostgreSQL) and size, then choose who can connect to it."
           action={
             <Link
               href="/databases"
@@ -184,7 +184,7 @@ export default function NewDatabase() {
 
           {!canMutate && (
             <div className="rounded-md border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-400">
-              Read-only VIEWER role cannot provision new databases.
+              Read-only viewers cannot create databases.
             </div>
           )}
 
@@ -340,7 +340,7 @@ export default function NewDatabase() {
                       : "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]"
                   }`}
                 >
-                  {publicAccess ? "Enabled (Public + Whitelist)" : "Disabled (Private Only)"}
+                  {publicAccess ? "On (public, allowed IPs only)" : "Disabled (Private Only)"}
                 </button>
               </div>
 
@@ -371,7 +371,7 @@ export default function NewDatabase() {
             disabled={submitting || !canMutate}
             className="w-full h-11 rounded-md semay-btn-primary inline-flex items-center justify-center gap-2 text-xs font-semibold cursor-pointer disabled:opacity-50"
           >
-            <span>{submitting ? "Provisioning..." : "Create Database"}</span>
+            <span>{submitting ? "Creating..." : "Create database"}</span>
             {!submitting && <ArrowRight className="w-4 h-4" />}
           </button>
         </form>

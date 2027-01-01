@@ -146,7 +146,7 @@ export function ProjectRuntimeLogsTab({
     return (
       <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-2">
         <h3 className="font-display text-sm font-semibold text-[var(--text-primary)]">
-          Runtime Logs &amp; Observability
+          App logs &amp; monitoring
         </h3>
         <p className="text-xs text-[var(--text-muted)]">
           Runtime logs are available to owners and developers only, because
@@ -162,7 +162,7 @@ export function ProjectRuntimeLogsTab({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h3 className="font-display text-sm font-semibold text-[var(--text-primary)]">
-            Runtime Logs &amp; Observability
+            App logs &amp; monitoring
           </h3>
           <p className="text-xs text-[var(--text-muted)]">
             Live <code className="font-mono">docker logs -f</code> WebSocket stream (
@@ -227,13 +227,13 @@ export function ProjectRuntimeLogsTab({
                 : "Paused"}
             </span>
           </button>
-          <label className="sr-only" htmlFor="log-tail">Snapshot lines</label>
+          <label className="sr-only" htmlFor="log-tail">Log lines to load</label>
           <select
             id="log-tail"
             value={tail}
             onChange={(e) => setTail(Number(e.target.value))}
             className="min-h-10 px-2 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] cursor-pointer"
-            title="Lines in the initial snapshot"
+            title="Log lines loaded at first"
           >
             <option value={150}>150 lines</option>
             <option value={500}>500 lines</option>
@@ -275,8 +275,8 @@ export function ProjectRuntimeLogsTab({
             type="button"
             onClick={() => void fetchSnapshot()}
             disabled={refreshing}
-            title="Reload snapshot"
-            aria-label="Reload log snapshot"
+            title="Reload logs"
+            aria-label="Reload logs"
             className="semay-btn-secondary min-h-10 min-w-10 px-2.5 rounded text-xs inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />

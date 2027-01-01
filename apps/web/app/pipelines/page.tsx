@@ -364,11 +364,11 @@ export default function DurablePipelinesPage() {
   }, [runs, search, statusFilter, sort]);
 
   return (
-    <ConsoleShell breadcrumb="Durable Pipelines">
+    <ConsoleShell breadcrumb="Scheduled jobs & pipelines">
       <PageContainer>
         <PageHeader
           title="Scheduled Jobs & Pipelines"
-          description="Run database backups, report exports, webhook dispatches, and app deployments — once, or on a real cron schedule (Africa/Addis_Ababa time). Jobs without a schedule run only when you queue them. Each run checkpoints after every step and retries from the failed step. Finished runs are kept for 30 days (newest 50 per workspace)."
+          description="Jobs Semay runs for you — backups, reports, messages to other services, deploys — once, or again and again on a schedule in Addis Ababa time. First step: pick a job type below. If a step fails, Semay retries from that step, not from the start. Finished runs are kept for 30 days (newest 50)."
         />
 
         {error && (
@@ -711,7 +711,7 @@ export default function DurablePipelinesPage() {
                 : runs.length > 0
                   ? "No jobs match the current search or filter."
                   : canMutate
-                    ? "No jobs yet. Choose a job type above and queue one."
+                    ? "No jobs yet. Choose a job type above and run your first job."
                     : "No jobs yet."}
             </div>
           ) : (
@@ -932,7 +932,7 @@ export default function DurablePipelinesPage() {
                       <pre className="mt-2 max-h-48 overflow-auto rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3 text-xs leading-5 text-[var(--text-secondary)] whitespace-pre-wrap">
                         {r.log?.trim()
                           ? r.log
-                          : "No log lines yet. The job is waiting in the queue."}
+                          : "No messages yet. The job is waiting its turn to run."}
                       </pre>
                     )}
                   </div>

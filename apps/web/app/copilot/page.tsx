@@ -247,7 +247,7 @@ export default function SemayCopilotPage() {
       <PageContainer>
         <PageHeader
           title={"Semay Copilot"}
-          description={"Ask about your projects, deployments, and Birr bill — answers come from your own workspace data. Deploy Doctor inside diagnoses failed deployments."}
+          description={"Ask questions about your projects, deployments and Birr bill in plain words — answers come from your own data. First step: type a question below, for example why a deploy failed."}
           action={
             <button
               type="button"

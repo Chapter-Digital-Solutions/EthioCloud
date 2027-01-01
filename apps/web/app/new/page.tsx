@@ -681,12 +681,12 @@ export default function NewProject() {
   );
 
   return (
-    <ConsoleShell breadcrumb="New Deployment">
+    <ConsoleShell breadcrumb="New project">
       <PageContainer>
         <div className="space-y-6">
           <PageHeader
             title="New project"
-            description="Import a GitHub repository or specify a Git URL to build and deploy."
+            description="Put a new app online. First step: connect your GitHub code, paste a Git link, or upload a ZIP file — Semay builds it and gives you a live web address."
           />
 
           {!canMutate && (

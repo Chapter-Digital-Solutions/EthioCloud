@@ -20,7 +20,7 @@ export function DomainsSslLedger({ domains, loading }: Props) {
         <div className="flex items-center gap-2">
           <Globe className="w-4 h-4 text-[var(--text-muted)]" />
           <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
-            Domains &amp; TLS
+            Domains &amp; SSL
           </h2>
         </div>
         <span className="flex items-center gap-3">
