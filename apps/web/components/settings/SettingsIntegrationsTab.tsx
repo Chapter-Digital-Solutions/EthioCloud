@@ -3,7 +3,6 @@
 import { useState, FormEvent } from "react";
 import { Bell, GitBranch, ExternalLink, Unlink } from "lucide-react";
 import { api, getApiErrorMessage } from "../../lib/api";
-import { useLanguage } from "../../lib/i18n";
 import type { SettingsOrg, SettingsProfile } from "./SettingsGeneralTab";
 
 const API_URL =
@@ -24,7 +23,6 @@ export function SettingsIntegrationsTab({
   activeOrg: SettingsOrg | null;
   onRefresh: () => Promise<void>;
 }) {
-  const { t } = useLanguage();
   const githubConnected = profile.linkedProviders.includes("GITHUB");
   const [disconnecting, setDisconnecting] = useState(false);
 
@@ -124,7 +122,7 @@ export function SettingsIntegrationsTab({
           <div className="flex items-center gap-2">
             <GitBranch className="w-4 h-4 text-[#10B981]" />
             <h2 className="font-display text-base font-semibold text-[var(--text-primary)]">
-              {t("settings.githubIntegration")}
+              {"GitHub Integration"}
             </h2>
           </div>
           <span
@@ -178,7 +176,7 @@ export function SettingsIntegrationsTab({
           <div className="flex items-center gap-2">
             <Bell className="w-4 h-4 text-[#10B981]" />
             <h2 className="font-display text-base font-semibold text-[var(--text-primary)]">
-              {t("settings.webhooks")}
+              {"Webhooks & Notifications"}
             </h2>
           </div>
           <p className="text-xs text-[var(--text-secondary)]">

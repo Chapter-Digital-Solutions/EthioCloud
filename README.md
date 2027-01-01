@@ -83,7 +83,7 @@ edge is control and verifiable trust:
 - **Security users can verify** — masked secrets by role, readable audit
   logs, tenant-isolated containers/networks, 2FA with replay protection,
   hashed API keys with scopes/expiry, fail-closed billing webhooks.
-- **Amharic/English console** for key flows, low-bandwidth-friendly landing.
+- **English console**, low-bandwidth-friendly landing.
 
 ## Status — read before inviting users
 

@@ -26,10 +26,8 @@ import { GlobeEdgeSection } from "../components/landing/GlobeEdgeSection";
 import { EdgeAndPricingSection } from "../components/landing/EdgeAndPricingSection";
 import { KineticHeadline, Magnetic, ScrambleLabel } from "../components/landing/KineticPrimitives";
 import { WhySemaySection } from "../components/landing/WhySemaySection";
-import { useLanguage } from "../lib/i18n";
 
 export default function Home() {
-  const { t, lang } = useLanguage();
   const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
   const [heavyMotionOk, setHeavyMotionOk] = useState(false);
 
@@ -94,7 +92,7 @@ export default function Home() {
         >
           <div className="max-w-7xl mx-auto w-full space-y-8">
             <ScrambleLabel
-              text={t("hero.eyebrow").toUpperCase()}
+              text={"Built for Ethiopian developers · Docker + Caddy + MinIO S3".toUpperCase()}
               className="text-xs uppercase tracking-[0.22em] semay-accent-text block"
             />
 
@@ -105,19 +103,15 @@ export default function Home() {
                 letterSpacing: "-0.04em",
               }}
             >
-              {lang === "am" ? (
-                t("hero.title")
-              ) : (
-                <KineticHeadline
-                  words={["One", "sky", "for", "your", "entire", "stack."]}
-                  italicWord="entire"
-                  immediate
-                />
-              )}
+              <KineticHeadline
+                words={["One", "sky", "for", "your", "entire", "stack."]}
+                italicWord="entire"
+                immediate
+              />
             </h1>
 
             <p className="text-base sm:text-xl text-[var(--text-muted)] max-w-2xl leading-relaxed">
-              {t("hero.sub")}
+              {"Push Git. Semay builds your frontend, runs Docker containers, provisions PostgreSQL, and settles in ETB — with a hard Birr spend cap so a bill can never surprise you."}
             </p>
             <p className="font-mono text-xs text-[var(--text-muted)]">
               <span className="font-serif italic text-base semay-accent-text">ሰማይ</span>
@@ -130,7 +124,7 @@ export default function Home() {
                   href="/register"
                   className="h-12 px-7 rounded-md semay-btn-primary inline-flex items-center gap-2.5 text-sm font-semibold"
                 >
-                  <span>{t("hero.deploy")}</span>
+                  <span>{"Deploy"}</span>
                   <ArrowRight className="w-4 h-4" />
                 </Link>
               </Magnetic>

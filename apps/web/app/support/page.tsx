@@ -7,7 +7,6 @@ import { PageContainer } from "../../components/console/PageContainer";
 import { PageHeader } from "../../components/console/PageHeader";
 import { api, getApiErrorMessage } from "../../lib/api";
 import { formatFullDate, formatRelativeTime } from "../../lib/format";
-import { useLanguage } from "../../lib/i18n";
 import { SUPPORT_EMAIL, supportMailto } from "../../lib/site";
 
 interface Ticket {
@@ -48,8 +47,6 @@ function statusTone(status: string) {
 }
 
 export default function HelpDeskPage() {
-  const { t, lang } = useLanguage();
-  const am = lang === "am";
   const [tickets, setTickets] = useState<Ticket[]>([]);
   const [deployments, setDeployments] = useState<DeploymentOption[]>([]);
   const [subject, setSubject] = useState("");
@@ -118,9 +115,7 @@ export default function HelpDeskPage() {
       setDeploymentId("");
       setPriority("NORMAL");
       setNotice(
-        am
-          ? "ትኬቱ ተልኳል። መልሶች እዚህ በትኬቱ ላይ ይታያሉ።"
-          : "Ticket submitted. Support replies appear on the ticket below — you can reply, resolve, or reopen it there.",
+        "Ticket submitted. Support replies appear on the ticket below — you can reply, resolve, or reopen it there.",
       );
       await load();
     } catch (err: unknown) {
@@ -149,18 +144,12 @@ export default function HelpDeskPage() {
       }
       setNotice(
         action === "reply"
-          ? am
-            ? "መልስዎ ተልኳል።"
-            : ["RESOLVED", "CLOSED"].includes(ticket.status.toUpperCase())
+          ? ["RESOLVED", "CLOSED"].includes(ticket.status.toUpperCase())
               ? "Reply sent and ticket reopened."
               : "Reply sent."
           : action === "resolve"
-            ? am
-              ? "ትኬቱ ተፈትቷል ተብሎ ምልክት ተደርጓል።"
-              : "Ticket marked resolved. Reply on it any time to reopen."
-            : am
-              ? "ትኬቱ እንደገና ተከፍቷል።"
-              : "Ticket reopened.",
+            ? "Ticket marked resolved. Reply on it any time to reopen."
+            : "Ticket reopened.",
       );
       await load();
     } catch (err: unknown) {
@@ -209,8 +198,8 @@ export default function HelpDeskPage() {
     <ConsoleShell breadcrumb="Help Desk">
       <PageContainer>
         <PageHeader
-          title={t("support.title")}
-          description={t("support.sub")}
+          title={"Help Desk"}
+          description={"Open a support ticket. Attach a deployment for faster help, then track every ticket here."}
           action={
             <button
               type="button"
@@ -218,7 +207,7 @@ export default function HelpDeskPage() {
               className="inline-flex items-center gap-1.5 h-9 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             >
               <RefreshCw className="w-3.5 h-3.5" />
-              <span>{t("common.refresh")}</span>
+              <span>{"Refresh"}</span>
             </button>
           }
         />
@@ -227,7 +216,7 @@ export default function HelpDeskPage() {
           <div role="alert" className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-400 flex flex-wrap items-center gap-3">
             <span>{error}</span>
             <button type="button" onClick={() => void load()} className="underline font-medium cursor-pointer min-h-8">
-              {t("common.retry")}
+              {"Retry"}
             </button>
           </div>
         )}
@@ -245,11 +234,11 @@ export default function HelpDeskPage() {
             className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 space-y-3"
           >
             <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
-              {t("support.newTicket")}
+              {"New ticket"}
             </h2>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label className="space-y-1 text-xs">
-                <span className="text-[var(--text-muted)]">{t("support.subject")}</span>
+                <span className="text-[var(--text-muted)]">{"Subject"}</span>
                 <input
                   type="text"
                   required
@@ -261,29 +250,29 @@ export default function HelpDeskPage() {
                 />
               </label>
               <label className="space-y-1 text-xs">
-                <span className="text-[var(--text-muted)]">{t("support.priority")}</span>
+                <span className="text-[var(--text-muted)]">{"Priority"}</span>
                 <select
                   value={priority}
                   onChange={(e) => setPriority(e.target.value)}
                   className="w-full h-9 px-2.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)]"
                 >
-                  <option value="LOW">{t("support.low")}</option>
-                  <option value="NORMAL">{t("support.normal")}</option>
-                  <option value="HIGH">{t("support.high")}</option>
-                  <option value="URGENT">{t("support.urgent")}</option>
+                  <option value="LOW">{"Low"}</option>
+                  <option value="NORMAL">{"Normal"}</option>
+                  <option value="HIGH">{"High"}</option>
+                  <option value="URGENT">{"Urgent"}</option>
                 </select>
               </label>
             </div>
             <label className="space-y-1 text-xs block">
               <span className="text-[var(--text-muted)]">
-                {t("support.relatedDeployment")}
+                {"Related deployment (optional)"}
               </span>
               <select
                 value={deploymentId}
                 onChange={(e) => setDeploymentId(e.target.value)}
                 className="w-full h-9 px-2.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)]"
               >
-                <option value="">{t("support.noDeployment")}</option>
+                <option value="">{"No deployment"}</option>
                 {deployments.map((d) => (
                   <option key={d.id} value={d.id}>
                     {d.project?.name || "Project"} · {d.status}
@@ -294,7 +283,7 @@ export default function HelpDeskPage() {
               </select>
             </label>
             <label className="space-y-1 text-xs block">
-              <span className="text-[var(--text-muted)]">{t("support.describe")}</span>
+              <span className="text-[var(--text-muted)]">{"Describe the issue"}</span>
               <textarea
                 required
                 rows={4}
@@ -307,7 +296,7 @@ export default function HelpDeskPage() {
             </label>
             <div className="flex items-center justify-between gap-2">
               <span className="text-[12px] text-[var(--text-muted)]">
-                {description.length}/4000 {t("support.characters")}
+                {description.length}/4000 {"characters"}
               </span>
               <button
                 type="submit"
@@ -315,45 +304,43 @@ export default function HelpDeskPage() {
                 className="inline-flex items-center gap-1.5 h-9 px-4 rounded semay-btn-primary text-xs font-semibold disabled:opacity-50"
               >
                 <Send className="w-3.5 h-3.5" />
-                <span>{submitting ? t("support.submitting") : t("support.submit")}</span>
+                <span>{submitting ? "Submitting…" : "Submit Ticket"}</span>
               </button>
             </div>
           </form>
 
           <aside className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 space-y-3 text-xs">
             <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
-              {t("support.yourTickets")}
+              {"Your tickets"}
             </h2>
             <div className="grid grid-cols-3 gap-2 text-center">
               <div className="rounded bg-[var(--bg-canvas)] py-2">
                 <p className="font-mono text-lg font-semibold text-[var(--text-primary)]">
                   {counts.total}
                 </p>
-                <p className="text-[12px] text-[var(--text-muted)]">{t("support.total")}</p>
+                <p className="text-[12px] text-[var(--text-muted)]">{"Total"}</p>
               </div>
               <div className="rounded bg-[var(--bg-canvas)] py-2">
                 <p className="font-mono text-lg font-semibold text-amber-400">
                   {counts.open}
                 </p>
-                <p className="text-[12px] text-[var(--text-muted)]">{t("support.open")}</p>
+                <p className="text-[12px] text-[var(--text-muted)]">{"Open"}</p>
               </div>
               <div className="rounded bg-[var(--bg-canvas)] py-2">
                 <p className="font-mono text-lg font-semibold text-rose-400">
                   {counts.urgent}
                 </p>
-                <p className="text-[12px] text-[var(--text-muted)]">{t("support.urgent")}</p>
+                <p className="text-[12px] text-[var(--text-muted)]">{"Urgent"}</p>
               </div>
             </div>
             <p className="text-[12px] text-[var(--text-muted)] leading-relaxed">
-              {t("support.storedNote")}
+              {"Tickets are stored in your workspace. A support member reads them from the admin side, and their reply appears on the ticket here."}
             </p>
             <p className="text-[12px] text-[var(--text-muted)] leading-relaxed">
-              {am
-                ? "የተረጋገጠ የምላሽ ጊዜ (SLA) የለም — ቅድሚያ ለቅደም ተከተል ብቻ ነው፣ አስቸኳይ ማለት ወዲያውኑ ይመለሳል ማለት አይደለም። ትኬቶች ለእርስዎ ብቻ ይታያሉ፣ ለቡድን አባላት አይደሉም። ፋይል ማያያዝ ገና የለም፦ የስህተት ጽሑፍን እዚህ ይለጥፉ፣ ወይም ፋይሎችን በኢሜይል ይላኩ።"
-                : "No guaranteed response time (no SLA yet) — priority only sets triage order, and Urgent does not page anyone. Tickets are private to you, not visible to workspace members. File attachments are not supported yet: paste error text here, or email files to support."}
+              {"No guaranteed response time (no SLA yet) — priority only sets triage order, and Urgent does not page anyone. Tickets are private to you, not visible to workspace members. File attachments are not supported yet: paste error text here, or email files to support."}
             </p>
             <div className="border-t border-[var(--border-hairline)] pt-3 space-y-1.5">
-              <p className="font-medium text-[var(--text-primary)]">{t("support.preferEmail")}</p>
+              <p className="font-medium text-[var(--text-primary)]">{"Prefer email?"}</p>
               <a
                 href={supportMailto("Semay support")}
                 className="inline-flex min-h-10 items-center gap-1.5 break-all font-mono text-[12px] text-[#10B981] hover:underline"
@@ -362,7 +349,7 @@ export default function HelpDeskPage() {
                 {SUPPORT_EMAIL}
               </a>
               <p className="text-[12px] text-[var(--text-muted)] leading-relaxed">
-                {t("support.emailSafety")}
+                {"Include your workspace name and the error text you saw — never send passwords, API keys, or database credentials by email."}
               </p>
             </div>
           </aside>
@@ -373,8 +360,8 @@ export default function HelpDeskPage() {
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder={t("support.searchTickets")}
-            aria-label={t("support.searchTickets")}
+            placeholder={"Search tickets by subject or description…"}
+            aria-label={"Search tickets by subject or description…"}
             className="h-9 min-w-[200px] flex-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-xs text-[var(--text-primary)]"
           />
           <select
@@ -383,9 +370,9 @@ export default function HelpDeskPage() {
             aria-label="Sort tickets"
             className="h-9 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)]"
           >
-            <option value="newest">{t("common.sortNewest")}</option>
-            <option value="oldest">{t("common.sortOldest")}</option>
-            <option value="priority">{t("support.priority")}</option>
+            <option value="newest">{"Newest first"}</option>
+            <option value="oldest">{"Oldest first"}</option>
+            <option value="priority">{"Priority"}</option>
           </select>
           <button
             type="button"
@@ -396,7 +383,7 @@ export default function HelpDeskPage() {
                 : "border-[var(--border-hairline)] text-[var(--text-muted)]"
             }`}
           >
-            {t("common.all")} ({tickets.length})
+            {"All"} ({tickets.length})
           </button>
           {statuses.map((s) => (
             <button
@@ -417,15 +404,15 @@ export default function HelpDeskPage() {
         <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] divide-y divide-[var(--border-hairline)]">
           {loading ? (
             <p className="p-10 text-center text-xs text-[var(--text-muted)]">
-              {t("support.loading")}
+              {"Loading support tickets…"}
             </p>
           ) : filtered.length === 0 ? (
             <div className="p-10 text-center text-xs text-[var(--text-muted)]">
               <LifeBuoy className="w-6 h-6 mx-auto mb-2" />
               <p>
                 {tickets.length === 0
-                  ? t("support.noTickets")
-                  : t("support.noTicketsMatch")}
+                  ? "No support tickets opened yet."
+                  : "No tickets match the current search or filter."}
               </p>
             </div>
           ) : (
@@ -471,7 +458,7 @@ export default function HelpDeskPage() {
                       }
                     >
                       <p className={`font-medium ${msg.author === "support" ? "text-[#10B981]" : "text-[var(--text-primary)]"}`}>
-                        {msg.author === "support" ? t("support.resolution") : am ? "እርስዎ" : "You"}
+                        {msg.author === "support" ? "Support reply" : "You"}
                         {msg.at ? (
                           <span className="ml-2 font-mono text-[12px] font-normal text-[var(--text-muted)]">
                             {formatRelativeTime(msg.at)}
@@ -494,14 +481,10 @@ export default function HelpDeskPage() {
                     }
                     placeholder={
                       ["RESOLVED", "CLOSED"].includes(ticket.status.toUpperCase())
-                        ? am
-                          ? "መልስ ይጻፉ — ትኬቱ እንደገና ይከፈታል…"
-                          : "Reply — this reopens the ticket…"
-                        : am
-                          ? "ተጨማሪ መረጃ ይጨምሩ…"
-                          : "Add more detail or reply to support…"
+                        ? "Reply — this reopens the ticket…"
+                        : "Add more detail or reply to support…"
                     }
-                    aria-label={am ? "ለዚህ ትኬት መልስ" : "Reply to this ticket"}
+                    aria-label={"Reply to this ticket"}
                     className="w-full p-2.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)]"
                   />
                   <div className="flex flex-wrap gap-2">
@@ -512,7 +495,7 @@ export default function HelpDeskPage() {
                       className="inline-flex min-h-9 items-center gap-1.5 rounded semay-btn-primary px-3 text-xs font-semibold disabled:opacity-50 cursor-pointer"
                     >
                       <Send className="w-3.5 h-3.5" />
-                      {am ? "መልስ ላክ" : "Send reply"}
+                      {"Send reply"}
                     </button>
                     {["RESOLVED", "CLOSED"].includes(ticket.status.toUpperCase()) ? (
                       <button
@@ -521,7 +504,7 @@ export default function HelpDeskPage() {
                         onClick={() => void ticketAction(ticket, "reopen")}
                         className="min-h-9 rounded border border-[var(--border-hairline)] px-3 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50 cursor-pointer"
                       >
-                        {am ? "እንደገና ክፈት" : "Reopen"}
+                        {"Reopen"}
                       </button>
                     ) : (
                       <button
@@ -530,7 +513,7 @@ export default function HelpDeskPage() {
                         onClick={() => void ticketAction(ticket, "resolve")}
                         className="min-h-9 rounded border border-emerald-500/40 bg-emerald-500/10 px-3 text-xs text-emerald-400 disabled:opacity-50 cursor-pointer"
                       >
-                        {am ? "ተፈትቷል ምልክት አድርግ" : "Mark resolved"}
+                        {"Mark resolved"}
                       </button>
                     )}
                   </div>
@@ -539,7 +522,7 @@ export default function HelpDeskPage() {
                   {ticket.deploymentId ? `Deployment: ${ticket.deploymentId} · ` : ""}
                   {formatRelativeTime(ticket.createdAt)}
                   {ticket.updatedAt && ticket.updatedAt !== ticket.createdAt
-                    ? ` · ${t("support.updated")} ${formatRelativeTime(ticket.updatedAt)} (${formatFullDate(ticket.updatedAt)})`
+                    ? ` · ${"Updated"} ${formatRelativeTime(ticket.updatedAt)} (${formatFullDate(ticket.updatedAt)})`
                     : ""}
                 </p>
               </div>

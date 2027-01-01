@@ -3,7 +3,6 @@
 import { useState, FormEvent } from "react";
 import { Check, Copy, Mail, RefreshCw, Trash2, UserPlus, Users } from "lucide-react";
 import { api, getApiErrorMessage } from "../../lib/api";
-import { useLanguage } from "../../lib/i18n";
 import { formatRelativeTime } from "../../lib/format";
 import type { SettingsOrg } from "./SettingsGeneralTab";
 
@@ -37,7 +36,6 @@ export function SettingsTeamTab({
   invitations: PendingInvite[];
   onRefresh: () => Promise<void>;
 }) {
-  const { t } = useLanguage();
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState<"DEVELOPER" | "VIEWER">(
     "DEVELOPER",
@@ -209,7 +207,7 @@ export function SettingsTeamTab({
           <div className="flex items-center gap-2">
             <UserPlus className="w-4 h-4 text-[#10B981]" />
             <h2 className="font-display text-base font-semibold text-[var(--text-primary)]">
-              {t("settings.inviteMember")}
+              {"Invite Team Member"}
             </h2>
           </div>
 
@@ -250,7 +248,7 @@ export function SettingsTeamTab({
         </section>
       )}
 
-      {/* {t("settings.pendingInvitations")} */}
+      {/* {"Pending Invitations"} */}
       {invitations.length > 0 && (
         <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-3">
           <div className="flex items-center gap-2">
@@ -317,7 +315,7 @@ export function SettingsTeamTab({
         <div className="flex items-center gap-2">
           <Users className="w-4 h-4 text-[#10B981]" />
           <h2 className="font-display text-base font-semibold text-[var(--text-primary)]">
-            {t("settings.activeMembers")} ({members.length})
+            {"Active Members"} ({members.length})
           </h2>
         </div>
 

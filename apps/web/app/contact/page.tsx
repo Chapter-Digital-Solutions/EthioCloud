@@ -76,7 +76,7 @@ export default function Contact() {
             <span className="font-serif italic font-normal semay-accent-text">help?</span>
           </h1>
           <p className="mt-5 text-base sm:text-lg text-[var(--text-muted)] max-w-2xl leading-relaxed">
-            Send a message in English or አማርኛ and we will reply by email.
+            Send a message and we will reply by email.
             Billing question, deploy stuck, Spend Guard confusion — include
             your workspace name and what you expected to happen.
           </p>
@@ -105,9 +105,9 @@ export default function Contact() {
               </div>
               <div className="border-b border-[var(--border-hairline)] py-5 space-y-1.5">
                 <p className="uppercase tracking-wider text-[var(--text-muted)]">Languages</p>
-                <p className="text-sm text-[var(--text-primary)]">English · አማርኛ</p>
+                <p className="text-sm text-[var(--text-primary)]">English</p>
                 <p className="text-[var(--text-muted)] leading-relaxed">
-                  Write in whichever is easier; we reply in the same language.
+                  Support is in English; we reply by email.
                 </p>
               </div>
             </div>

@@ -8,7 +8,6 @@ import {
 import "./globals.css";
 import { LayoutShell } from "../components/LayoutShell";
 import { ThemeProvider } from "../components/ThemeProvider";
-import { LanguageProvider } from "../lib/i18n";
 
 const inter = Inter({
   subsets: ["latin"],
@@ -41,7 +40,7 @@ const jetbrainsMono = JetBrains_Mono({
 
 export const metadata: Metadata = {
   title: "Semay — Full-Stack Cloud Platform",
-  description: "Deploy frontends, Dockerized backends, managed databases, and S3 storage with ETB billing and a hard Birr spend cap. አማርኛም ይገኛል።",
+  description: "Deploy frontends, Dockerized backends, managed databases, and S3 storage with ETB billing and a hard Birr spend cap.",
 };
 
 export default function RootLayout({
@@ -64,9 +63,7 @@ export default function RootLayout({
       </head>
       <body className="antialiased min-h-screen flex flex-col selection:bg-[#10B981] selection:text-[#070709]">
         <ThemeProvider>
-          <LanguageProvider>
-            <LayoutShell>{children}</LayoutShell>
-          </LanguageProvider>
+          <LayoutShell>{children}</LayoutShell>
         </ThemeProvider>
       </body>
     </html>

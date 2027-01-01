@@ -6,13 +6,11 @@ import { useState, useEffect } from "react";
 import { SemayLogo } from "./SemayLogo";
 import { Sun, Moon, ArrowRight, Menu, X } from "lucide-react";
 import { useTheme } from "./ThemeProvider";
-import { LanguageToggle, useLanguage } from "../lib/i18n";
 
 export function Navbar() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   const { theme, toggleTheme } = useTheme();
-  const { t } = useLanguage();
   const pathname = usePathname();
 
   // Re-check the session hint on navigation, tab focus, and cross-tab
@@ -59,31 +57,30 @@ export function Navbar() {
             href="/#ch-simulator"
             className="inline-flex min-h-10 items-center text-xs font-mono uppercase tracking-wider text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors semay-focusable"
           >
-            {t("nav.simulator")}
+            {"Deploy illustration"}
           </Link>
           <Link
             href="/#ch-tour"
             className="inline-flex min-h-10 items-center text-xs font-mono uppercase tracking-wider text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors semay-focusable"
           >
-            {t("nav.platform")}
+            {"Platform"}
           </Link>
           <Link
             href="/#ch-why"
             className="inline-flex min-h-10 items-center text-xs font-mono uppercase tracking-wider text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors semay-focusable"
           >
-            {t("nav.why")}
+            {"Why Semay"}
           </Link>
           <Link
             href="/#ch-pricing"
             className="inline-flex min-h-10 items-center text-xs font-mono uppercase tracking-wider text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors semay-focusable"
           >
-            {t("nav.pricing")}
+            {"Pricing"}
           </Link>
         </nav>
 
         {/* Right: Dark/Light Toggle + Start Deploying */}
         <div className="hidden md:flex items-center gap-2.5">
-          <LanguageToggle className="semay-lang-toggle" />
           <button
             type="button"
             onClick={toggleTheme}
@@ -99,7 +96,7 @@ export function Navbar() {
               href="/login"
               className="h-10 px-3.5 rounded-md semay-btn-secondary inline-flex items-center text-xs font-mono text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             >
-              {t("nav.login")}
+              {"Log in"}
             </Link>
           )}
 
@@ -107,7 +104,7 @@ export function Navbar() {
             href={isLoggedIn ? "/dashboard" : "/register"}
             className="h-10 px-4 rounded-md semay-btn-primary inline-flex items-center gap-1.5 text-xs font-semibold"
           >
-            <span>{t("nav.start")}</span>
+            <span>{"Start Deploying"}</span>
             <ArrowRight className="w-4 h-4" />
           </Link>
         </div>
@@ -115,7 +112,6 @@ export function Navbar() {
         {/* Mobile Controls */}
         <div className="md:hidden flex items-center gap-2">
           <span className="hidden min-[420px]:inline-flex">
-            <LanguageToggle className="semay-lang-toggle" />
           </span>
           <button
             type="button"
@@ -147,28 +143,28 @@ export function Navbar() {
             onClick={() => setMobileOpen(false)}
             className="flex min-h-11 items-center px-2 text-xs font-mono uppercase tracking-wider text-[var(--text-muted)] semay-focusable"
           >
-            {t("nav.simulator")}
+            {"Deploy illustration"}
           </Link>
           <Link
             href="/#ch-tour"
             onClick={() => setMobileOpen(false)}
             className="flex min-h-11 items-center px-2 text-xs font-mono uppercase tracking-wider text-[var(--text-muted)] semay-focusable"
           >
-            {t("nav.platform")}
+            {"Platform"}
           </Link>
           <Link
             href="/#ch-why"
             onClick={() => setMobileOpen(false)}
             className="flex min-h-11 items-center px-2 text-xs font-mono uppercase tracking-wider text-[var(--text-muted)] semay-focusable"
           >
-            {t("nav.why")}
+            {"Why Semay"}
           </Link>
           <Link
             href="/#ch-pricing"
             onClick={() => setMobileOpen(false)}
             className="flex min-h-11 items-center px-2 text-xs font-mono uppercase tracking-wider text-[var(--text-muted)] semay-focusable"
           >
-            {t("nav.pricing")}
+            {"Pricing"}
           </Link>
           <Link
             href="/about"
@@ -186,7 +182,6 @@ export function Navbar() {
           </Link>
           <div className="flex min-h-11 items-center justify-between px-2 min-[420px]:hidden">
             <span className="text-xs font-mono uppercase tracking-wider text-[var(--text-muted)]">Language</span>
-            <LanguageToggle className="semay-lang-toggle" />
           </div>
           <div className="pt-3 pb-1 px-2 border-t border-[var(--border-hairline)] flex items-center gap-2">
             {!isLoggedIn && (
@@ -195,7 +190,7 @@ export function Navbar() {
                 onClick={() => setMobileOpen(false)}
                 className="flex-1 h-11 rounded-md semay-btn-secondary flex items-center justify-center text-xs font-mono"
               >
-                {t("nav.login")}
+                {"Log in"}
               </Link>
             )}
             <Link
@@ -203,7 +198,7 @@ export function Navbar() {
               onClick={() => setMobileOpen(false)}
               className="flex-1 h-11 rounded-md semay-btn-primary flex items-center justify-center text-xs font-semibold"
             >
-              {t("nav.start")} &rarr;
+              {"Start Deploying"} &rarr;
             </Link>
           </div>
         </nav>

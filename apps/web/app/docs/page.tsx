@@ -27,7 +27,7 @@ const sections = [
   },
   {
     title: "Semay Copilot",
-    body: "Ask in English or Amharic: “Why did my deploy fail?”, “How much will I pay this month?” Copilot answers from your real projects, logs and bill, labels where each answer came from, and never changes anything without your confirmation.",
+    body: "Ask: “Why did my deploy fail?”, “How much will I pay this month?” Copilot answers from your real projects, logs and bill, labels where each answer came from, and never changes anything without your confirmation.",
   },
   {
     title: "MCP for AI agents",

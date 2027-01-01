@@ -71,7 +71,7 @@ export function GlobeEdgeSection() {
             </div>
             <div className="flex items-center gap-2 text-[var(--text-primary)]">
               <Check className="w-4 h-4 semay-accent-text shrink-0" />
-              <span>Semay: Chapa &amp; Telebirr ETB, Birr spend cap, አማርኛ</span>
+              <span>Semay: Chapa &amp; Telebirr ETB, Birr spend cap</span>
             </div>
           </div>
         </div>

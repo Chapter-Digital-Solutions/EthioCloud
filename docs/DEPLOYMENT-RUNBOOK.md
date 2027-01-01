@@ -53,7 +53,7 @@ Semay is single-server today: no uptime/latency promise until proven.
       drill on a scratch host, checksum verified. Schedule the copy (cron).
 - [ ] Error tracking/alerting wired (operator choice) and a test alert fires.
 - [ ] Support mailbox is `atoradepuda694@gmail.com` for now (Tsedenia's Gmail, set in product + `SUPPORT_EMAIL`); send a test contact-form message and confirm it arrives. Move to a branded mailbox later.
-- [ ] Native-speaker review of Amharic strings; lawyer review of Privacy/Terms.
+- [ ] Lawyer review of Privacy/Terms.
 
 ## 5. Operate
 - Rotate secrets with `ENCRYPTION_KEY_PREVIOUS` during transition.

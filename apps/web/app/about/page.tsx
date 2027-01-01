@@ -5,7 +5,7 @@ import { SUPPORT_EMAIL, SUPPORT_MAILTO } from "../../lib/site";
 const values = [
   {
     title: "Local first",
-    desc: "We solve problems Ethiopian developers face every day: paying in Birr without a USD card, capping spend before it surprises you, and working in Amharic or English.",
+    desc: "We solve problems Ethiopian developers face every day: paying in Birr without a USD card and capping spend before it surprises you.",
   },
   {
     title: "Simple tools",

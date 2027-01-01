@@ -6,8 +6,8 @@ import { ScrambleLabel } from "./KineticPrimitives";
 
 /**
  * Honest positioning. Every row is a feature implemented in this codebase
- * (billing/spend-guard API, audit logs, secret masking, Amharic toggle,
- * reduced-motion/low-bandwidth landing). No competitor is named or shamed,
+ * (billing/spend-guard API, audit logs, secret masking, Copilot/Deploy
+ * Doctor, reduced-motion/low-bandwidth landing). No competitor is named or shamed,
  * and no customer/uptime/latency figure is claimed.
  */
 const ROWS = [
@@ -24,8 +24,8 @@ const ROWS = [
     desc: "Secrets are masked by default and only revealed on explicit action, destructive actions ask you to confirm, and workspace activity is recorded in audit logs you can read in the console.",
   },
   {
-    title: "Amharic-first key flows",
-    desc: "Switch the landing page, sign-in, dashboard, and billing — including the Spend Guard — between English and አማርኛ. Your choice is remembered on this device.",
+    title: "Copilot that answers from your data",
+    desc: "Ask about your bill, your projects, or a failed deployment. Copilot answers from your own workspace data, labels where each answer came from, and Deploy Doctor diagnoses failed deploys — it never invents numbers.",
   },
   {
     title: "Built for real Ethiopian connections",

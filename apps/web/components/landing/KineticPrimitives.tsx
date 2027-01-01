@@ -18,7 +18,7 @@ export function ScrambleLabel({
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const runScramble = () => {
-    // No scramble for reduced-motion users or non-Latin (e.g. Amharic) labels.
+    // No scramble for reduced-motion users or non-Latin labels.
     if (
       window.matchMedia("(prefers-reduced-motion: reduce)").matches ||
       /[^\x00-\x7F]/.test(text)

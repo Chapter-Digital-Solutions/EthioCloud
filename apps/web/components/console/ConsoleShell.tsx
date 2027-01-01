@@ -54,7 +54,6 @@ import { useOrgRole } from "../../hooks/useOrgRole";
 import { useAuthStore } from "../../store/useAuthStore";
 import { SemayLogo } from "../SemayLogo";
 import { api, getApiErrorMessage } from "../../lib/api";
-import { LanguageToggle } from "../../lib/i18n";
 import { CommandPalette, type CommandItem } from "./CommandPalette";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "/api/v1";
@@ -912,7 +911,6 @@ export function ConsoleShell({
             </button>
 
             <span className="hidden md:inline-flex">
-              <LanguageToggle className="semay-lang-toggle" />
             </span>
 
             {isViewer && (
@@ -1049,7 +1047,6 @@ export function ConsoleShell({
                     </Link>
                     <div className="flex min-h-10 items-center justify-between gap-2.5 px-4 md:hidden">
                       <span className="text-[13px] text-[var(--text-primary)]">Language</span>
-                      <LanguageToggle className="semay-lang-toggle" />
                     </div>
                   </div>
 

@@ -46,7 +46,6 @@ import { SecurityScanService } from './security-scan.service';
 import {
   detectCopilotIntent,
   groundedAnswer,
-  isAmharic,
   type CopilotContext,
 } from './copilot-chat.util';
 import { GeminiClientError } from './gemini-client.util';
@@ -1292,7 +1291,6 @@ export class PlatformService implements OnModuleInit, OnModuleDestroy {
       'Copilot messages',
     );
     const message = redactSecrets(raw);
-    const am = isAmharic(raw);
     const canMutate = orgRole === 'OWNER' || orgRole === 'DEVELOPER';
     const ctx = await this.copilotContext(userId, organizationId, orgRole);
 
@@ -1309,7 +1307,7 @@ export class PlatformService implements OnModuleInit, OnModuleDestroy {
         title: `Copilot chat answered (${answer.kind}${answer.provider ? `, ${answer.provider}${answer.fallbackUsed ? ', fallback' : ''}` : ''})`,
         subtitle: ctx.workspaceName || 'Personal workspace',
       });
-      return { ...answer, language: am ? 'am' : 'en' };
+      return { ...answer, language: 'en' };
     };
 
     // Deploy Doctor: explicit action or natural-language failure question.
@@ -1325,9 +1323,7 @@ export class PlatformService implements OnModuleInit, OnModuleDestroy {
           : failed[0]);
       if (!target) {
         return finish({
-          text: am
-            ? 'በዚህ የስራ ቦታ ውስጥ የወደቀ ማሰማራት አላገኘሁም። ማሰማራቱ ከወደቀ በኋላ እዚህ ይታያል።'
-            : 'I found no failed deployment in this workspace. When one fails, it will appear here and I can diagnose it.',
+          text: 'I found no failed deployment in this workspace. When one fails, it will appear here and I can diagnose it.',
           kind: 'data',
           sources: [{ label: 'Deployments', href: '/deployments' }],
           actions: [{ type: 'link', label: 'View deployments', href: '/deployments' }],
@@ -1335,9 +1331,7 @@ export class PlatformService implements OnModuleInit, OnModuleDestroy {
       }
       if (!canMutate) {
         return finish({
-          text: am
-            ? `የቅርብ ጊዜ ውድቀት: **${target.projectName}** (${target.status})። ዝርዝር ምርመራ እና የግንባታ ምዝግብ ማስታወሻዎች ለ OWNER/DEVELOPER ብቻ ናቸው።`
-            : `Latest failure: **${target.projectName}** (${target.status}). Detailed diagnosis and build logs are OWNER/DEVELOPER only, so I cannot show them to a read-only viewer.`,
+          text: `Latest failure: **${target.projectName}** (${target.status}). Detailed diagnosis and build logs are OWNER/DEVELOPER only, so I cannot show them to a read-only viewer.`,
           kind: 'data',
           sources: [{ label: target.projectName, href: `/projects/${target.projectId}` }],
           actions: [{ type: 'link', label: 'Open project', href: `/projects/${target.projectId}` }],
@@ -1346,9 +1340,7 @@ export class PlatformService implements OnModuleInit, OnModuleDestroy {
       const diag = await this.diagnoseFailure(userId, organizationId, target.id);
       const aiKind = diag.provider === 'heuristic-fallback' ? 'heuristic' : 'diagnosis';
       return finish({
-        text: am
-          ? `**Deploy Doctor — ${diag.projectName}**\nምክንያት: ${diag.rootCause}\nመፍትሄ: ${diag.suggestedFix}${diag.note ? `\n(${diag.note})` : ''}`
-          : `**Deploy Doctor — ${diag.projectName}**\nRoot cause: ${diag.rootCause}\nSuggested fix: ${diag.suggestedFix}${diag.note ? `\n(${diag.note})` : ''}`,
+        text: `**Deploy Doctor — ${diag.projectName}**\nRoot cause: ${diag.rootCause}\nSuggested fix: ${diag.suggestedFix}${diag.note ? `\n(${diag.note})` : ''}`,
         kind: aiKind,
         sources: [
           { label: diag.projectName, href: `/projects/${target.projectId}`, detail: target.status },
@@ -1367,7 +1359,7 @@ export class PlatformService implements OnModuleInit, OnModuleDestroy {
       });
     }
 
-    const grounded = groundedAnswer(intent, ctx, am, canMutate);
+    const grounded = groundedAnswer(intent, ctx, canMutate);
     if (grounded) {
       return finish({ text: grounded.text, kind: 'data', sources: grounded.sources, actions: grounded.actions });
     }
@@ -1380,9 +1372,7 @@ export class PlatformService implements OnModuleInit, OnModuleDestroy {
       userId,
     );
 
-    const fallbackText = am
-      ? `ይህን በ AI መመለስ አልችልም (${aiBlockReason || 'AI አይገኝም'})። ነገር ግን ከእርስዎ መረጃ በቀጥታ መመለስ እችላለሁ — ይጠይቁኝ: "ምን ያህል እከፍላለሁ?"፣ "ማሰማራቴ ለምን ወድቋል?"፣ "ዳታቤዜን እንዴት እገናኛለሁ?" ወይም "ፕሮጀክቶቼ ምንድናቸው?"`
-      : `I cannot answer that with AI right now (${aiBlockReason || 'AI unavailable'}). I can still answer directly from your workspace data — ask me "How much will I pay?", "Why did my deploy fail?", "How do I connect my database?", or "What projects do I have?"`;
+    const fallbackText = `I cannot answer that with AI right now (${aiBlockReason || 'AI unavailable'}). I can still answer directly from your workspace data — ask me "How much will I pay?", "Why did my deploy fail?", "How do I connect my database?", or "What projects do I have?"`;
     if (aiBlockReason) {
       return finish({
         text: fallbackText,
@@ -1409,7 +1399,7 @@ export class PlatformService implements OnModuleInit, OnModuleDestroy {
           'You are Semay Copilot, assistant inside Semay, a PaaS for Ethiopian developers (frontend + backend deployment, ETB billing via Chapa/Telebirr, Birr Spend Guard).',
           'Answer ONLY from the workspace context JSON provided and general Semay usage knowledge. Never invent numbers, URLs, statuses, prices, or features. If the context does not contain the answer, say so plainly.',
           'Never reveal or guess secrets, passwords, connection strings, or API keys. Never claim you changed anything; suggest actions the user can confirm.',
-          am ? 'Reply in Amharic.' : 'Reply in the language the user wrote in (English or Amharic).',
+          'Reply in the language the user wrote in.',
           'Be concise. Use short paragraphs or bullet lists.',
         ].join(' '),
         prompt: [

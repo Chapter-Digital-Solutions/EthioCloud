@@ -1,6 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { PlatformService } from './platform.service';
-import { detectCopilotIntent, isAmharic } from './copilot-chat.util';
+import { detectCopilotIntent } from './copilot-chat.util';
 
 /**
  * Grounded Copilot chat: answers come from workspace data only, history is
@@ -127,14 +127,16 @@ describe('Copilot chat (grounded, Deploy Doctor inside)', () => {
     process.env = originalEnv;
   });
 
-  it('routes intents in English and Amharic', () => {
+  it('routes intents from English keywords', () => {
     expect(detectCopilotIntent('How much will I pay this month?')).toBe('billing');
     expect(detectCopilotIntent('Why did my deploy fail?')).toBe('diagnose');
     expect(detectCopilotIntent('How do I connect my database?')).toBe('database');
-    expect(detectCopilotIntent('በዚህ ወር ምን ያህል እከፍላለሁ?')).toBe('billing');
-    expect(detectCopilotIntent('ማሰማራቴ ለምን ወድቋል?')).toBe('diagnose');
-    expect(isAmharic('ሰላም')).toBe(true);
-    expect(isAmharic('hello')).toBe(false);
+    expect(detectCopilotIntent('Where are my storage buckets?')).toBe('storage');
+    expect(detectCopilotIntent('How do I add a custom domain with SSL?')).toBe('domain');
+    expect(detectCopilotIntent('How do I deploy a backend API?')).toBe('deploy-how');
+    expect(detectCopilotIntent('I need to contact support')).toBe('support');
+    expect(detectCopilotIntent('Show my projects')).toBe('projects');
+    expect(detectCopilotIntent('hello there')).toBe('general');
   });
 
   it('answers billing from real plan + Spend Guard data, with sources', async () => {
@@ -150,14 +152,15 @@ describe('Copilot chat (grounded, Deploy Doctor inside)', () => {
     expect(res.sources[0].href).toBe('/billing');
   });
 
-  it('answers billing in Amharic when asked in Amharic', async () => {
+  it('answers support in English with a Help Desk link', async () => {
     const { svc } = makeService();
     const res = await svc.chatCopilot('user-1', 'org-1', 'OWNER', {
-      message: 'በዚህ ወር ምን ያህል እከፍላለሁ?',
+      message: 'I need to contact a human in support',
     });
-    expect(res.language).toBe('am');
-    expect(res.text).toContain('እቅድ');
-    expect(res.text).toContain('2,500 ETB');
+    expect(res.language).toBe('en');
+    expect(res.text).toContain('Help Desk');
+    expect(res.sources[0].href).toBe('/support');
+    expect(res.actions[0].label).toBe('Open Help Desk');
   });
 
   it('database answer lists real databases and never secrets', async () => {

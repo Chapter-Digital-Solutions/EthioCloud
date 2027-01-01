@@ -8,11 +8,9 @@ import { PageHeader } from "../../components/console/PageHeader";
 import { EmptyState } from "../../components/console/EmptyState";
 import { api, getApiErrorMessage } from "../../lib/api";
 import { useOrgRole } from "../../hooks/useOrgRole";
-import { useLanguage } from "../../lib/i18n";
 import { formatRelativeTime } from "../../lib/format";
 
 export default function TeamsPage() {
-  const { t } = useLanguage();
   const { isOwner, role: myRole } = useOrgRole();
   const [orgs, setOrgs] = useState<Array<{ id: string; name: string; role: string }>>([]);
   const [activeOrgId, setActiveOrgId] = useState("");
@@ -262,7 +260,7 @@ export default function TeamsPage() {
     }
   };
 
-  const memberCountLabel = `${members.length} ${members.length === 1 ? t("teams.member") : t("teams.membersPlural")}`;
+  const memberCountLabel = `${members.length} ${members.length === 1 ? "member" : "members"}`;
   const visibleMembers = useMemo(() => {
     const q = memberSearch.trim().toLowerCase();
     const rows = members.filter(
@@ -285,11 +283,11 @@ export default function TeamsPage() {
   return (
     <ConsoleShell breadcrumb="Teams">
       <PageContainer>
-        <PageHeader title={t("teams.title")} description={t("teams.sub")} />
+        <PageHeader title={"Teams & Roles"} description={"Invite developers and read-only viewers to collaborate on your workspace."} />
 
         {!loading && !isOwner && members.length > 0 && (
           <p className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-3 text-xs text-[var(--text-muted)]">
-            {t("teams.ownerOnlyNote")}
+            {"Only the workspace owner can invite members, change roles, or remove people. You can see who is in this workspace."}
           </p>
         )}
 
@@ -305,7 +303,7 @@ export default function TeamsPage() {
             <span>{err}</span>
             {loadFailed && (
               <button type="button" onClick={() => void loadTeams()} className="underline font-medium cursor-pointer min-h-8">
-                {t("common.retry")}
+                {"Retry"}
               </button>
             )}
           </div>
@@ -317,11 +315,11 @@ export default function TeamsPage() {
             <div className="flex items-center gap-2">
               <Users className="w-4 h-4 text-[var(--text-muted)]" />
               <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
-                {t("teams.members")} ({activeOrgName})
+                {"Members"} ({activeOrgName})
               </h2>
             </div>
             <p className="text-xs text-[var(--text-muted)]">
-              {memberCountLabel} {t("teams.inWorkspace")}
+              {memberCountLabel} {"in this workspace."}
             </p>
           </div>
 
@@ -341,15 +339,15 @@ export default function TeamsPage() {
                   onChange={(e) => setInviteRole(e.target.value as "DEVELOPER" | "VIEWER")}
                   className="sm:col-span-3 h-9 px-2.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)]"
                 >
-                  <option value="DEVELOPER">{t("common.developer")}</option>
-                  <option value="VIEWER">{t("common.viewer")}</option>
+                  <option value="DEVELOPER">{"Developer"}</option>
+                  <option value="VIEWER">{"Viewer"}</option>
                 </select>
                 <button
                   type="submit"
                   disabled={busy === "invite"}
                   className="sm:col-span-3 h-9 px-3 rounded-md semay-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-50"
                 >
-                  {busy === "invite" ? t("teams.inviting") : t("teams.invite")}
+                  {busy === "invite" ? "Inviting…" : "Invite member"}
                 </button>
               </form>
             )}
@@ -359,20 +357,20 @@ export default function TeamsPage() {
                 type="search"
                 value={memberSearch}
                 onChange={(e) => setMemberSearch(e.target.value)}
-                placeholder={t("teams.searchMembers")}
-                aria-label={t("teams.searchMembers")}
+                placeholder={"Search members by name or email…"}
+                aria-label={"Search members by name or email…"}
                 className="h-9 min-w-[180px] flex-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs text-[var(--text-primary)]"
               />
               <select
                 value={roleFilter}
                 onChange={(e) => setRoleFilter(e.target.value)}
-                aria-label={t("teams.role")}
+                aria-label={"Role"}
                 className="h-9 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 text-xs text-[var(--text-primary)]"
               >
-                <option value="ALL">{t("teams.allRoles")}</option>
-                <option value="OWNER">{t("common.owner")}</option>
-                <option value="DEVELOPER">{t("common.developer")}</option>
-                <option value="VIEWER">{t("common.viewer")}</option>
+                <option value="ALL">{"All roles"}</option>
+                <option value="OWNER">{"Owner"}</option>
+                <option value="DEVELOPER">{"Developer"}</option>
+                <option value="VIEWER">{"Viewer"}</option>
               </select>
               <select
                 value={memberSort}
@@ -380,15 +378,15 @@ export default function TeamsPage() {
                 aria-label="Sort members"
                 className="h-9 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 text-xs text-[var(--text-primary)]"
               >
-                <option value="joined">{t("teams.sortJoined")}</option>
-                <option value="name">{t("teams.sortName")}</option>
+                <option value="joined">{"Joined (oldest first)"}</option>
+                <option value="name">{"Name A–Z"}</option>
               </select>
               <button
                 type="button"
                 onClick={() => void loadTeams()}
                 className="semay-btn-secondary inline-flex h-9 items-center rounded-md px-3 text-xs font-medium cursor-pointer"
               >
-                {t("common.refresh")}
+                {"Refresh"}
               </button>
             </div>
 
@@ -397,17 +395,17 @@ export default function TeamsPage() {
             ) : loadFailed && members.length === 0 ? (
               <EmptyState
                 icon={<Users className="w-5 h-5" />}
-                title={t("teams.noMembers")}
+                title={"No members found"}
                 description="Members could not be loaded — this does not mean the workspace is empty. Use Retry above."
               />
             ) : visibleMembers.length === 0 ? (
               <EmptyState
                 icon={<Users className="w-5 h-5" />}
-                title={t("teams.noMembers")}
+                title={"No members found"}
                 description={
                   members.length === 0
-                    ? t("teams.noMembersSub")
-                    : t("teams.noMembersMatch")
+                    ? "Invite teammates to collaborate in this workspace."
+                    : "No members match the current search or filter."
                 }
               />
             ) : (
@@ -419,21 +417,21 @@ export default function TeamsPage() {
                         {m.user.firstName} {m.user.lastName}
                         {m.user.id === myUserId && (
                           <span className="ml-2 rounded border border-[#10B981]/35 bg-[#10B981]/10 px-1.5 py-0.5 text-[12px] font-medium text-[#10B981]">
-                            {t("common.you")}
+                            {"you"}
                           </span>
                         )}
                       </p>
                       <p className="font-mono text-[12px] text-[var(--text-muted)]">
                         {m.user.email}
                         {m.joinedAt
-                          ? ` · ${t("teams.joined")} ${formatRelativeTime(m.joinedAt)}`
+                          ? ` · ${"Joined"} ${formatRelativeTime(m.joinedAt)}`
                           : ""}
                       </p>
                     </div>
                     <div className="flex items-center gap-2">
                       {m.role === "OWNER" && !isOwner ? (
                         <span className="text-xs font-medium px-2.5 py-0.5 rounded border border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]">
-                          {t("common.owner")}
+                          {"Owner"}
                         </span>
                       ) : isOwner && m.user.id !== myUserId ? (
                         <>
@@ -450,9 +448,9 @@ export default function TeamsPage() {
                             }
                             className="h-8 px-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)]"
                           >
-                            <option value="OWNER">{t("common.owner")}</option>
-                            <option value="DEVELOPER">{t("common.developer")}</option>
-                            <option value="VIEWER">{t("common.viewer")}</option>
+                            <option value="OWNER">{"Owner"}</option>
+                            <option value="DEVELOPER">{"Developer"}</option>
+                            <option value="VIEWER">{"Viewer"}</option>
                           </select>
                           <button
                             type="button"
@@ -461,16 +459,16 @@ export default function TeamsPage() {
                             className="min-h-9 px-2.5 rounded-md border border-[#EF4444]/30 bg-[#EF4444]/10 text-[#EF4444] text-xs inline-flex items-center gap-1 cursor-pointer"
                           >
                             <Trash2 className="w-3 h-3" />
-                            <span>{busy === `remove:${m.id}` ? t("teams.removing") : t("teams.remove")}</span>
+                            <span>{busy === `remove:${m.id}` ? "Removing…" : "Remove"}</span>
                           </button>
                         </>
                       ) : (
                         <span className="text-xs text-[var(--text-muted)]">
                           {m.role === "OWNER"
-                            ? t("common.owner")
+                            ? "Owner"
                             : m.role === "DEVELOPER"
-                              ? t("common.developer")
-                              : t("common.viewer")}
+                              ? "Developer"
+                              : "Viewer"}
                         </span>
                       )}
                     </div>
@@ -485,16 +483,16 @@ export default function TeamsPage() {
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 pb-6 border-b border-[var(--border-hairline)] items-start">
           <div className="lg:col-span-4 space-y-1">
             <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
-              {t("teams.pendingInvites")}
+              {"Pending invites"}
             </h2>
             <p className="text-xs text-[var(--text-muted)]">
-              {invitations.length} {t("teams.pending")}
+              {invitations.length} {"pending"}
             </p>
           </div>
 
           <div className="lg:col-span-8">
             {invitations.length === 0 ? (
-              <p className="text-xs text-[var(--text-muted)] py-1">{t("teams.noPending")}</p>
+              <p className="text-xs text-[var(--text-muted)] py-1">{"No pending invitations."}</p>
             ) : (
               <div className="divide-y divide-[var(--border-hairline)] border-y border-[var(--border-hairline)]">
                 {invitations.map((inv) => (
@@ -505,12 +503,12 @@ export default function TeamsPage() {
                     <div>
                       <p className="font-mono text-[var(--text-primary)]">{inv.email}</p>
                       <p className="text-[12px] text-[var(--text-muted)]">
-                        {t("teams.role")}:{" "}
+                        {"Role"}:{" "}
                         {inv.role === "DEVELOPER"
-                          ? t("common.developer")
-                          : t("common.viewer")}
+                          ? "Developer"
+                          : "Viewer"}
                         {inv.expiresAt
-                          ? ` · ${t("teams.expires")} ${formatRelativeTime(inv.expiresAt)}`
+                          ? ` · ${"Expires"} ${formatRelativeTime(inv.expiresAt)}`
                           : ""}
                       </p>
                     </div>
@@ -526,7 +524,7 @@ export default function TeamsPage() {
                           ) : (
                             <Copy className="w-3 h-3" />
                           )}
-                          <span>{copiedId === inv.id ? t("teams.copied") : t("teams.copyLink")}</span>
+                          <span>{copiedId === inv.id ? "Copied" : "Copy invite link"}</span>
                         </button>
                       )}
                       {isOwner && (
@@ -536,7 +534,7 @@ export default function TeamsPage() {
                           onClick={() => handleResendInvite(inv.id)}
                           className="min-h-9 px-2.5 rounded-md semay-btn-secondary text-xs inline-flex items-center gap-1 cursor-pointer"
                         >
-                          {busy === `resend:${inv.id}` ? t("teams.resending") : t("teams.resend")}
+                          {busy === `resend:${inv.id}` ? "Resending…" : "Resend (new link)"}
                         </button>
                       )}
                       {isOwner && (
@@ -546,7 +544,7 @@ export default function TeamsPage() {
                           onClick={() => handleRevokeInvite(inv.id)}
                           className="min-h-9 px-2.5 rounded-md border border-[#EF4444]/30 bg-[#EF4444]/10 text-[#EF4444] text-xs cursor-pointer"
                         >
-                          {busy === `revoke:${inv.id}` ? t("teams.revoking") : t("teams.revoke")}
+                          {busy === `revoke:${inv.id}` ? "Revoking…" : "Revoke"}
                         </button>
                       )}
                     </div>
@@ -561,10 +559,10 @@ export default function TeamsPage() {
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <div className="lg:col-span-4 space-y-1">
             <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
-              {t("teams.createTeam")}
+              {"Create team workspace"}
             </h2>
             <p className="text-xs text-[var(--text-muted)]">
-              {t("teams.createTeamSub")}
+              {"Create a separate workspace for a client project or engineering team."}
             </p>
           </div>
           <div className="lg:col-span-8">
@@ -583,7 +581,7 @@ export default function TeamsPage() {
                 disabled={busy === "create-org" || !newOrgName.trim()}
                 className="h-9 px-4 rounded-md semay-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-50"
               >
-                {busy === "create-org" ? t("teams.creating") : t("teams.create")}
+                {busy === "create-org" ? "Creating…" : "Create team"}
               </button>
             </form>
             {activeOrgId && (
@@ -594,7 +592,7 @@ export default function TeamsPage() {
                   onClick={() => void handleLeave()}
                   className="min-h-10 rounded-md border border-[#EF4444]/30 bg-[#EF4444]/10 px-3.5 text-xs font-medium text-[#EF4444] cursor-pointer disabled:opacity-50"
                 >
-                  {busy === "leave" ? t("teams.leaving") : t("teams.leave")}
+                  {busy === "leave" ? "Leaving…" : "Leave this workspace"}
                 </button>
                 <p className="mt-2 text-[12px] text-[var(--text-muted)]">
                   {myRole} · {activeOrgName}

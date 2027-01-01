@@ -13,7 +13,6 @@ import {
   PasswordChecklist,
   getAuthErrorMessage,
 } from "../../components/auth/AuthPrimitives";
-import { useLanguage } from "../../lib/i18n";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "/api/v1";
 
@@ -32,7 +31,6 @@ function RegisterContent() {
     nextParam && nextParam.startsWith("/") && !nextParam.startsWith("//")
       ? nextParam
       : null;
-  const { t } = useLanguage();
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
   const [email, setEmail] = useState("");
@@ -149,7 +147,7 @@ function RegisterContent() {
                 className="font-display font-bold tracking-tight text-[var(--text-primary)]"
                 style={{ fontSize: "clamp(1.85rem, 3.2vw, 2.4rem)", letterSpacing: "-0.03em" }}
               >
-                {t("auth.registerTitle")}
+                {"Create your Semay workspace."}
               </h1>
               {intendedPlanLabel && (
                 <p role="status" className="rounded-md border border-[#10B981]/35 bg-[#10B981]/10 px-4 py-3 text-xs font-mono semay-accent-text">
@@ -173,7 +171,7 @@ function RegisterContent() {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1.5">
                   <label htmlFor="register-first-name" className="block font-mono text-[12px] uppercase tracking-wider text-[var(--text-muted)]">
-                    {t("auth.firstName")}
+                    {"First Name"}
                   </label>
                   <input
                     id="register-first-name"
@@ -188,7 +186,7 @@ function RegisterContent() {
                 </div>
                 <div className="space-y-1.5">
                   <label htmlFor="register-last-name" className="block font-mono text-[12px] uppercase tracking-wider text-[var(--text-muted)]">
-                    {t("auth.lastName")}
+                    {"Last Name"}
                   </label>
                   <input
                     id="register-last-name"
@@ -205,7 +203,7 @@ function RegisterContent() {
 
               <div className="space-y-1.5">
                 <label htmlFor="register-email" className="block font-mono text-[12px] uppercase tracking-wider text-[var(--text-muted)]">
-                  {t("auth.email")}
+                  {"Work Email"}
                 </label>
                 <input
                   id="register-email"
@@ -222,14 +220,14 @@ function RegisterContent() {
 
               <div className="space-y-1.5">
                 <label htmlFor="register-password" className="block font-mono text-[12px] uppercase tracking-wider text-[var(--text-muted)]">
-                  {t("auth.password")}
+                  {"Password"}
                 </label>
                 <div className="relative">
                   <input
                     id="register-password"
                     type={showPass ? "text" : "password"}
                     autoComplete="new-password"
-                    placeholder={t("auth.createPassword")}
+                    placeholder={"Create a strong password"}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     required
@@ -253,7 +251,7 @@ function RegisterContent() {
                 disabled={loading}
                 className="w-full h-11 rounded-md semay-btn-primary inline-flex items-center justify-center gap-2 text-sm font-semibold cursor-pointer disabled:opacity-50"
               >
-                <span>{loading ? t("auth.creating") : t("auth.create")}</span>
+                <span>{loading ? "Provisioning..." : "Create Account"}</span>
                 {!loading && <ArrowRight className="w-4 h-4" />}
               </button>
             </form>
@@ -266,9 +264,9 @@ function RegisterContent() {
             </p>
 
             <p className="text-xs text-[var(--text-muted)] font-mono pt-1">
-              {t("auth.already")}{" "}
+              {"Already have an account?"}{" "}
               <Link href="/login" className="text-[var(--text-primary)] semay-accent-hover underline underline-offset-4">
-                {t("auth.signIn")}
+                {"Sign in"}
               </Link>
             </p>
           </motion.div>

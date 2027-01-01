@@ -5,7 +5,6 @@ import Link from "next/link";
 import { motion, AnimatePresence } from "framer-motion";
 import { ArrowRight, Check, ChevronDown } from "lucide-react";
 import { KineticHeadline, Magnetic, ScrambleLabel } from "./KineticPrimitives";
-import { useLanguage } from "../../lib/i18n";
 import { SUPPORT_EMAIL, SUPPORT_MAILTO } from "../../lib/site";
 
 const PLANS = [
@@ -60,7 +59,6 @@ const PLANS = [
 ];
 
 export function EdgeAndPricingSection() {
-  const { t, lang } = useLanguage();
   const [expanded, setExpanded] = useState<number>(1);
 
   return (
@@ -78,18 +76,14 @@ export function EdgeAndPricingSection() {
                 className="text-[var(--text-primary)] leading-[0.98]"
                 style={{ fontSize: "clamp(2.2rem, 4.6vw, 4rem)", letterSpacing: "-0.04em" }}
               >
-                {lang === "am" ? (
-                  t("pricing.title")
-                ) : (
-                  <KineticHeadline
-                    words={["Predictable", "tiers", "in", "ETB."]}
-                    italicWord="Predictable"
-                  />
-                )}
+                <KineticHeadline
+                  words={["Predictable", "tiers", "in", "ETB."]}
+                  italicWord="Predictable"
+                />
               </h2>
             </div>
             <p className="col-span-12 lg:col-span-4 text-sm text-[var(--text-muted)]">
-              {t("pricing.sub")}
+              {"Select any tier row to inspect compute, database, and storage allocations. Settle anytime via Chapa or Telebirr. No USD card needed."}
             </p>
           </div>
 

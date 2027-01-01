@@ -24,7 +24,6 @@ import { SettingsTeamTab } from "../../components/settings/SettingsTeamTab";
 import { SettingsApiKeysTab } from "../../components/settings/SettingsApiKeysTab";
 import { SettingsAuditLogsTab } from "../../components/settings/SettingsAuditLogsTab";
 import { SettingsAccountTab } from "./settings-account-tab";
-import { useLanguage, type StringKey } from "../../lib/i18n";
 
 type SettingsTabKey =
   | "account"
@@ -37,21 +36,19 @@ type SettingsTabKey =
 
 const TABS: Array<{
   key: SettingsTabKey;
-  labelKey?: StringKey;
-  label?: { en: string; am: string };
+  label: string;
   icon: typeof SettingsIcon;
 }> = [
-  { key: "account", label: { en: "Account", am: "መለያ" }, icon: SettingsIcon },
-  { key: "general", labelKey: "settings.tabGeneral", icon: SettingsIcon },
-  { key: "security", labelKey: "settings.tabSecurity", icon: ShieldCheck },
-  { key: "integrations", labelKey: "settings.tabIntegrations", icon: GitBranch },
-  { key: "team", labelKey: "settings.tabTeam", icon: Users },
-  { key: "api-keys", labelKey: "settings.tabApiKeys", icon: KeyRound },
-  { key: "audit-logs", labelKey: "settings.tabAudit", icon: FileText },
+  { key: "account", label: "Account", icon: SettingsIcon },
+  { key: "general", label: "General", icon: SettingsIcon },
+  { key: "security", label: "Authentication & Security", icon: ShieldCheck },
+  { key: "integrations", label: "Git & Integrations", icon: GitBranch },
+  { key: "team", label: "Team Members", icon: Users },
+  { key: "api-keys", label: "API Keys", icon: KeyRound },
+  { key: "audit-logs", label: "Audit Logs", icon: FileText },
 ];
 
 export default function SettingsPage() {
-  const { t, lang } = useLanguage();
   const [activeTab, setActiveTab] = useState<SettingsTabKey>("general");
   const [profile, setProfile] = useState<SettingsProfile | null>(null);
   const [orgs, setOrgs] = useState<SettingsOrg[]>([]);
@@ -154,7 +151,7 @@ export default function SettingsPage() {
   return (
     <ConsoleShell breadcrumb="Settings">
       <PageContainer>
-        <PageHeader title={t("settings.title")} description={t("settings.sub")} />
+        <PageHeader title={"Settings"} description={"Manage your profile, workspace identity, 2FA & active sessions, Git integrations, team RBAC, API keys, and audit logs."} />
 
         {oauthFeedback && (
           <div
@@ -170,7 +167,7 @@ export default function SettingsPage() {
               onClick={() => setOauthFeedback(null)}
               className="text-current/80 hover:text-current font-mono text-[12px] cursor-pointer"
             >
-              {t("common.dismiss")}
+              {"Dismiss"}
             </button>
           </div>
         )}
@@ -197,7 +194,7 @@ export default function SettingsPage() {
                 }`}
               >
                 <Icon className="w-3.5 h-3.5" />
-                <span>{tab.label ? tab.label[lang] : t(tab.labelKey!)}</span>
+                <span>{tab.label}</span>
               </button>
             );
           })}
@@ -216,7 +213,7 @@ export default function SettingsPage() {
               }}
               className="h-10 px-4 rounded-md semay-btn-primary text-xs font-semibold cursor-pointer"
             >
-              {t("common.retry")}
+              {"Retry"}
             </button>
           </div>
         ) : (

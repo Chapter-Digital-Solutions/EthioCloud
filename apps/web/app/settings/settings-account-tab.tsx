@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Download, KeyRound, Mail, MonitorSmartphone, Bell } from "lucide-react";
 import { api, getApiErrorMessage } from "../../lib/api";
-import { useLanguage } from "../../lib/i18n";
 
 /**
  * Account-level settings that were missing vs Vercel/Railway: email change
@@ -18,8 +17,6 @@ export function SettingsAccountTab({
   profile: { email: string; twoFactorEnabled?: boolean; hasPassword?: boolean };
   onRefresh: () => Promise<void> | void;
 }) {
-  const { lang } = useLanguage();
-  const am = lang === "am";
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
@@ -83,25 +80,23 @@ export function SettingsAccountTab({
 
       <section className={cardCls}>
         <h2 className="font-display text-sm font-semibold text-[var(--text-primary)] inline-flex items-center gap-2">
-          <Mail className="w-4 h-4" /> {am ? "ኢሜይል ቀይር" : "Change email"}
+          <Mail className="w-4 h-4" /> {"Change email"}
         </h2>
         <p className="text-xs text-[var(--text-muted)] leading-relaxed">
-          {am
-            ? `አሁን ያለው ኢሜይል ${profile.email} ነው። ወደ አዲሱ አድራሻ የ6 አሃዝ ኮድ እንልካለን፤ እስኪያረጋግጡ ድረስ የድሮው ኢሜይል ይሠራል። ከተቀየረ በኋላ ሁሉም ክፍለ ጊዜዎች ይወጣሉ።`
-            : `Current email: ${profile.email}. We send a 6-digit code to the new address; the old email keeps working until you enter it. After the change, every session is signed out and the old address is warned.`}
+          {`Current email: ${profile.email}. We send a 6-digit code to the new address; the old email keeps working until you enter it. After the change, every session is signed out and the old address is warned.`}
         </p>
         {!pendingEmail ? (
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <label className="space-y-1 text-xs">
-              <span className="text-[var(--text-muted)]">{am ? "አዲስ ኢሜይል" : "New email"}</span>
+              <span className="text-[var(--text-muted)]">{"New email"}</span>
               <input type="email" value={newEmail} onChange={(e) => setNewEmail(e.target.value)} className={inputCls} autoComplete="email" />
             </label>
             <label className="space-y-1 text-xs">
-              <span className="text-[var(--text-muted)]">{am ? "የአሁኑ የይለፍ ቃል" : "Current password"}</span>
+              <span className="text-[var(--text-muted)]">{"Current password"}</span>
               <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} className={inputCls} autoComplete="current-password" />
             </label>
             <label className="space-y-1 text-xs">
-              <span className="text-[var(--text-muted)]">{am ? "ወይም የ2FA ኮድ" : "Or 2FA / backup code"}</span>
+              <span className="text-[var(--text-muted)]">{"Or 2FA / backup code"}</span>
               <input type="text" value={code} onChange={(e) => setCode(e.target.value)} className={inputCls} autoComplete="one-time-code" />
             </label>
           </div>
@@ -109,7 +104,7 @@ export function SettingsAccountTab({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label className="space-y-1 text-xs">
               <span className="text-[var(--text-muted)]">
-                {am ? `ወደ ${pendingEmail} የተላከ ኮድ` : `Code sent to ${pendingEmail}`}
+                {`Code sent to ${pendingEmail}`}
               </span>
               <input type="text" inputMode="numeric" maxLength={6} value={otp} onChange={(e) => setOtp(e.target.value)} className={inputCls} autoComplete="one-time-code" />
             </label>
@@ -135,7 +130,7 @@ export function SettingsAccountTab({
                 })
               }
             >
-              {am ? "የማረጋገጫ ኮድ ላክ" : "Send verification code"}
+              {"Send verification code"}
             </button>
           ) : (
             <>
@@ -157,14 +152,14 @@ export function SettingsAccountTab({
                   })
                 }
               >
-                {am ? "አረጋግጥ እና ቀይር" : "Confirm email change"}
+                {"Confirm email change"}
               </button>
               <button
                 type="button"
                 className="min-h-9 rounded border border-[var(--border-hairline)] px-3 text-xs text-[var(--text-secondary)] cursor-pointer"
                 onClick={() => { setPendingEmail(""); setOtp(""); }}
               >
-                {am ? "ሰርዝ" : "Cancel"}
+                {"Cancel"}
               </button>
             </>
           )}
@@ -173,23 +168,21 @@ export function SettingsAccountTab({
 
       <section className={cardCls}>
         <h2 className="font-display text-sm font-semibold text-[var(--text-primary)] inline-flex items-center gap-2">
-          <Bell className="w-4 h-4" /> {am ? "የማሳወቂያ ኢሜይሎች" : "Notification emails"}
+          <Bell className="w-4 h-4" /> {"Notification emails"}
         </h2>
         <p className="text-xs text-[var(--text-muted)] leading-relaxed">
-          {am
-            ? "በመተግበሪያ ውስጥ ማሳወቂያዎች ሁልጊዜ ይመዘገባሉ። እነዚህ የኢሜይል ቅጂዎችን ይቆጣጠራሉ። የደህንነት ኢሜይል (የይለፍ ቃል/ኢሜይል/2FA ለውጦች) ሊጠፋ አይችልም።"
-            : "In-app notifications are always recorded. These control email copies. Security email (password/email/2FA changes) cannot be turned off — it is the account-takeover alarm."}
+          {"In-app notifications are always recorded. These control email copies. Security email (password/email/2FA changes) cannot be turned off — it is the account-takeover alarm."}
         </p>
         {prefs === null ? (
-          <p className="text-xs text-[var(--text-muted)]">{am ? "በመጫን ላይ…" : "Loading preferences…"}</p>
+          <p className="text-xs text-[var(--text-muted)]">{"Loading preferences…"}</p>
         ) : (
           <div className="space-y-2">
             {(
               [
-                ["emailBilling", am ? "ክፍያ እና እቅድ ለውጦች" : "Billing and plan changes"],
-                ["emailSupport", am ? "የድጋፍ ትኬት መልሶች" : "Support ticket replies"],
-                ["emailSecurity", am ? "የደህንነት ማስጠንቅቂያዎች (ሁልጊዜ በርቷል)" : "Security alerts (always on)"],
-                ["emailProduct", am ? "የምርት ዜና" : "Product news"],
+                ["emailBilling", "Billing and plan changes"],
+                ["emailSupport", "Support ticket replies"],
+                ["emailSecurity", "Security alerts (always on)"],
+                ["emailProduct", "Product news"],
               ] as Array<[string, string]>
             ).map(([key, label]) => (
               <label key={key} className="flex min-h-9 items-center justify-between gap-3 text-xs text-[var(--text-primary)]">
@@ -204,7 +197,7 @@ export function SettingsAccountTab({
                         [key]: e.target.checked,
                       });
                       setPrefs(res.data);
-                      return am ? "ምርጫዎች ተቀምጠዋል።" : "Preferences saved.";
+                      return "Preferences saved.";
                     })
                   }
                   className="h-4 w-4 cursor-pointer disabled:cursor-not-allowed"
@@ -217,12 +210,10 @@ export function SettingsAccountTab({
 
       <section className={cardCls}>
         <h2 className="font-display text-sm font-semibold text-[var(--text-primary)] inline-flex items-center gap-2">
-          <MonitorSmartphone className="w-4 h-4" /> {am ? "ክፍለ ጊዜዎች እና ውሂብ" : "Sessions & your data"}
+          <MonitorSmartphone className="w-4 h-4" /> {"Sessions & your data"}
         </h2>
         <p className="text-xs text-[var(--text-muted)] leading-relaxed">
-          {am
-            ? "ሌሎች መሣሪያዎችን ወዲያውኑ ያውጡ (ይህ ክፍለ ጊዜ ይቆያል)፣ ወይም Semay ስለ መለያዎ የያዘውን ውሂብ ያውርዱ። ምስጢሮች (የይለፍ ቃል፣ የ2FA ምስጢር፣ የAPI ቁልፎች) በፍጹም አይወጡም።"
-            : "Sign out every other device immediately (this session stays), or download what Semay holds about your account. Secrets — password hash, 2FA secret, API key values, env vars — are never exported."}
+          {"Sign out every other device immediately (this session stays), or download what Semay holds about your account. Secrets — password hash, 2FA secret, API key values, env vars — are never exported."}
         </p>
         <div className="flex flex-wrap gap-2">
           <button
@@ -232,13 +223,11 @@ export function SettingsAccountTab({
             onClick={() =>
               void run("sessions", async () => {
                 const res = await api.post("/auth/sessions/revoke-others");
-                return am
-                  ? `${res.data.revoked} ሌሎች ክፍለ ጊዜዎች ተዘግተዋል።`
-                  : `Revoked ${res.data.revoked} other session(s). This device stays signed in.`;
+                return `Revoked ${res.data.revoked} other session(s). This device stays signed in.`;
               })
             }
           >
-            {am ? "ሌሎች ክፍለ ጊዜዎችን ዝጋ" : "Sign out other sessions"}
+            {"Sign out other sessions"}
           </button>
           <button
             type="button"
@@ -253,34 +242,32 @@ export function SettingsAccountTab({
                 a.download = "semay-account-export.json";
                 a.click();
                 URL.revokeObjectURL(url);
-                return am ? "የመለያ ውሂብዎ ወርዷል።" : "Your account data export downloaded.";
+                return "Your account data export downloaded.";
               })
             }
           >
             <Download className="w-3.5 h-3.5" />
-            {am ? "ውሂቤን አውርድ" : "Export my data"}
+            {"Export my data"}
           </button>
         </div>
       </section>
 
       <section className={cardCls}>
         <h2 className="font-display text-sm font-semibold text-[var(--text-primary)] inline-flex items-center gap-2">
-          <KeyRound className="w-4 h-4" /> {am ? "የ2FA ምትኬ ኮዶች" : "2FA backup codes"}
+          <KeyRound className="w-4 h-4" /> {"2FA backup codes"}
         </h2>
         {profile.twoFactorEnabled ? (
           <>
             <p className="text-xs text-[var(--text-muted)] leading-relaxed">
-              {am
-                ? "አዳዲስ ኮዶችን ማመንጨት የድሮዎቹን ወዲያውኑ ያሰናክላል። አዳዲሶቹ አንድ ጊዜ ብቻ ይታያሉ።"
-                : "Regenerating immediately invalidates the old codes. New codes are shown once — store them somewhere safe."}
+              {"Regenerating immediately invalidates the old codes. New codes are shown once — store them somewhere safe."}
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label className="space-y-1 text-xs">
-                <span className="text-[var(--text-muted)]">{am ? "የአሁኑ የይለፍ ቃል" : "Current password"}</span>
+                <span className="text-[var(--text-muted)]">{"Current password"}</span>
                 <input type="password" value={regenPassword} onChange={(e) => setRegenPassword(e.target.value)} className={inputCls} autoComplete="current-password" />
               </label>
               <label className="space-y-1 text-xs">
-                <span className="text-[var(--text-muted)]">{am ? "ወይም የ2FA ኮድ" : "Or 2FA / backup code"}</span>
+                <span className="text-[var(--text-muted)]">{"Or 2FA / backup code"}</span>
                 <input type="text" value={regenCode} onChange={(e) => setRegenCode(e.target.value)} className={inputCls} autoComplete="one-time-code" />
               </label>
             </div>
@@ -301,12 +288,12 @@ export function SettingsAccountTab({
                 })
               }
             >
-              {am ? "አዳዲስ ምትኬ ኮዶች ፍጠር" : "Regenerate backup codes"}
+              {"Regenerate backup codes"}
             </button>
             {backupCodes.length > 0 && (
               <div className="rounded border border-amber-500/40 bg-amber-500/10 px-4 py-3">
                 <p className="text-xs font-medium text-amber-300">
-                  {am ? "እነዚህን አሁን ያስቀምጡ — እንደገና አይታዩም፦" : "Save these now — they will not be shown again:"}
+                  {"Save these now — they will not be shown again:"}
                 </p>
                 <ul className="mt-2 grid grid-cols-2 gap-1 font-mono text-xs text-[var(--text-primary)]">
                   {backupCodes.map((c) => (
@@ -318,9 +305,7 @@ export function SettingsAccountTab({
           </>
         ) : (
           <p className="text-xs text-[var(--text-muted)]">
-            {am
-              ? "2FA ገና አልበራም። ምትኬ ኮዶች ለማግኘት በመጀመሪያ በደህንነት ትብ ውስጥ 2FA ያብሩ።"
-              : "2FA is not enabled yet. Turn it on in the Security tab first — backup codes come with it."}
+            {"2FA is not enabled yet. Turn it on in the Security tab first — backup codes come with it."}
           </p>
         )}
       </section>

@@ -15,7 +15,6 @@ import { DomainsSslLedger } from "../../components/dashboard/DomainsSslLedger";
 import { SystemSummaryReport } from "../../components/dashboard/SystemSummaryReport";
 import { OnboardingChecklist } from "../../components/dashboard/OnboardingChecklist";
 import type { DashboardProject, OverviewMetrics } from "../../components/dashboard/types";
-import { useLanguage } from "../../lib/i18n";
 
 interface SpendGuardState {
   monthlyCapEtb: number | null;
@@ -28,7 +27,6 @@ interface SpendGuardState {
 }
 
 export default function DashboardPage() {
-  const { t } = useLanguage();
   const { canMutate, isOwner } = useOrgRole();
   const [loadError, setLoadError] = useState("");
   const [user, setUser] = useState<ConsoleUser | null>(null);
@@ -177,7 +175,7 @@ export default function DashboardPage() {
     <ConsoleShell breadcrumb="Overview" user={user}>
       <PageContainer>
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <PageHeader title={t("dashboard.title")} description={t("dashboard.sub")} />
+          <PageHeader title={"Overview"} description={"Workspace applications, container health, and resource usage."} />
           <div className="flex items-center gap-3 pt-1">
             {lastUpdated && (
               <span className="font-mono text-xs text-[var(--text-muted)]">

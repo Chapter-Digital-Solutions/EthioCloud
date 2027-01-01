@@ -21,7 +21,6 @@ import { api, getApiErrorMessage } from "../../lib/api";
 import { formatFullDate, formatRelativeTime } from "../../lib/format";
 import { SpendGuardPanel } from "../../components/billing/SpendGuardPanel";
 import { SUPPORT_EMAIL, SUPPORT_MAILTO } from "../../lib/site";
-import { useLanguage } from "../../lib/i18n";
 
 interface PlanItem {
   id: string;
@@ -104,7 +103,6 @@ function formatEtb(amount: number): string {
 }
 
 export default function BillingPage() {
-  const { t } = useLanguage();
   const { role } = useOrgRole();
   const isOwner = role === "OWNER";
 
@@ -510,12 +508,12 @@ export default function BillingPage() {
 
   const modeLabel = (mode: string) =>
     mode === "sandbox"
-      ? t("billing.modeSandbox")
+      ? "sandbox — no real charge"
       : mode === "test"
-        ? t("billing.modeTest")
+        ? "test mode — no real charge"
         : mode === "disabled"
-          ? t("billing.modeDisabled")
-          : t("billing.modeLive");
+          ? "not configured on this server"
+          : "live";
 
   const activePlanId = summary?.subscription?.planId || "free";
   const chapaMode = summary?.providers?.chapa?.mode || "sandbox";
@@ -525,7 +523,7 @@ export default function BillingPage() {
     <ConsoleShell breadcrumb="Billing">
       <PageContainer>
         <div className="flex items-start justify-between gap-3">
-          <PageHeader title={t("billing.title")} description={t("billing.sub")} />
+          <PageHeader title={"Billing"} description={"Workspace plan quotas and ETB settlement via Chapa or Telebirr Direct."} />
           <button
             type="button"
             onClick={() => void loadBilling()}
@@ -533,13 +531,13 @@ export default function BillingPage() {
             className="semay-btn-secondary inline-flex h-9 shrink-0 items-center gap-1.5 rounded-md px-3 text-xs font-medium cursor-pointer disabled:opacity-50"
           >
             {billingLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
-            {t("common.refresh")}
+            {"Refresh"}
           </button>
         </div>
 
         {billingLoading && (
           <p className="text-xs text-[var(--text-muted)] inline-flex items-center gap-2">
-            <Loader2 className="w-3.5 h-3.5 animate-spin" /> {t("billing.loading")}
+            <Loader2 className="w-3.5 h-3.5 animate-spin" /> {"Loading billing from the API…"}
           </p>
         )}
 
@@ -547,36 +545,36 @@ export default function BillingPage() {
 
         {summary?.plan && summary?.usage && (
           <section className="grid grid-cols-2 md:grid-cols-4 border border-[var(--border-hairline)] rounded-md bg-[var(--bg-surface)] divide-y md:divide-y-0 md:divide-x divide-[var(--border-hairline)]">
-            <StatCard label={t("billing.activePlan")} value={summary.plan.name} />
+            <StatCard label={"Active plan"} value={summary.plan.name} />
             <StatCard
-              label={t("billing.services")}
+              label={"Services"}
               value={`${summary.usage.projectsCount} / ${summary.plan.maxProjects < 0 ? "∞" : summary.plan.maxProjects}`}
               sublabel={
                 summary.plan.maxProjects >= 0 &&
                 summary.usage.projectsCount >= summary.plan.maxProjects
-                  ? t("billing.overQuota")
+                  ? "Over plan quota"
                   : undefined
               }
             />
             <StatCard
-              label={t("billing.databases")}
+              label={"Databases"}
               value={`${summary.usage.databasesCount} / ${summary.plan.maxDatabases < 0 ? "∞" : summary.plan.maxDatabases}`}
               sublabel={
                 summary.plan.maxDatabases >= 0 &&
                 summary.usage.databasesCount >= summary.plan.maxDatabases
-                  ? t("billing.overQuota")
+                  ? "Over plan quota"
                   : undefined
               }
             />
             <StatCard
-              label={t("billing.storageUsed")}
+              label={"Storage used"}
               value={`${summary.usage.usedStorageMb} / ${summary.plan.maxStorageMb} MB`}
-              sublabel={`${summary.usage.allocatedStorageMb} MB ${t("billing.storageAllocated")}${
+              sublabel={`${summary.usage.allocatedStorageMb} MB ${"allocated to buckets"}${
                 summary.usage.usedStorageMb > summary.plan.maxStorageMb
-                  ? ` · ${t("billing.overQuota")}`
+                  ? ` · ${"Over plan quota"}`
                   : summary.plan.maxStorageMb > 0 &&
                       summary.usage.usedStorageMb / summary.plan.maxStorageMb >= 0.8
-                    ? ` · ${t("billing.nearQuota")}`
+                    ? ` · ${"Near plan quota"}`
                     : ""
               }`}
             />
@@ -589,7 +587,7 @@ export default function BillingPage() {
               <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
               <div className="text-xs text-[var(--text-primary)] space-y-1">
                 <p className="font-medium text-amber-300">
-                  {t("billing.pastDueTitle")}
+                  {"Subscription payment past due — grace period active"}
                 </p>
                 <p className="text-[var(--text-secondary)]">
                   Your paid quotas remain active until{" "}
@@ -611,14 +609,14 @@ export default function BillingPage() {
             summary?.subscription?.status === "PAST_DUE") && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-3 text-xs">
               <div className="text-[var(--text-secondary)]">
-                {t("billing.subStatus")}:{" "}
+                {"Subscription status"}:{" "}
                 <span className="font-mono text-[var(--text-primary)]">
                   {summary.subscription.status}
                 </span>
                 {summary.subscription.currentPeriodEnd && (
                   <>
                     {" "}
-                    · {t("billing.periodEnds")}{" "}
+                    · {"Current period ends"}{" "}
                     <span className="font-mono text-[var(--text-primary)]">
                       {formatFullDate(summary.subscription.currentPeriodEnd)}
                     </span>
@@ -655,7 +653,7 @@ export default function BillingPage() {
                 ) : (
                   <Ban className="w-3.5 h-3.5" />
                 )}
-                {cancellingSub ? t("billing.cancelling") : t("billing.cancelSub")}
+                {cancellingSub ? "Cancelling…" : "Cancel subscription"}
               </button>
               )}
             </div>
@@ -663,7 +661,7 @@ export default function BillingPage() {
 
         {!isOwner && (
           <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-3 text-xs text-[var(--text-muted)]">
-            {t("billing.youHave")} <span className="font-mono text-[var(--text-primary)]">{role}</span> {t("billing.ownerOnlyNote")}
+            {"You have"} <span className="font-mono text-[var(--text-primary)]">{role}</span> {"access in this workspace. Only workspace owners can change plans or initiate ETB payments."}
           </div>
         )}
 
@@ -675,7 +673,7 @@ export default function BillingPage() {
               onClick={() => void loadBilling()}
               className="underline font-medium cursor-pointer min-h-8"
             >
-              {t("common.retry")}
+              {"Retry"}
             </button>
           </div>
         )}
@@ -697,9 +695,9 @@ export default function BillingPage() {
         {/* Payment provider selector */}
         <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)]">
           <div className="text-xs">
-            <span className="font-medium text-[var(--text-primary)]">{t("billing.gateway")}</span>
+            <span className="font-medium text-[var(--text-primary)]">{"Payment gateway"}</span>
             <span className="text-[var(--text-muted)] ml-2">
-              {t("billing.gatewaySub")}
+              {"Choose how ETB upgrades are settled."}
             </span>
           </div>
           <div className="flex items-center gap-2">
@@ -746,7 +744,7 @@ export default function BillingPage() {
                 htmlFor="telebirr-phone-input"
                 className="text-[12px] text-[var(--text-muted)] whitespace-nowrap"
               >
-                {t("billing.telebirrPhone")}
+                {"Telebirr MSISDN:"}
               </label>
               <input
                 id="telebirr-phone-input"
@@ -765,9 +763,9 @@ export default function BillingPage() {
 
         {!billingLoading && plans.length === 0 ? (
           <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-6 py-10 text-center space-y-3">
-            <p className="text-sm font-medium text-[var(--text-primary)]">{t("billing.plansFail")}</p>
+            <p className="text-sm font-medium text-[var(--text-primary)]">{"Plans could not be loaded"}</p>
             <p className="text-xs text-[var(--text-muted)]">
-              {t("billing.plansFailSub")}{" "}
+              {"No plan change or charge has been made. Retry, or email"}{" "}
               <a className="text-[#10B981] hover:underline" href={SUPPORT_MAILTO}>
                 {SUPPORT_EMAIL}
               </a>
@@ -778,7 +776,7 @@ export default function BillingPage() {
               onClick={() => void loadBilling()}
               className="h-10 px-4 rounded-md semay-btn-primary text-xs font-semibold cursor-pointer"
             >
-              {t("common.retry")}
+              {"Retry"}
             </button>
           </section>
         ) : (
@@ -807,7 +805,7 @@ export default function BillingPage() {
                     )}
                     {isCurrent && (
                       <span className="text-[12px] font-medium px-2 py-0.5 rounded border border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]">
-                        {t("billing.current")}
+                        {"Current"}
                       </span>
                     )}
                   </div>
@@ -817,7 +815,7 @@ export default function BillingPage() {
                       {plan.priceEtb.toLocaleString("en-US")}
                     </span>
                     <span className="text-xs text-[var(--text-muted)]">
-                      {t("billing.perMonth")}
+                      {"ETB / mo"}
                     </span>
                   </div>
 
@@ -856,14 +854,14 @@ export default function BillingPage() {
                       ? `Renew now — ${plan.priceEtb.toLocaleString("en-US")} ETB`
                       : `Renew / extend 30 days — ${plan.priceEtb.toLocaleString("en-US")} ETB`
                     : isCurrent
-                      ? t("billing.currentPlan")
+                      ? "Current plan"
                     : !isOwner
-                      ? t("billing.ownerOnlyBtn")
+                      ? "Owner only"
                       : plan.priceEtb === 0
-                        ? t("billing.switchFree")
+                        ? "Switch to Free"
                         : selectedProvider === "TELEBIRR"
-                          ? t("billing.payTelebirr")
-                          : t("billing.payChapa")}
+                          ? "Pay with Telebirr Direct"
+                          : "Pay with Chapa (Telebirr, CBE Birr, Cards)"}
                 </button>
               </div>
             );
@@ -876,17 +874,17 @@ export default function BillingPage() {
           <div className="px-5 py-3.5 border-b border-[var(--border-hairline)] flex items-center justify-between">
             <div>
               <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
-                {t("billing.history")}
+                {"Payment history"}
               </h2>
               <p className="text-xs text-[var(--text-muted)]">
                 {summary?.paymentsVisible === false
                   ? "Payment history and invoices are visible to the workspace OWNER only."
-                  : t("billing.historySub")}
+                  : "ETB settlement transactions via Chapa and Telebirr Direct."}
               </p>
             </div>
             <span className="text-xs text-[var(--text-muted)]">
               {visiblePayments.length} / {summary?.payments?.length || 0}{" "}
-              {t("billing.latestRecords")}
+              {"latest records shown"}
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border-hairline)] px-5 py-3">
@@ -894,20 +892,20 @@ export default function BillingPage() {
               type="search"
               value={historySearch}
               onChange={(e) => setHistorySearch(e.target.value)}
-              placeholder={t("billing.searchHistory")}
-              aria-label={t("billing.searchHistory")}
+              placeholder={"Search by transaction ref, provider or plan…"}
+              aria-label={"Search by transaction ref, provider or plan…"}
               className="h-9 min-w-[200px] flex-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs text-[var(--text-primary)]"
             />
             <select
               value={historyStatus}
               onChange={(e) => setHistoryStatus(e.target.value)}
-              aria-label={t("billing.status")}
+              aria-label={"Status"}
               className="h-9 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 text-xs text-[var(--text-primary)]"
             >
-              <option value="ALL">{t("billing.allStatuses")}</option>
-              <option value="SUCCESS">{t("billing.paid")}</option>
-              <option value="PENDING">{t("billing.pending")}</option>
-              <option value="FAILED">{t("billing.failed")}</option>
+              <option value="ALL">{"All statuses"}</option>
+              <option value="SUCCESS">{"Paid"}</option>
+              <option value="PENDING">{"Pending"}</option>
+              <option value="FAILED">{"Failed"}</option>
             </select>
             <select
               value={historySort}
@@ -915,10 +913,10 @@ export default function BillingPage() {
               aria-label="Sort payment history"
               className="h-9 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 text-xs text-[var(--text-primary)]"
             >
-              <option value="newest">{t("common.sortNewest")}</option>
-              <option value="oldest">{t("common.sortOldest")}</option>
-              <option value="amountDesc">{t("billing.sortAmountDesc")}</option>
-              <option value="amountAsc">{t("billing.sortAmountAsc")}</option>
+              <option value="newest">{"Newest first"}</option>
+              <option value="oldest">{"Oldest first"}</option>
+              <option value="amountDesc">{"Amount: high to low"}</option>
+              <option value="amountAsc">{"Amount: low to high"}</option>
             </select>
             <button
               type="button"
@@ -927,7 +925,7 @@ export default function BillingPage() {
               className="semay-btn-secondary inline-flex h-9 items-center gap-1.5 rounded-md px-3 text-xs font-medium cursor-pointer disabled:opacity-50"
             >
               <Download className="w-3.5 h-3.5" />
-              {t("common.exportCsv")}
+              {"Export CSV"}
             </button>
             {(historySearch || historyStatus !== "ALL") && (
               <button
@@ -935,7 +933,7 @@ export default function BillingPage() {
                 onClick={() => { setHistorySearch(""); setHistoryStatus("ALL"); }}
                 className="min-h-9 px-2 text-xs text-[#10B981] underline cursor-pointer"
               >
-                {t("common.clearFilters")}
+                {"Clear filters"}
               </button>
             )}
           </div>
@@ -945,13 +943,13 @@ export default function BillingPage() {
                 <thead className="border-b border-[var(--border-hairline)] text-[12px] font-medium text-[var(--text-muted)]">
                   <tr>
                     <th className="px-5 py-3">Transaction ref</th>
-                    <th className="px-5 py-3">{t("billing.invoiceNo")}</th>
-                    <th className="px-5 py-3">{t("billing.provider")}</th>
-                    <th className="px-5 py-3">{t("billing.plan")}</th>
-                    <th className="px-5 py-3">{t("billing.amount")}</th>
-                    <th className="px-5 py-3">{t("billing.status")}</th>
-                    <th className="px-5 py-3">{t("billing.date")}</th>
-                    <th className="px-5 py-3 text-right">{t("billing.action")}</th>
+                    <th className="px-5 py-3">{"Invoice"}</th>
+                    <th className="px-5 py-3">{"Provider"}</th>
+                    <th className="px-5 py-3">{"Plan"}</th>
+                    <th className="px-5 py-3">{"Amount"}</th>
+                    <th className="px-5 py-3">{"Status"}</th>
+                    <th className="px-5 py-3">{"Date"}</th>
+                    <th className="px-5 py-3 text-right">{"Action"}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border-hairline)]">
@@ -988,10 +986,10 @@ export default function BillingPage() {
                             }`}
                           >
                             {tx.status === "SUCCESS"
-                              ? t("billing.paid")
+                              ? "Paid"
                               : tx.status === "PENDING"
-                                ? t("billing.pending")
-                                : t("billing.failed")}
+                                ? "Pending"
+                                : "Failed"}
                           </span>
                         </td>
                         <td
@@ -1014,7 +1012,7 @@ export default function BillingPage() {
                               ) : (
                                 <Download className="w-3.5 h-3.5" />
                               )}
-                              {downloadingInvoiceId === tx.id ? "Downloading..." : t("billing.invoicePdf")}
+                              {downloadingInvoiceId === tx.id ? "Downloading..." : "Invoice (PDF)"}
                             </button>
                             {isOwner && (
                               <button
@@ -1036,7 +1034,7 @@ export default function BillingPage() {
                                 }
                                 className="text-xs font-medium text-[#10B981] hover:underline cursor-pointer disabled:opacity-50"
                               >
-                                {completingTxRef === tx.txRef ? "Verifying..." : t("billing.completeSandbox")}
+                                {completingTxRef === tx.txRef ? "Verifying..." : "Complete (sandbox)"}
                               </button>
                             ) : (
                               <button
@@ -1047,7 +1045,7 @@ export default function BillingPage() {
                                 }
                                 className="text-xs font-medium text-[#10B981] hover:underline cursor-pointer disabled:opacity-50"
                               >
-                                {completingTxRef === tx.txRef ? "Checking..." : t("billing.verify")}
+                                {completingTxRef === tx.txRef ? "Checking..." : "Verify"}
                               </button>
                             )
                           ) : (
@@ -1063,8 +1061,8 @@ export default function BillingPage() {
           ) : (
             <div className="px-6 py-8 text-center text-xs text-[var(--text-muted)]">
               {(summary?.payments?.length || 0) === 0
-                ? t("billing.noPayments")
-                : t("billing.noPaymentsMatch")}
+                ? "No payment transactions recorded yet."
+                : "No transactions match the current search or filter."}
             </div>
           )}
         </section>

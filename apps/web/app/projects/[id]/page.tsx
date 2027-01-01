@@ -35,7 +35,6 @@ import { api, clearClientSessionStorage, getApiErrorMessage } from "../../../lib
 import { copyTextWithFallback, COPY_FAILED_MESSAGE } from "../../../components/console/clipboard";
 import { ConsoleShell } from "../../../components/console/ConsoleShell";
 import { useOrgRole } from "../../../hooks/useOrgRole";
-import { useLanguage } from "../../../lib/i18n";
 import { formatRelativeTime } from "../../../lib/format";
 import {
   isValidHostname,
@@ -225,7 +224,6 @@ export default function ProjectDashboard({
 }) {
   const resolvedParams = use(params);
   const { canMutate, isOwner } = useOrgRole();
-  const { t } = useLanguage();
   const [project, setProject] = useState<Project | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -1458,7 +1456,7 @@ export default function ProjectDashboard({
               scrollable at 375px so the page itself never overflows. */}
           <div
             role="tablist"
-            aria-label={t("project.tabSections")}
+            aria-label={"Project sections"}
             className="semay-scroll -mx-1 flex max-w-full gap-1 overflow-x-auto px-1 pb-1 lg:hidden"
             onKeyDown={(e) => {
               if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
@@ -2357,7 +2355,7 @@ export default function ProjectDashboard({
                 </p>
                 {envRedeployNeeded && (
                   <div role="status" className="rounded-md border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-300 flex flex-wrap items-center justify-between gap-3">
-                    <span>{t("project.envRedeployNeeded")}</span>
+                    <span>{"Env changes since the last deployment — the running container still uses the old values. Redeploy to apply them."}</span>
                     {canMutate && !project.archivedAt && (
                       <button
                         type="button"
@@ -2372,7 +2370,7 @@ export default function ProjectDashboard({
                 )}
                 {!canMutate && (
                   <p role="note" className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-3 text-xs text-[var(--text-muted)]">
-                    {t("project.envReadOnly")}
+                    {"You have read-only access: env values are masked and linking is disabled for viewers."}
                   </p>
                 )}
                 <div className="flex flex-wrap items-center gap-2">
@@ -2401,7 +2399,7 @@ export default function ProjectDashboard({
                       onClick={() => void handleExportEnv()}
                       className="inline-flex items-center min-h-10 px-3 rounded-md semay-btn-secondary text-xs font-semibold cursor-pointer disabled:opacity-50"
                     >
-                      {exportingEnv ? "Exporting..." : t("project.envExport")}
+                      {exportingEnv ? "Exporting..." : "Export .env.example (secrets excluded)"}
                     </button>
                   )}
                 </div>
@@ -2509,7 +2507,7 @@ export default function ProjectDashboard({
                                 title="Public-prefixed: embedded in the browser bundle, visible to every visitor"
                                 className="shrink-0 px-1.5 py-0.5 rounded text-xs font-mono border border-amber-500/35 bg-amber-500/10 text-amber-400"
                               >
-                                {t("project.envPublic")}
+                                {"PUBLIC"}
                               </span>
                             )}
                             <span
@@ -3084,7 +3082,7 @@ export default function ProjectDashboard({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-1.5">
                     <label htmlFor="setting-display-name" className="block font-mono text-xs uppercase tracking-wider text-[var(--text-muted)]">
-                      {t("project.displayName")}
+                      {"Display Name"}
                     </label>
                     <input
                       id="setting-display-name"
@@ -3095,7 +3093,7 @@ export default function ProjectDashboard({
                       placeholder={project.name}
                       className="w-full h-10 px-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
                     />
-                    <span className="text-xs text-[var(--text-muted)]">{t("project.displayNameHint")}</span>
+                    <span className="text-xs text-[var(--text-muted)]">{"Human label shown in the console. Changing it does not change your URL."}</span>
                   </div>
 
                   <div className="space-y-1.5">
@@ -3397,16 +3395,16 @@ export default function ProjectDashboard({
 
             {canMutate && (
               <section
-                aria-label={t("project.dangerZone")}
+                aria-label={"Danger Zone"}
                 className="rounded-md border border-rose-500/35 bg-[var(--bg-surface)] p-6 space-y-5"
               >
                 <h2 className="font-display text-sm font-semibold text-rose-400 inline-flex items-center gap-2">
                   <AlertCircle className="w-4 h-4" />
-                  <span>{t("project.dangerZone")}</span>
+                  <span>{"Danger Zone"}</span>
                 </h2>
                 <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                   <p className="text-xs text-[var(--text-muted)] max-w-xl">
-                    {t("project.dangerArchiveNote")}
+                    {"Archive stops containers and removes the subdomain route. Deployments, env vars, domains, databases, and storage are preserved; unarchiving does not restart the app — redeploy after."}
                   </p>
                   <button
                     type="button"
@@ -3426,20 +3424,20 @@ export default function ProjectDashboard({
                 </div>
                 <div className="border-t border-[var(--border-hairline)] pt-5 flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                   <p className="text-xs text-[var(--text-muted)] max-w-xl">
-                    {t("project.dangerDeleteNote")}
+                    {"Delete permanently removes this project, its deployments, env vars, custom domains, metrics, and uploaded archives, and stops its containers. Managed databases, storage buckets, and persistent volumes are NOT deleted — remove those separately if you no longer need them. This cannot be undone."}
                     {!isOwner && (
-                      <span className="block pt-1 text-amber-300">{t("project.ownerOnlyDelete")}</span>
+                      <span className="block pt-1 text-amber-300">{"Only the workspace owner can delete a project. You can stop or archive it."}</span>
                     )}
                   </p>
                   <button
                     type="button"
                     disabled={!isOwner || deletingProject}
                     onClick={handleDeleteProject}
-                    title={isOwner ? undefined : t("project.ownerOnlyDelete")}
+                    title={isOwner ? undefined : "Only the workspace owner can delete a project. You can stop or archive it."}
                     className="min-h-10 shrink-0 px-4 rounded-md border border-rose-500/40 bg-rose-500/10 text-rose-400 hover:bg-rose-500/20 inline-flex items-center justify-center gap-2 text-xs font-mono cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
-                    <span>{deletingProject ? "Deleting..." : t("project.deleteProject")}</span>
+                    <span>{deletingProject ? "Deleting..." : "Delete Project"}</span>
                   </button>
                 </div>
               </section>

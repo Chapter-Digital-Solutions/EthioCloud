@@ -11,7 +11,6 @@ import {
   Trash2,
 } from "lucide-react";
 import { api, getApiErrorMessage } from "../../lib/api";
-import { useLanguage } from "../../lib/i18n";
 import { formatRelativeTime } from "../../lib/format";
 import type { SettingsOrg, SettingsProfile } from "./SettingsGeneralTab";
 
@@ -36,7 +35,6 @@ export function SettingsSecurityTab({
   activeOrg: SettingsOrg | null;
   onRefresh: () => Promise<void>;
 }) {
-  const { t } = useLanguage();
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -263,7 +261,7 @@ export function SettingsSecurityTab({
         <div className="flex items-center gap-2">
           <KeyRound className="w-4 h-4 text-[#10B981]" />
           <h2 className="font-display text-base font-semibold text-[var(--text-primary)]">
-            {t("settings.passwordLogin")}
+            {"Password & Login Methods"}
           </h2>
         </div>
 
@@ -370,7 +368,7 @@ export function SettingsSecurityTab({
           <div className="flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-[#10B981]" />
             <h2 className="font-display text-base font-semibold text-[var(--text-primary)]">
-              {t("settings.twoFactor")}
+              {"Two-Factor Authentication (TOTP)"}
             </h2>
           </div>
           <span
@@ -568,7 +566,7 @@ export function SettingsSecurityTab({
         )}
       </section>
 
-      {/* {t("settings.activeSessions")} */}
+      {/* {"Active Sessions"} */}
       <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-4">
         <div className="flex items-center gap-2">
           <Laptop className="w-4 h-4 text-[#10B981]" />

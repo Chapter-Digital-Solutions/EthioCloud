@@ -85,7 +85,7 @@ export default function TermsPage() {
           service is provided without an uptime guarantee. Support is available through the
           console support page and{" "}
           <a href={SUPPORT_MAILTO} className="underline underline-offset-4 semay-focusable">{SUPPORT_EMAIL}</a>{" "}
-          in English or Amharic; response times are best-effort, not guaranteed.
+          in English; response times are best-effort, not guaranteed.
         </p>
       </section>
 

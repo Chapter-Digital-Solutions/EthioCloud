@@ -8,7 +8,6 @@ import { ArrowRight, Eye, EyeOff, CheckCircle2, AlertCircle, ShieldCheck } from 
 import { AuthShell } from "../../components/auth/AuthShell";
 import { OAuthButtons } from "../../components/auth/AuthPrimitives";
 import { useAuthStore } from "../../store/useAuthStore";
-import { useLanguage } from "../../lib/i18n";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "/api/v1";
 
@@ -25,7 +24,6 @@ function getErrorMessage(err: unknown, fallback: string): string {
 }
 
 function LoginContent() {
-  const { t } = useLanguage();
   const router = useRouter();
   const searchParams = useSearchParams();
   const isVerified = searchParams.get("verified") === "true";
@@ -155,10 +153,10 @@ function LoginContent() {
             className="font-display font-bold tracking-tight text-[var(--text-primary)]"
             style={{ fontSize: "clamp(1.9rem, 3.2vw, 2.5rem)", letterSpacing: "-0.03em" }}
           >
-            {t("auth.signInTitle")}
+            {"Sign in to Semay."}
           </h1>
           <p className="text-sm text-[var(--text-muted)]">
-            {t("auth.signInSub")}
+            {"Access your deployments, databases, and ETB billing console."}
           </p>
         </div>
 
@@ -254,7 +252,7 @@ function LoginContent() {
             <form onSubmit={handleLogin} className="space-y-4">
               <div className="space-y-1.5">
                 <label htmlFor="login-email" className="block font-mono text-[12px] uppercase tracking-wider text-[var(--text-muted)]">
-                  {t("auth.email")}
+                  {"Work Email"}
                 </label>
                 <input
                   id="login-email"
@@ -272,13 +270,13 @@ function LoginContent() {
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
                   <label htmlFor="login-password" className="block font-mono text-[12px] uppercase tracking-wider text-[var(--text-muted)]">
-                    {t("auth.password")}
+                    {"Password"}
                   </label>
                   <Link
                     href="/forgot-password"
                     className="inline-flex min-h-10 items-center px-1 -my-2 font-mono text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors semay-focusable"
                   >
-                    {t("auth.forgot")}
+                    {"Forgot password?"}
                   </Link>
                 </div>
                 <div className="relative">
@@ -286,7 +284,7 @@ function LoginContent() {
                     id="login-password"
                     type={showPass ? "text" : "password"}
                     autoComplete="current-password"
-                    placeholder={t("auth.passwordPlaceholder")}
+                    placeholder={"Enter your password"}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     required
@@ -311,7 +309,7 @@ function LoginContent() {
                   onChange={(e) => setRemember(e.target.checked)}
                   className="w-5 h-5 rounded-sm accent-[#10B981]"
                 />
-                <span>{t("auth.remember")}</span>
+                <span>{"Remember me on this device"}</span>
               </label>
 
               <button
@@ -319,7 +317,7 @@ function LoginContent() {
                 disabled={loading}
                 className="w-full h-11 rounded-md semay-btn-primary inline-flex items-center justify-center gap-2 text-sm font-semibold cursor-pointer disabled:opacity-50"
               >
-                <span>{loading ? t("auth.signingIn") : t("auth.signIn")}</span>
+                <span>{loading ? "Authenticating..." : "Sign in"}</span>
                 {!loading && <ArrowRight className="w-4 h-4" />}
               </button>
             </form>
@@ -327,9 +325,9 @@ function LoginContent() {
         )}
 
         <p className="text-xs text-[var(--text-muted)] font-mono pt-2">
-          {t("auth.newTo")}{" "}
+          {"New to Semay?"}{" "}
           <Link href="/register" className="text-[var(--text-primary)] semay-accent-hover underline underline-offset-4">
-            {t("auth.createAccount")}
+            {"Create developer account"}
           </Link>
         </p>
       </div>

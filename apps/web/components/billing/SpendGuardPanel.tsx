@@ -4,7 +4,6 @@ import { useCallback, useEffect, useState } from "react";
 import { AlertTriangle, Loader2, ShieldCheck } from "lucide-react";
 import { api, getApiErrorMessage } from "../../lib/api";
 import { formatFullDate } from "../../lib/format";
-import { useLanguage } from "../../lib/i18n";
 
 /** Contract with the billing API (slice C). */
 export interface SpendGuardState {
@@ -17,7 +16,6 @@ export interface SpendGuardState {
 }
 
 export function SpendGuardPanel({ isOwner }: { isOwner: boolean }) {
-  const { t } = useLanguage();
   const [guard, setGuard] = useState<SpendGuardState | null>(null);
   const [capInput, setCapInput] = useState("");
   const [autoPause, setAutoPause] = useState(false);
@@ -41,7 +39,7 @@ export function SpendGuardPanel({ isOwner }: { isOwner: boolean }) {
     } catch (err) {
       // Honest degradation: never invent a cap/spend figure client-side.
       setGuard(null);
-      setError(`${t("guard.loadError")} (${getApiErrorMessage(err)})`);
+      setError(`${"Spend Guard could not be loaded from the API. Your cap was not changed."} (${getApiErrorMessage(err)})`);
     } finally {
       setLoading(false);
     }
@@ -63,9 +61,9 @@ export function SpendGuardPanel({ isOwner }: { isOwner: boolean }) {
         autoPause,
       });
       apply(res.data);
-      setNotice(t("guard.saved"));
+      setNotice("Spend Guard saved.");
     } catch (err) {
-      setError(`${t("guard.saveError")} (${getApiErrorMessage(err)})`);
+      setError(`${"Spend Guard could not be saved. Please try again."} (${getApiErrorMessage(err)})`);
     } finally {
       setSaving(false);
     }
@@ -106,10 +104,10 @@ export function SpendGuardPanel({ isOwner }: { isOwner: boolean }) {
 
   const statusLabel =
     guard?.status === "exceeded"
-      ? t("guard.statusExceeded")
+      ? "Cap reached"
       : guard?.status === "warning"
-        ? t("guard.statusWarning")
-        : t("guard.statusOk");
+        ? "Approaching cap"
+        : "Within cap";
   const statusTone =
     guard?.status === "exceeded"
       ? "border-[#EF4444]/40 bg-[#EF4444]/10 text-[#EF4444]"
@@ -133,9 +131,9 @@ export function SpendGuardPanel({ isOwner }: { isOwner: boolean }) {
             className="font-display text-base font-semibold text-[var(--text-primary)] inline-flex items-center gap-2"
           >
             <ShieldCheck className="w-4 h-4 text-[#10B981]" />
-            {t("guard.title")}
+            {"Birr Spend Guard"}
           </h2>
-          <p className="text-xs text-[var(--text-muted)] leading-relaxed">{t("guard.sub")}</p>
+          <p className="text-xs text-[var(--text-muted)] leading-relaxed">{"Set a hard monthly cap in Birr. When spending reaches it, Semay can pause paid resources instead of letting the bill grow — no wallet drain, no surprise invoice."}</p>
         </div>
         {guard && (
           <span className={`px-2 py-0.5 rounded text-[12px] font-medium border ${statusTone}`}>
@@ -146,7 +144,7 @@ export function SpendGuardPanel({ isOwner }: { isOwner: boolean }) {
 
       {loading ? (
         <p className="text-xs text-[var(--text-muted)] inline-flex items-center gap-2">
-          <Loader2 className="w-3.5 h-3.5 animate-spin" /> {t("guard.loading")}
+          <Loader2 className="w-3.5 h-3.5 animate-spin" /> {"Loading Spend Guard..."}
         </p>
       ) : (
         <>
@@ -154,7 +152,7 @@ export function SpendGuardPanel({ isOwner }: { isOwner: boolean }) {
             <div className="space-y-2 text-xs">
               <div className="flex flex-wrap gap-x-6 gap-y-1 text-[var(--text-muted)]">
                 <span>
-                  {t("guard.spent")}:{" "}
+                  {"Spent this period"}:{" "}
                   <span className="font-mono text-[var(--text-primary)]">
                     {guard.spentEtb.toLocaleString("en-US")} ETB
                   </span>
@@ -168,18 +166,18 @@ export function SpendGuardPanel({ isOwner }: { isOwner: boolean }) {
                   )}
                 </span>
                 <span>
-                  {t("guard.period")}:{" "}
+                  {"Current period"}:{" "}
                   <span className="font-mono text-[var(--text-primary)]">
                     {formatFullDate(guard.periodStart)} – {formatFullDate(guard.periodEnd)}
                   </span>
                 </span>
-                {guard.monthlyCapEtb === null && <span>{t("guard.noCap")}</span>}
+                {guard.monthlyCapEtb === null && <span>{"No cap set"}</span>}
               </div>
               {guard.monthlyCapEtb !== null && (
                 <p className="text-[var(--text-muted)]">
                   {guard.status === "exceeded"
-                    ? t("guard.capReachedNote")
-                    : `${Math.max(0, guard.monthlyCapEtb - guard.spentEtb).toLocaleString("en-US")} ${t("guard.headroom")}${guard.status === "warning" ? " (80%+ of cap used)" : ""}.`}
+                    ? "Cap reached — new paid actions are blocked until the next period or a higher cap."
+                    : `${Math.max(0, guard.monthlyCapEtb - guard.spentEtb).toLocaleString("en-US")} ${"ETB of headroom left this period"}${guard.status === "warning" ? " (80%+ of cap used)" : ""}.`}
                 </p>
               )}
               {pct !== null && (
@@ -205,7 +203,7 @@ export function SpendGuardPanel({ isOwner }: { isOwner: boolean }) {
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0" /> {error}
               </span>
               <button type="button" onClick={() => void load()} className="underline cursor-pointer">
-                {t("common.retry")}
+                {"Retry"}
               </button>
             </div>
           )}
@@ -216,12 +214,12 @@ export function SpendGuardPanel({ isOwner }: { isOwner: boolean }) {
           )}
 
           {!isOwner ? (
-            <p className="text-xs text-[var(--text-muted)]">{t("guard.ownerOnly")}</p>
+            <p className="text-xs text-[var(--text-muted)]">{"Only the workspace owner can change the Spend Guard."}</p>
           ) : (
             <div className="flex flex-col sm:flex-row sm:items-end gap-3">
               <div className="space-y-1.5">
                 <label htmlFor="spend-guard-cap" className="block text-xs font-medium text-[var(--text-primary)]">
-                  {t("guard.cap")}
+                  {"Monthly cap (ETB)"}
                 </label>
                 <input
                   id="spend-guard-cap"
@@ -232,7 +230,7 @@ export function SpendGuardPanel({ isOwner }: { isOwner: boolean }) {
                   inputMode="numeric"
                   value={capInput}
                   onChange={(e) => setCapInput(e.target.value)}
-                  placeholder={t("guard.noCap")}
+                  placeholder={"No cap set"}
                   className="h-9 w-44 px-3 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-mono text-xs text-[var(--text-primary)] focus:outline-none focus:border-[#10B981]"
                 />
               </div>
@@ -243,7 +241,7 @@ export function SpendGuardPanel({ isOwner }: { isOwner: boolean }) {
                   onChange={(e) => setAutoPause(e.target.checked)}
                   className="w-3.5 h-3.5 rounded-sm accent-[#10B981]"
                 />
-                <span>{t("guard.autoPause")}</span>
+                <span>{"Auto-pause paid resources when the cap is reached"}</span>
               </label>
               <div className="flex items-center gap-2">
                 <button
@@ -253,7 +251,7 @@ export function SpendGuardPanel({ isOwner }: { isOwner: boolean }) {
                   className="h-9 px-4 rounded-md semay-btn-primary inline-flex items-center gap-1.5 text-xs font-semibold cursor-pointer disabled:opacity-50"
                 >
                   {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  {saving ? t("guard.saving") : t("guard.save")}
+                  {saving ? "Saving..." : "Save Spend Guard"}
                 </button>
                 {guard?.monthlyCapEtb !== null && guard !== null && (
                   <button
@@ -270,7 +268,7 @@ export function SpendGuardPanel({ isOwner }: { isOwner: boolean }) {
                     }}
                     className="h-9 px-3 rounded-md semay-btn-secondary text-xs cursor-pointer disabled:opacity-50"
                   >
-                    {t("guard.removeCap")}
+                    {"Remove cap"}
                   </button>
                 )}
               </div>

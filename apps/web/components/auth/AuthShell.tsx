@@ -4,7 +4,6 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Sun, Moon } from "lucide-react";
 import { useTheme } from "../ThemeProvider";
-import { LanguageToggle } from "../../lib/i18n";
 import { SemayLogo } from "../SemayLogo";
 import { SUPPORT_EMAIL, SUPPORT_MAILTO } from "../../lib/site";
 import dynamic from "next/dynamic";
@@ -64,7 +63,6 @@ export function AuthShell({
         </Link>
 
         <div className="flex items-center gap-2">
-          <LanguageToggle className="semay-lang-toggle" />
           <button
             type="button"
             onClick={toggleTheme}

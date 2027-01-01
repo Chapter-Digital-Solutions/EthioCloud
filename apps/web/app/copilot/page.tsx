@@ -23,7 +23,6 @@ import { PageHeader } from "../../components/console/PageHeader";
 import { api, getApiErrorMessage } from "../../lib/api";
 import { formatRelativeTime } from "../../lib/format";
 import { useOrgRole } from "../../hooks/useOrgRole";
-import { useLanguage } from "../../lib/i18n";
 
 interface FailedDeploy {
   id: string;
@@ -86,7 +85,6 @@ function renderRich(text: string): ReactNode[] {
 
 export default function SemayCopilotPage() {
   const { canMutate } = useOrgRole();
-  const { t, lang } = useLanguage();
   const [failed, setFailed] = useState<FailedDeploy[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -175,7 +173,7 @@ export default function SemayCopilotPage() {
   );
 
   const clearHistory = async () => {
-    if (!window.confirm(lang === "am" ? "የCopilot ታሪክዎ ይሰረዝ?" : "Delete your Copilot chat history?")) return;
+    if (!window.confirm("Delete your Copilot chat history?")) return;
     try {
       await api.delete("/platform/copilot/history");
       setMessages([]);
@@ -221,22 +219,22 @@ export default function SemayCopilotPage() {
   }, [failed, search, sort]);
 
   const suggestions = [
-    { icon: Wallet, label: t("copilot.askPay") },
-    { icon: Wrench, label: t("copilot.askFail") },
-    { icon: Database, label: t("copilot.askDb") },
-    { icon: FolderGit2, label: t("copilot.askProjects") },
-    { icon: Rocket, label: t("copilot.askDeploy") },
+    { icon: Wallet, label: "How much will I pay this month?" },
+    { icon: Wrench, label: "Why did my deploy fail?" },
+    { icon: Database, label: "How do I connect my database?" },
+    { icon: FolderGit2, label: "What projects do I have?" },
+    { icon: Rocket, label: "How do I deploy frontend and backend?" },
   ];
 
   const kindLabel = (m: ChatMessage) => {
     const base =
       m.kind === "ai"
-        ? t("copilot.aiAnswer")
+        ? "AI answer, grounded in your data"
         : m.kind === "heuristic"
-          ? t("copilot.heuristic")
+          ? "Rule-based analysis"
           : m.kind === "diagnosis"
-            ? t("copilot.diagnosis")
-            : t("copilot.dataAnswer");
+            ? "Deploy Doctor"
+            : "From your workspace data";
     const provider =
       m.provider && PROVIDER_LABELS[m.provider]
         ? ` · ${PROVIDER_LABELS[m.provider]}${m.fallbackUsed ? " (fallback)" : ""}`
@@ -248,8 +246,8 @@ export default function SemayCopilotPage() {
     <ConsoleShell breadcrumb="Semay Copilot">
       <PageContainer>
         <PageHeader
-          title={t("copilot.title")}
-          description={t("copilot.sub")}
+          title={"Semay Copilot"}
+          description={"Ask about your projects, deployments, and Birr bill — answers come from your own workspace data. Deploy Doctor inside diagnoses failed deployments."}
           action={
             <button
               type="button"
@@ -282,7 +280,7 @@ export default function SemayCopilotPage() {
           labelled with the provider that actually answered. Secrets and
           connection strings are never included.
           Copilot never changes anything itself — suggested actions are links
-          you confirm. {t("copilot.retention")}
+          you confirm. {"History: latest 100 messages, max 90 days, visible only to you."}
           {canMutate ? "" : " Read-only viewers can chat, but cannot run Deploy Doctor diagnosis or see build logs."}
         </div>
 
@@ -318,7 +316,7 @@ export default function SemayCopilotPage() {
               className="ml-auto inline-flex items-center gap-1.5 min-h-10 px-3 rounded-md border border-[var(--border-hairline)] text-xs text-[var(--text-muted)] hover:text-rose-400 disabled:opacity-50 cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
-              <span>{t("copilot.clear")}</span>
+              <span>{"Clear history"}</span>
             </button>
           </div>
 
@@ -330,7 +328,7 @@ export default function SemayCopilotPage() {
             {messages.length === 0 && !sending ? (
               <div className="py-10 text-center text-xs text-[var(--text-muted)]">
                 <Bot className="w-7 h-7 mx-auto mb-2 text-[#10B981]" />
-                <p className="max-w-md mx-auto leading-relaxed">{t("copilot.empty")}</p>
+                <p className="max-w-md mx-auto leading-relaxed">{"Ask me about your bill, a failed deployment, your database, or your projects. I only use your workspace data — I never invent numbers."}</p>
               </div>
             ) : (
               messages.map((m) => (
@@ -357,7 +355,7 @@ export default function SemayCopilotPage() {
                     )}
                     {m.sources && m.sources.length > 0 && (
                       <p className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
-                        <span>{t("copilot.sources")}:</span>
+                        <span>{"Sources"}:</span>
                         {m.sources.map((s) => (
                           <Link
                             key={`${s.href}-${s.label}`}
@@ -405,7 +403,7 @@ export default function SemayCopilotPage() {
             {sending && (
               <p className="flex items-center gap-2 text-xs text-[var(--text-muted)]" role="status">
                 <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#10B981]" />
-                <span>{t("copilot.checking")}</span>
+                <span>{"Checking your workspace…"}</span>
               </p>
             )}
           </div>
@@ -425,7 +423,7 @@ export default function SemayCopilotPage() {
           >
             <div className="flex items-end gap-2">
               <label htmlFor="copilot-input" className="sr-only">
-                {t("copilot.placeholder")}
+                {"Ask Copilot… e.g. How much will I pay this month?"}
               </label>
               <textarea
                 id="copilot-input"
@@ -440,7 +438,7 @@ export default function SemayCopilotPage() {
                 }}
                 rows={2}
                 maxLength={2000}
-                placeholder={t("copilot.placeholder")}
+                placeholder={"Ask Copilot… e.g. How much will I pay this month?"}
                 className="flex-1 resize-none rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2.5 text-[13px] text-[var(--text-primary)] focus:outline-none focus:border-[#10B981]/60"
               />
               <button
@@ -449,7 +447,7 @@ export default function SemayCopilotPage() {
                 className="inline-flex items-center gap-1.5 min-h-11 px-4 rounded-md semay-btn-primary text-xs font-semibold disabled:opacity-50 cursor-pointer"
               >
                 <Send className="w-3.5 h-3.5" />
-                <span>{t("copilot.send")}</span>
+                <span>{"Send"}</span>
               </button>
             </div>
             <p className="mt-1.5 text-[11px] text-[var(--text-muted)]">
