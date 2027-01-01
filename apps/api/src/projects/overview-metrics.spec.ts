@@ -125,4 +125,73 @@ describe('Overview metrics resilience', () => {
       expect.objectContaining({ where: { organizationId: 'org-42' } }),
     );
   });
+
+  it('custom from/to window is accepted, filtered with lte, and bucketed by span', async () => {
+    const { svc, prisma } = makeSvc();
+    const from = '2026-12-01T00:00:00.000Z';
+    const to = '2026-12-02T23:59:59.999Z';
+    const r = await svc.getOverviewMetrics('user-1', '7d', 'org-1', from, to);
+    expect(r.unavailable).toEqual([]);
+    // ~2 days span -> hourly buckets
+    expect(r.deploymentActivity.length).toBeGreaterThan(24);
+    expect(prisma.deployment.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          createdAt: { gte: new Date(from), lte: new Date(to) },
+        }),
+      }),
+    );
+  });
+
+  it('custom range uses daily buckets for 7-30 days and weekly buckets beyond 30 days', async () => {
+    const { svc } = makeSvc();
+    const daily = await svc.getOverviewMetrics(
+      'user-1',
+      '7d',
+      'org-1',
+      '2026-12-01T00:00:00.000Z',
+      '2026-12-07T23:59:59.999Z',
+    );
+    expect(daily.deploymentActivity.length).toBeGreaterThanOrEqual(7);
+    expect(daily.deploymentActivity.length).toBeLessThanOrEqual(8);
+
+    const weekly = await svc.getOverviewMetrics(
+      'user-1',
+      '7d',
+      'org-1',
+      '2026-10-01T00:00:00.000Z',
+      '2026-12-20T23:59:59.999Z',
+    );
+    expect(weekly.deploymentActivity.length).toBeGreaterThan(0);
+    expect(weekly.deploymentActivity.length).toBeLessThanOrEqual(14);
+  });
+
+  it('custom range longer than 90 days is rejected with a clear 400', async () => {
+    const { svc } = makeSvc();
+    await expect(
+      svc.getOverviewMetrics(
+        'user-1',
+        '7d',
+        'org-1',
+        '2026-01-01T00:00:00.000Z',
+        '2026-06-01T00:00:00.000Z',
+      ),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('custom range with bad or reversed dates is rejected', async () => {
+    const { svc } = makeSvc();
+    await expect(
+      svc.getOverviewMetrics('user-1', '7d', 'org-1', 'not-a-date', '2026-12-01T00:00:00.000Z'),
+    ).rejects.toThrow(BadRequestException);
+    await expect(
+      svc.getOverviewMetrics(
+        'user-1',
+        '7d',
+        'org-1',
+        '2026-12-05T00:00:00.000Z',
+        '2026-12-01T00:00:00.000Z',
+      ),
+    ).rejects.toThrow(BadRequestException);
+  });
 });

@@ -6,15 +6,20 @@ export function StatCard({
   sublabel,
   dotColor,
   loading = false,
+  title,
 }: {
   label: string;
   value: string | number;
   sublabel?: string;
-  dotColor?: "emerald" | "grey";
+  dotColor?: "emerald" | "amber" | "red" | "grey";
   loading?: boolean;
+  title?: string;
 }) {
   return (
-    <div className="border-l-2 border-l-[#10B981]/50 bg-transparent px-4 py-3 sm:px-5 space-y-1.5 min-w-0">
+    <div
+      title={title}
+      className="border-l-2 border-l-[#10B981]/50 bg-transparent px-4 py-3 sm:px-5 space-y-1.5 min-w-0"
+    >
       <p className="text-xs font-medium text-[var(--text-muted)]">{label}</p>
       {loading ? (
         <div className="semay-skeleton h-7 w-16" aria-hidden="true" />
@@ -23,7 +28,13 @@ export function StatCard({
           {dotColor && (
             <span
               className={`w-2 h-2 rounded-full self-center ${
-                dotColor === "emerald" ? "bg-[#10B981]" : "bg-[#64748B]"
+                dotColor === "emerald"
+                  ? "bg-[#10B981]"
+                  : dotColor === "amber"
+                    ? "bg-amber-500"
+                    : dotColor === "red"
+                      ? "bg-[#EF4444]"
+                      : "bg-[#64748B]"
               }`}
             />
           )}
