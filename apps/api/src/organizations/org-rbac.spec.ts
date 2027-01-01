@@ -77,8 +77,18 @@ describe('Organization RBAC (OWNER, DEVELOPER, VIEWER)', () => {
       user: {
         findUnique: jest.fn(({ where }) => {
           const users: Record<string, any> = {
-            'new-user-99': { id: 'new-user-99', email: 'newdev@semay.et' },
-            'wrong-user-1': { id: 'wrong-user-1', email: 'wrong@semay.et' },
+            'new-user-99': {
+              id: 'new-user-99',
+              email: 'newdev@semay.et',
+              emailVerified: true,
+              status: 'ACTIVE',
+            },
+            'wrong-user-1': {
+              id: 'wrong-user-1',
+              email: 'wrong@semay.et',
+              emailVerified: true,
+              status: 'ACTIVE',
+            },
           };
           return Promise.resolve(users[where.id] || null);
         }),
@@ -108,6 +118,31 @@ describe('Organization RBAC (OWNER, DEVELOPER, VIEWER)', () => {
         findUnique: jest.fn(({ where }) =>
           Promise.resolve(invitations[where.token] || null),
         ),
+        findFirst: jest.fn(({ where }) => {
+          if (where.token) {
+            const candidates = where.token.in || [where.token];
+            const row = candidates
+              .map((t: string) => invitations[t])
+              .find(Boolean);
+            return Promise.resolve(
+              row
+                ? {
+                    ...row,
+                    organization: { id: 'org-1', name: 'Acme Ethiopia' },
+                  }
+                : null,
+            );
+          }
+          return Promise.resolve(null); // no pending duplicate
+        }),
+        updateMany: jest.fn(({ where, data }) => {
+          const row = Object.values(invitations).find(
+            (i) => i.id === where.id && !i.acceptedAt,
+          );
+          if (!row) return Promise.resolve({ count: 0 });
+          Object.assign(row, data);
+          return Promise.resolve({ count: 1 });
+        }),
         update: jest.fn(({ where, data }) => {
           const row = Object.values(invitations).find((i) => i.id === where.id);
           if (row) Object.assign(row, data);
@@ -115,6 +150,11 @@ describe('Organization RBAC (OWNER, DEVELOPER, VIEWER)', () => {
         }),
       },
     };
+    prismaMock.organizationMember.create = jest.fn(({ data }) => {
+      const key = `${data.organizationId}:${data.userId}`;
+      membersByKey[key] = { id: `mem-${key}`, ...data };
+      return Promise.resolve(membersByKey[key]);
+    });
     prismaMock.organizationMember.findMany = jest.fn(({ where }) =>
       Promise.resolve(
         Object.values(membersByKey).filter(
@@ -301,11 +341,12 @@ describe('Organization RBAC (OWNER, DEVELOPER, VIEWER)', () => {
     ).rejects.toThrow(ForbiddenException);
 
     const viewerResult = await orgsService.getMembers('org-1', 'VIEWER');
-    expect(viewerResult.invitations.length).toBeGreaterThan(0);
-    expect(viewerResult.invitations[0]).not.toHaveProperty('token');
+    expect(viewerResult.invitations).toHaveLength(0);
 
     const ownerResult = await orgsService.getMembers('org-1', 'OWNER');
-    expect(ownerResult.invitations[0]).toHaveProperty('token');
+    expect(ownerResult.invitations.length).toBeGreaterThan(0);
+    // Tokens are hashed at rest and never readable back, even by OWNERs.
+    expect(ownerResult.invitations[0]).not.toHaveProperty('token');
   });
 
   it('enforces organization require2fa policy in OrgRoleGuard for users without 2FA enabled', async () => {

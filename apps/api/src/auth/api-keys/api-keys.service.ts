@@ -15,6 +15,7 @@ export const ALLOWED_API_SCOPES = [
   'databases:write',
   'storage:read',
   'storage:write',
+  'billing:read',
 ] as const;
 
 export type ApiKeyScope = (typeof ALLOWED_API_SCOPES)[number];
@@ -37,9 +38,23 @@ export class ApiKeysService {
     scopes: string[],
     expiresInDays?: number | null,
   ) {
-    const cleanName = name.trim();
+    const cleanName = (name || '').trim();
     if (!cleanName) {
       throw new BadRequestException('API key name is required.');
+    }
+    if (cleanName.length > 120) {
+      throw new BadRequestException('API key name is too long (max 120).');
+    }
+    if (
+      expiresInDays !== undefined &&
+      expiresInDays !== null &&
+      (!Number.isInteger(expiresInDays) ||
+        expiresInDays < 1 ||
+        expiresInDays > 365)
+    ) {
+      throw new BadRequestException(
+        'expiresInDays must be between 1 and 365.',
+      );
     }
 
     const validScopes = Array.from(
@@ -55,15 +70,26 @@ export class ApiKeysService {
       );
     }
 
-    const randomHex = crypto.randomBytes(16).toString('hex'); // 32 hex chars
+    const activeCount = await (this.prisma.apiKey as any)
+      ?.count?.({ where: { organizationId, revokedAt: null } })
+      ?.catch(() => 0);
+    if (typeof activeCount === 'number' && activeCount >= 50) {
+      throw new BadRequestException(
+        'Active API key limit reached for this organization (50). Revoke unused keys first.',
+      );
+    }
+
+    const randomHex = crypto.randomBytes(24).toString('hex'); // 48 hex chars
     const rawKey = `smy_live_${randomHex}`;
     const keyPrefix = rawKey.slice(0, 14);
     const keyHash = ApiKeysService.hashKey(rawKey);
 
-    const expiresAt =
-      expiresInDays && expiresInDays > 0
-        ? new Date(Date.now() + expiresInDays * 24 * 60 * 60 * 1000)
-        : null;
+    // Keys expire by default (90 days); an explicit null from an older
+    // client also gets the default rather than a never-expiring credential.
+    const effectiveDays = expiresInDays ?? 90;
+    const expiresAt = new Date(
+      Date.now() + effectiveDays * 24 * 60 * 60 * 1000,
+    );
 
     const record = await this.prisma.apiKey.create({
       data: {
@@ -120,7 +146,7 @@ export class ApiKeysService {
     });
   }
 
-  async revokeKey(organizationId: string, keyId: string) {
+  async revokeKey(organizationId: string, keyId: string, actorUserId?: string) {
     const existing = await this.prisma.apiKey.findFirst({
       where: {
         id: keyId,
@@ -139,6 +165,7 @@ export class ApiKeysService {
 
     void this.activity?.recordAudit({
       organizationId,
+      actorUserId: actorUserId ?? null,
       category: 'api_key',
       action: 'API_KEY_REVOKED',
       title: 'API key revoked',

@@ -4,7 +4,14 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { EncryptionService } from '../common/crypto/encryption.service';
 import { redactSecrets } from '../common/util/redact.util';
-import { cloneProjectRepository, safeRemoveDir } from './repo-workspace.util';
+import { semayBuildsDir } from './data-roots.util';
+import {
+  assertSafeBranchName,
+  cloneProjectRepository,
+  decryptGitHubToken,
+  execGit,
+  safeRemoveDir,
+} from './repo-workspace.util';
 
 export type QualityCheckStatus = 'PASSED' | 'FAILED' | 'SKIPPED';
 
@@ -33,10 +40,95 @@ interface Plan {
 @Injectable()
 export class QualityCheckService {
   private readonly rootDir: string;
+  private readonly workersRoot: string;
 
   constructor(private readonly encryption: EncryptionService) {
-    this.rootDir = path.resolve(process.cwd(), 'builds', 'quality-checks');
+    // Honor SEMAY_BUILDS_DIR (same root AppRunnerService uses): worker
+    // workspaces are bind-mounted into containers, so the path must be
+    // identical inside the API container and on the Docker host.
+    const buildsDir = semayBuildsDir();
+    this.rootDir = path.join(buildsDir, 'quality-checks');
     fs.mkdirSync(this.rootDir, { recursive: true });
+    this.workersRoot = path.join(buildsDir, 'workers');
+    fs.mkdirSync(this.workersRoot, { recursive: true });
+  }
+
+  /**
+   * Makes a local copy of the project source for a Background Worker.
+   * Returns the folder the worker container must mount, or null when the
+   * project has no Git repository (there is no code to run).
+   */
+  async prepareWorkerWorkspace(project: any): Promise<string | null> {
+    if (!project.repositoryUrl) return null;
+    const branch = project.branch || 'main';
+    const workDir = path.resolve(
+      this.workersRoot,
+      String(project.id).replace(/[^a-zA-Z0-9_-]/g, ''),
+    );
+    fs.mkdirSync(this.workersRoot, { recursive: true });
+
+    const alreadyCloned =
+      fs.existsSync(workDir) && fs.readdirSync(workDir).length > 0;
+    if (alreadyCloned) {
+      // Try to update the existing copy. When the network or the GitHub
+      // token fails, keep the copy that is already on disk.
+      await this.syncWorkspace(project, branch, workDir).catch(() => {});
+    } else {
+      await cloneProjectRepository(
+        this.encryption,
+        project,
+        branch,
+        workDir,
+        this.workersRoot,
+        CLONE_TIMEOUT_MS,
+      );
+    }
+
+    const appDir = project.rootDirectory
+      ? path.resolve(workDir, project.rootDirectory)
+      : workDir;
+    if (appDir !== workDir && !appDir.startsWith(workDir + path.sep)) {
+      throw new Error(
+        `Invalid root directory '${project.rootDirectory}'.`,
+      );
+    }
+    if (!fs.existsSync(appDir)) {
+      throw new Error(
+        `Root directory '${project.rootDirectory}' was not found in the repository.`,
+      );
+    }
+    return appDir;
+  }
+
+  private async syncWorkspace(project: any, branch: string, workDir: string) {
+    if (!fs.existsSync(path.join(workDir, '.git'))) return;
+    const token = decryptGitHubToken(this.encryption, project);
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      GIT_TERMINAL_PROMPT: '0',
+      GCM_INTERACTIVE: 'Never',
+      GIT_ASKPASS: 'echo',
+      SSH_ASKPASS: 'echo',
+    };
+    if (token) {
+      const basic = Buffer.from(`x-access-token:${token}`).toString('base64');
+      env.GIT_CONFIG_COUNT = '1';
+      env.GIT_CONFIG_KEY_0 = 'http.https://github.com/.extraheader';
+      env.GIT_CONFIG_VALUE_0 = `AUTHORIZATION: basic ${basic}`;
+    }
+    const safeBranch = assertSafeBranchName(branch);
+    await execGit(
+      ['-C', workDir, 'fetch', '--depth', '1', 'origin', safeBranch],
+      this.workersRoot,
+      env,
+      CLONE_TIMEOUT_MS,
+    );
+    await execGit(
+      ['-C', workDir, 'reset', '--hard', `origin/${safeBranch}`],
+      this.workersRoot,
+      env,
+      CLONE_TIMEOUT_MS,
+    );
   }
 
   async run(
@@ -147,10 +239,15 @@ export class QualityCheckService {
         install = `${install.trim()} --no-audit --no-fund`;
       }
 
-      const image = project.runtimeVersion?.includes('node')
-        ? project.runtimeVersion.includes('alpine')
-          ? project.runtimeVersion
-          : `${project.runtimeVersion}-alpine`
+      // Only official node images; a runtimeVersion starting with '-'
+      // would otherwise be parsed by docker as a flag (e.g. -v /:/host).
+      const rawRuntime = String(project.runtimeVersion || '').trim();
+      const image = /^node(:[a-zA-Z0-9][a-zA-Z0-9._-]{0,40})?$/.test(rawRuntime)
+        ? rawRuntime.includes('alpine') || !rawRuntime.includes(':')
+          ? rawRuntime === 'node'
+            ? 'node:20-alpine'
+            : rawRuntime
+          : `${rawRuntime}-alpine`
         : 'node:20-alpine';
 
       if (checkType === 'TYPECHECK') {

@@ -7,9 +7,8 @@ import {
   KeyRound,
   Settings as SettingsIcon,
   ShieldCheck,
-  Users,
 } from "lucide-react";
-import { api } from "../../lib/api";
+import { api, getApiErrorMessage } from "../../lib/api";
 import { ConsoleShell } from "../../components/console/ConsoleShell";
 import { PageContainer } from "../../components/console/PageContainer";
 import { PageHeader } from "../../components/console/PageHeader";
@@ -20,15 +19,15 @@ import {
 } from "../../components/settings/SettingsGeneralTab";
 import { SettingsSecurityTab } from "../../components/settings/SettingsSecurityTab";
 import { SettingsIntegrationsTab } from "../../components/settings/SettingsIntegrationsTab";
-import { SettingsTeamTab } from "../../components/settings/SettingsTeamTab";
 import { SettingsApiKeysTab } from "../../components/settings/SettingsApiKeysTab";
 import { SettingsAuditLogsTab } from "../../components/settings/SettingsAuditLogsTab";
+import { SettingsAccountTab } from "./settings-account-tab";
 
 type SettingsTabKey =
+  | "account"
   | "general"
   | "security"
   | "integrations"
-  | "team"
   | "api-keys"
   | "audit-logs";
 
@@ -37,16 +36,16 @@ const TABS: Array<{
   label: string;
   icon: typeof SettingsIcon;
 }> = [
-  { key: "general", label: "General", icon: SettingsIcon },
-  { key: "security", label: "Authentication & Security", icon: ShieldCheck },
-  { key: "integrations", label: "Git & Integrations", icon: GitBranch },
-  { key: "team", label: "Team Members", icon: Users },
+  { key: "account", label: "Account", icon: SettingsIcon },
+  { key: "general", label: "Workspace", icon: SettingsIcon },
+  { key: "security", label: "Security", icon: ShieldCheck },
+  { key: "integrations", label: "Git Connections", icon: GitBranch },
   { key: "api-keys", label: "API Keys", icon: KeyRound },
   { key: "audit-logs", label: "Audit Logs", icon: FileText },
 ];
 
 export default function SettingsPage() {
-  const [activeTab, setActiveTab] = useState<SettingsTabKey>("general");
+  const [activeTab, setActiveTab] = useState<SettingsTabKey>("account");
   const [profile, setProfile] = useState<SettingsProfile | null>(null);
   const [orgs, setOrgs] = useState<SettingsOrg[]>([]);
   const [activeOrg, setActiveOrg] = useState<SettingsOrg | null>(null);
@@ -57,22 +56,15 @@ export default function SettingsPage() {
       user: { id: string; firstName: string; lastName: string; email: string };
     }>
   >([]);
-  const [invitations, setInvitations] = useState<
-    Array<{
-      id: string;
-      email: string;
-      role: string;
-      token?: string;
-      expiresAt: string;
-    }>
-  >([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [oauthFeedback, setOauthFeedback] = useState<{
     kind: "success" | "error";
     text: string;
   } | null>(null);
 
   const loadAll = useCallback(async () => {
+    setLoadError("");
     try {
       const [profRes, orgsRes] = await Promise.all([
         api.get<{ data?: SettingsProfile }>("/auth/profile"),
@@ -94,15 +86,16 @@ export default function SettingsPage() {
       if (current) {
         localStorage.setItem("semay_org_id", current.id);
         localStorage.setItem("semay_org_role", current.role);
+        window.dispatchEvent(new Event("semay-org-change"));
         const membersRes = await api.get(`/organizations/${current.id}/members`);
         setMembers(membersRes.data?.members || []);
-        setInvitations(membersRes.data?.invitations || []);
       } else {
         setMembers([]);
-        setInvitations([]);
       }
-    } catch {
-      // handled by axios interceptor if 401
+    } catch (err) {
+      setLoadError(
+        getApiErrorMessage(err, "Settings could not be loaded from the API."),
+      );
     } finally {
       setLoading(false);
     }
@@ -110,6 +103,10 @@ export default function SettingsPage() {
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
+    if (params.get("tab") === "team") {
+      window.location.replace("/teams");
+      return;
+    }
     const tabParam = params.get("tab") as SettingsTabKey | null;
     if (tabParam && TABS.some((t) => t.key === tabParam)) {
       setActiveTab(tabParam);
@@ -132,6 +129,9 @@ export default function SettingsPage() {
       return;
     }
     loadAll();
+    const onOrgChange = () => void loadAll();
+    window.addEventListener("semay-org-change", onOrgChange);
+    return () => window.removeEventListener("semay-org-change", onOrgChange);
   }, [loadAll]);
 
   const isSoleOwner = useMemo(() => {
@@ -143,10 +143,7 @@ export default function SettingsPage() {
   return (
     <ConsoleShell breadcrumb="Settings">
       <PageContainer>
-        <PageHeader
-          title="Settings"
-          description="Manage your profile, workspace identity, 2FA & active sessions, Git integrations, team RBAC, API keys, and audit logs."
-        />
+        <PageHeader title={"Settings"} description={"Your account, workspace, security, API keys, and activity history — all in one place. Team members are on the Team page."} />
 
         {oauthFeedback && (
           <div
@@ -160,43 +157,62 @@ export default function SettingsPage() {
             <button
               type="button"
               onClick={() => setOauthFeedback(null)}
-              className="text-current/80 hover:text-current font-mono text-[11px] cursor-pointer"
+              className="text-current/80 hover:text-current font-mono text-[12px] cursor-pointer"
             >
-              Dismiss
+              {"Dismiss"}
             </button>
           </div>
         )}
 
         {/* Tab Bar */}
-        <div className="flex items-center gap-1 overflow-x-auto border-b border-[var(--border-hairline)]">
-          {TABS.map((t) => {
-            const Icon = t.icon;
-            const active = activeTab === t.key;
+        <div role="tablist" aria-label="Settings sections" className="flex items-center gap-1 overflow-x-auto border-b border-[var(--border-hairline)]">
+          {TABS.map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.key;
             return (
               <button
-                key={t.key}
+                key={tab.key}
                 type="button"
+                role="tab"
+                aria-selected={active}
                 onClick={() => {
-                  setActiveTab(t.key);
-                  window.history.replaceState(null, "", `/settings?tab=${t.key}`);
+                  setActiveTab(tab.key);
+                  window.history.replaceState(null, "", `/settings?tab=${tab.key}`);
                 }}
                 className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-medium border-b-2 whitespace-nowrap transition-colors cursor-pointer ${
                   active
-                    ? "border-[#0EA5E9] text-[var(--text-primary)]"
+                    ? "border-[#10B981] text-[var(--text-primary)]"
                     : "border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                 }`}
               >
                 <Icon className="w-3.5 h-3.5" />
-                <span>{t.label}</span>
+                <span>{tab.label}</span>
               </button>
             );
           })}
         </div>
 
-        {loading || !profile ? (
-          <div className="h-64 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] animate-pulse" />
+        {loading ? (
+          <div className="h-64 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] animate-pulse" aria-label="Loading settings" />
+        ) : !profile ? (
+          <div role="alert" className="rounded-md border border-rose-500/35 bg-rose-500/10 px-5 py-6 text-xs text-rose-400 space-y-3">
+            <p>{loadError || "Settings could not be loaded."}</p>
+            <button
+              type="button"
+              onClick={() => {
+                setLoading(true);
+                void loadAll();
+              }}
+              className="h-10 px-4 rounded-md semay-btn-primary text-xs font-semibold cursor-pointer"
+            >
+              {"Retry"}
+            </button>
+          </div>
         ) : (
           <div className="pt-2">
+            {activeTab === "account" && (
+              <SettingsAccountTab profile={profile} onRefresh={loadAll} />
+            )}
             {activeTab === "general" && (
               <SettingsGeneralTab
                 profile={profile}
@@ -217,14 +233,6 @@ export default function SettingsPage() {
               <SettingsIntegrationsTab
                 profile={profile}
                 activeOrg={activeOrg}
-                onRefresh={loadAll}
-              />
-            )}
-            {activeTab === "team" && (
-              <SettingsTeamTab
-                activeOrg={activeOrg}
-                members={members}
-                invitations={invitations}
                 onRefresh={loadAll}
               />
             )}

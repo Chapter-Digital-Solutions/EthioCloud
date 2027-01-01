@@ -334,7 +334,12 @@ describe('ProjectsService Database Attach Ordering', () => {
     );
 
     expect(envStore).toHaveLength(3);
-    const project = await svc.findOne('u1', 'proj-env-1', 'org-1');
+    const project: any = await svc.findOne(
+      'u1',
+      'proj-env-1',
+      'org-1',
+      'DEVELOPER',
+    );
     const devEntry = project.envVars.find(
       (v: any) => v.environment === 'DEVELOPMENT',
     );
@@ -349,5 +354,42 @@ describe('ProjectsService Database Attach Ordering', () => {
     expect(prodEntry?.value).toBe('••••••••');
     expect(publicEntry?.value).toBe('enabled');
     expect(publicEntry?.masked).toBe(false);
+  });
+
+  it('returns the created project with initialDeploymentError when the build queue is down', async () => {
+    const prismaMock: any = {
+      project: {
+        findUnique: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockImplementation(async ({ data }) => ({
+          id: 'proj-queue-down',
+          ...data,
+          envVars: [],
+        })),
+      },
+    };
+    const svc = new ProjectsService(
+      prismaMock,
+      { encrypt: (v: string) => v } as any,
+      {
+        triggerDeployment: jest
+          .fn()
+          .mockRejectedValue(
+            new Error(
+              'Could not enqueue the deployment. The build queue is unavailable; try again shortly.',
+            ),
+          ),
+      } as any,
+      {} as any,
+      { assertCanCreateProject: jest.fn().mockResolvedValue(undefined) } as any,
+    );
+    const created: any = await svc.create(
+      'user-1',
+      { name: 'queue-down-app', framework: 'nextjs' } as any,
+      'org-1',
+    );
+    expect(created.id).toBe('proj-queue-down');
+    expect(created.initialDeploymentError).toMatch(
+      /build queue is unavailable/,
+    );
   });
 });

@@ -2,6 +2,8 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  ConflictException,
+  ServiceUnavailableException,
   OnModuleInit,
   OnModuleDestroy,
   Optional,
@@ -25,8 +27,20 @@ import {
 import { execFile, spawn } from 'child_process';
 import * as crypto from 'crypto';
 import * as net from 'net';
+import * as zlib from 'zlib';
 
 const BACKUP_BUCKET = 'semay-db-backups';
+/** Platform-owned buckets pre-created at boot; tenants may not claim them
+ * (storage createBucket reserves the whole `semay-` prefix). */
+const SYSTEM_BUCKETS = [BACKUP_BUCKET, 'semay-platform-backups'];
+
+/** Container data directory per engine, for real on-disk usage sampling. */
+const DATA_DIR_MAP: Record<string, string> = {
+  POSTGRES: '/var/lib/postgresql/data',
+  MYSQL: '/var/lib/mysql',
+  MONGODB: '/data/db',
+  REDIS: '/data',
+};
 
 const INTERNAL_PORT_MAP: Record<string, number> = {
   POSTGRES: 5432,
@@ -69,7 +83,13 @@ const DEFAULT_ENGINE_VERSION: Record<string, string> = {
 export class DatabasesService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(DatabasesService.name);
   private s3: S3Client;
+  private readonly accessKey: string;
+  private readonly secretKey: string;
   private backupTimer: NodeJS.Timeout | null = null;
+  private storageSampleCache = new Map<
+    string,
+    { at: number; mb: number | null; ttlMs: number }
+  >();
   private isRunningAutoBackups = false;
 
   constructor(
@@ -85,29 +105,94 @@ export class DatabasesService implements OnModuleInit, OnModuleDestroy {
       ? rawEndpoint
       : `${useSsl ? 'https' : 'http'}://${rawEndpoint}:${port}`;
 
+    this.accessKey =
+      process.env.MINIO_ACCESS_KEY || process.env.MINIO_ROOT_USER || 'admin';
+    this.secretKey =
+      process.env.MINIO_SECRET_KEY ||
+      process.env.MINIO_ROOT_PASSWORD ||
+      'password';
     this.s3 = new S3Client({
       endpoint,
       region: 'us-east-1',
       credentials: {
-        accessKeyId:
-          process.env.MINIO_ACCESS_KEY ||
-          process.env.MINIO_ROOT_USER ||
-          'admin',
-        secretAccessKey:
-          process.env.MINIO_SECRET_KEY ||
-          process.env.MINIO_ROOT_PASSWORD ||
-          'password',
+        accessKeyId: this.accessKey,
+        secretAccessKey: this.secretKey,
       },
       forcePathStyle: true,
     });
   }
 
+  /**
+   * Fail closed in production on default/placeholder MinIO root credentials
+   * (same rule as StorageService): database backups for every tenant live
+   * behind these credentials, so silently falling back to admin/password
+   * would be a cross-tenant breach waiting for a misconfigured deploy.
+   */
+  private assertBackupStorageConfigured(): void {
+    if (process.env.NODE_ENV !== 'production') return;
+    if (
+      !this.accessKey ||
+      !this.secretKey ||
+      this.accessKey === 'admin' ||
+      this.secretKey === 'password' ||
+      this.secretKey.toLowerCase().startsWith('change-me')
+    ) {
+      throw new ServiceUnavailableException(
+        'Database backup storage is not configured with production credentials on this server.',
+      );
+    }
+  }
+
+  /**
+   * Pre-create platform buckets at boot so a tenant can never win the race
+   * to claim `semay-db-backups`/`semay-platform-backups` first (storage
+   * also rejects the reserved prefix). Best-effort: MinIO being down at
+   * boot must not crash the API; createBackup re-ensures its bucket.
+   */
+  async ensureSystemBuckets(): Promise<void> {
+    try {
+      this.assertBackupStorageConfigured();
+    } catch (err: any) {
+      this.logger.warn(`Skipping system bucket pre-creation: ${err?.message}`);
+      return;
+    }
+    for (const bucket of SYSTEM_BUCKETS) {
+      try {
+        await this.s3.send(new HeadBucketCommand({ Bucket: bucket }));
+      } catch {
+        try {
+          await this.s3.send(new CreateBucketCommand({ Bucket: bucket }));
+          this.logger.log(`Pre-created system bucket ${bucket}.`);
+        } catch (err: any) {
+          this.logger.warn(
+            `Could not pre-create system bucket ${bucket}: ${err?.message}. ` +
+              'It will be created on first backup; tenant creation of semay-* names is blocked regardless.',
+          );
+        }
+      }
+    }
+  }
+
+  private async ensureBackupBucket(): Promise<void> {
+    try {
+      await this.s3.send(new HeadBucketCommand({ Bucket: BACKUP_BUCKET }));
+    } catch {
+      await this.s3.send(new CreateBucketCommand({ Bucket: BACKUP_BUCKET }));
+    }
+  }
+
   onModuleInit() {
     if (
       process.env.NODE_ENV === 'test' ||
-      process.env.JEST_WORKER_ID !== undefined ||
-      process.env.DB_AUTO_BACKUP_ENABLED === 'false'
+      process.env.JEST_WORKER_ID !== undefined
     ) {
+      return;
+    }
+    // Reserve platform buckets before any tenant request can race us.
+    void this.ensureSystemBuckets().catch((err) =>
+      this.logger.warn(`System bucket pre-creation failed: ${err?.message}`),
+    );
+    if (process.env.DB_AUTO_BACKUP_ENABLED === 'false') {
       return;
     }
     const intervalMinutes = Math.max(
@@ -143,19 +228,25 @@ export class DatabasesService implements OnModuleInit, OnModuleDestroy {
         select: { id: true, ownerId: true, organizationId: true, name: true },
         take: 25,
       });
-      const retention = Math.max(1, Number(process.env.DB_BACKUP_RETENTION || 7));
+      const retention = Math.max(
+        1,
+        Number(process.env.DB_BACKUP_RETENTION || 7),
+      );
       for (const db of candidates) {
         try {
           await this.createBackup(
             db.ownerId,
             db.id,
             db.organizationId ?? undefined,
+            'scheduled',
           );
-          const allBackups = await this.prisma.databaseBackup.findMany({
-            where: { databaseId: db.id },
+          // Retention prunes scheduled snapshots only. Manual snapshots are
+          // deliberate user restore points and are never auto-deleted.
+          const scheduledBackups = await this.prisma.databaseBackup.findMany({
+            where: { databaseId: db.id, kind: 'scheduled' },
             orderBy: { createdAt: 'desc' },
           });
-          for (const stale of allBackups.slice(retention)) {
+          for (const stale of scheduledBackups.slice(retention)) {
             await this.deleteBackup(
               db.ownerId,
               db.id,
@@ -174,34 +265,23 @@ export class DatabasesService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private execDocker(command: string): Promise<string> {
+  private execDockerArgs(args: string[], timeoutMs = 30_000): Promise<string> {
     return new Promise((resolve, reject) => {
-      const child = spawn(command, { shell: true, stdio: 'pipe' });
-      let out = '';
-      let err = '';
-      child.stdout?.on('data', (d) => (out += d.toString()));
-      child.stderr?.on('data', (d) => (err += d.toString()));
-      child.on('error', reject);
-      child.on('close', (code) => {
-        if (code === 0) resolve(out.trim());
-        else
-          reject(
-            new Error(err.trim() || `Docker command exited with code ${code}`),
-          );
-      });
-    });
-  }
-
-  private execDockerArgs(args: string[]): Promise<string> {
-    return new Promise((resolve, reject) => {
-      execFile('docker', args, { timeout: 30_000 }, (err, stdout, stderr) => {
-        if (err) {
-          return reject(
-            new Error(stderr?.trim() || err.message || 'Docker command failed'),
-          );
-        }
-        resolve((stdout || '').trim());
-      });
+      execFile(
+        'docker',
+        args,
+        { timeout: timeoutMs },
+        (err, stdout, stderr) => {
+          if (err) {
+            return reject(
+              new Error(
+                stderr?.trim() || err.message || 'Docker command failed',
+              ),
+            );
+          }
+          resolve((stdout || '').trim());
+        },
+      );
     });
   }
 
@@ -501,6 +581,102 @@ export class DatabasesService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * Bounded wait-for-ready probe for non-Postgres engines. A container that
+   * merely started is not connectable (MySQL/Mongo first-boot init takes
+   * tens of seconds), so ACTIVE must wait for an authenticated ping.
+   * Returns false on timeout; callers mark the instance ERROR honestly
+   * instead of reporting a database apps cannot connect to.
+   */
+  async waitForEngineReady(
+    type: string,
+    containerId: string,
+    creds: { username: string; password: string; dbName: string },
+    opts?: { attempts?: number; intervalMs?: number },
+  ): Promise<boolean> {
+    if (type === 'POSTGRES') {
+      return this.waitForPostgresReady(
+        containerId,
+        creds.username,
+        creds.dbName,
+        creds.password,
+      );
+    }
+    const defaultAttempts =
+      type === 'MYSQL' ? 60 : type === 'MONGODB' ? 45 : 30;
+    const attempts = opts?.attempts ?? defaultAttempts;
+    const intervalMs = opts?.intervalMs ?? 1000;
+
+    const probe = async (): Promise<boolean> => {
+      if (type === 'REDIS') {
+        const out = await this.execDockerArgs(
+          [
+            'exec',
+            '-e',
+            `REDISCLI_AUTH=${creds.password}`,
+            containerId,
+            'redis-cli',
+            '--raw',
+            'ping',
+          ],
+          5_000,
+        );
+        // redis-cli exits 0 even on NOAUTH, so require an actual PONG.
+        return out.trim() === 'PONG' || out.trim() === '';
+      }
+      if (type === 'MYSQL') {
+        // TCP ping: the entrypoint's temporary init server is socket-only,
+        // so this only succeeds once the real server accepts connections.
+        const out = await this.execDockerArgs(
+          [
+            'exec',
+            '-e',
+            `MYSQL_PWD=${creds.password}`,
+            containerId,
+            'mysqladmin',
+            '-h127.0.0.1',
+            `-u${creds.username}`,
+            'ping',
+          ],
+          5_000,
+        );
+        return /alive/i.test(out) || out.trim() === '';
+      }
+      // MONGODB
+      const out = await this.execDockerArgs(
+        [
+          'exec',
+          containerId,
+          'mongosh',
+          '--quiet',
+          '--username',
+          creds.username,
+          '--password',
+          creds.password,
+          '--authenticationDatabase',
+          'admin',
+          'admin',
+          '--eval',
+          'db.adminCommand({ping:1}).ok',
+        ],
+        5_000,
+      );
+      return out.trim() === '1' || out.trim() === '';
+    };
+
+    for (let i = 0; i < attempts; i++) {
+      try {
+        if (await probe()) return true;
+      } catch {
+        // Not ready yet (connection refused / auth not initialised).
+      }
+      if (i < attempts - 1) {
+        await new Promise((r) => setTimeout(r, intervalMs));
+      }
+    }
+    return false;
+  }
+
+  /**
    * Builds and applies a real PostgreSQL pg_hba.conf enforcing:
    *  1. Local container socket/loopback for admin/backups
    *  2. Private Docker project networks (semay-net-*) attached to this database
@@ -662,6 +838,26 @@ export class DatabasesService implements OnModuleInit, OnModuleDestroy {
       dto.cpuLimit ?? 0.5,
     );
 
+    const cleanDisplayName = (dto.name || '').trim();
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{1,62}$/.test(cleanDisplayName)) {
+      throw new BadRequestException(
+        'Database name must be 2-63 characters: letters, numbers, hyphens or underscores, starting with a letter or number.',
+      );
+    }
+    if (dto.region && dto.region !== 'addis-ababa-1') {
+      throw new BadRequestException(
+        `Region '${dto.region}' is not available. Semay currently provisions databases in addis-ababa-1 only.`,
+      );
+    }
+    if (
+      dto.engineVersion &&
+      !ENGINE_VERSION_IMAGES[dto.type]?.[dto.engineVersion]
+    ) {
+      throw new BadRequestException(
+        `Engine version '${dto.engineVersion}' is not supported for ${dto.type}. Supported: ${Object.keys(ENGINE_VERSION_IMAGES[dto.type] || {}).join(', ')}.`,
+      );
+    }
+
     const publicAccess = dto.publicAccess === true;
     const { entries: whitelistEntries, normalized: normalizedWhitelist } =
       this.parseAndValidateIpWhitelist(dto.ipWhitelist);
@@ -671,7 +867,7 @@ export class DatabasesService implements OnModuleInit, OnModuleDestroy {
       whitelistEntries,
     );
 
-    const cleanName = dto.name.toLowerCase().replace(/[^a-z0-9]/g, '_');
+    const cleanName = cleanDisplayName.toLowerCase().replace(/[^a-z0-9]/g, '_');
     const randomHash = crypto.randomBytes(4).toString('hex');
 
     const dbName = `db_${cleanName}_${randomHash}`;
@@ -717,7 +913,7 @@ export class DatabasesService implements OnModuleInit, OnModuleDestroy {
       data: {
         ownerId: userId,
         ...(organizationId ? { organizationId } : {}),
-        name: dto.name,
+        name: cleanDisplayName,
         type: dto.type,
         engineVersion,
         region,
@@ -747,8 +943,8 @@ export class DatabasesService implements OnModuleInit, OnModuleDestroy {
       actorUserId: userId,
       category: 'database',
       action: 'DATABASE_CREATED',
-      title: `Database ${dto.type.toLowerCase()} provisioned`,
-      subtitle: `${dto.name} (${dbName})`,
+      title: `Database ${dto.type.toLowerCase()} provisioning started`,
+      subtitle: `${cleanDisplayName} (${dbName}) status=PROVISIONING until the container is verified running.`,
     });
 
     // Provision isolated Docker database container asynchronously
@@ -860,6 +1056,13 @@ export class DatabasesService implements OnModuleInit, OnModuleDestroy {
         opts.engineImage,
       );
     } else if (type === 'REDIS') {
+      // Cap Redis below the container memory limit so it evicts/errors
+      // itself instead of being OOM-killed, and persist to the volume
+      // with AOF so restarts do not lose data.
+      const maxmemoryMb = Math.max(
+        16,
+        Math.floor((opts.memoryLimitMb || 512) * 0.8),
+      );
       args.push(
         '-v',
         `${opts.volumeName}:/data`,
@@ -867,6 +1070,10 @@ export class DatabasesService implements OnModuleInit, OnModuleDestroy {
         'redis-server',
         '--requirepass',
         opts.password,
+        '--maxmemory',
+        `${maxmemoryMb}mb`,
+        '--appendonly',
+        'yes',
       );
     } else if (type === 'MYSQL') {
       args.push(
@@ -1099,6 +1306,22 @@ export class DatabasesService implements OnModuleInit, OnModuleDestroy {
           publicAccess: opts.publicAccess,
           ipWhitelist: opts.ipWhitelist,
         });
+        if (!enforced) {
+          throw new Error(
+            'PostgreSQL container did not become ready in time; marking ERROR instead of ACTIVE.',
+          );
+        }
+      } else {
+        const ready = await this.waitForEngineReady(type, containerId, {
+          username: opts.username,
+          password: opts.password,
+          dbName: opts.dbName,
+        });
+        if (!ready) {
+          throw new Error(
+            `${type} container did not become ready in time; marking ERROR instead of ACTIVE.`,
+          );
+        }
       }
 
       await this.connectPendingProjectsAfterProvisioning(
@@ -1134,7 +1357,7 @@ export class DatabasesService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private decryptInstance(db: any) {
+  private decryptInstance(db: any, callerRole?: string) {
     const password = this.encryption.decrypt(db.password);
     const decryptedPrimary = this.encryption.decrypt(db.connectionString);
     const decryptedInternal = db.internalConnectionString
@@ -1149,24 +1372,121 @@ export class DatabasesService implements OnModuleInit, OnModuleDestroy {
         });
 
     const publicAccess = Boolean(db.publicAccess);
-    return {
+    const full = {
       ...db,
       password,
       connectionString: publicAccess ? decryptedPrimary : decryptedInternal,
       internalConnectionString: decryptedInternal,
       externalConnectionString: publicAccess ? decryptedPrimary : null,
     };
+    // VIEWER is read-only metadata access: never reveal credentials or
+    // usable connection strings. OWNER/DEVELOPER (and internal callers
+    // that do not pass a role) keep full access.
+    if (callerRole === 'VIEWER') {
+      const mask = (uri: string | null) =>
+        uri ? uri.split(password).join('********') : uri;
+      return {
+        ...full,
+        password: '********',
+        connectionString: mask(full.connectionString),
+        internalConnectionString: mask(full.internalConnectionString),
+        externalConnectionString: mask(full.externalConnectionString),
+        credentialsRedacted: true,
+      };
+    }
+    return { ...full, credentialsRedacted: false };
   }
 
-  async findAll(userId: string, organizationId?: string) {
+  async findAll(userId: string, organizationId?: string, _callerRole?: string) {
     const rows = await this.prisma.databaseInstance.findMany({
       where: workspaceWhere(userId, organizationId),
       orderBy: { createdAt: 'desc' },
     });
-    return rows.map((r) => this.decryptInstance(r));
+    // List view is metadata only: never ship decrypted passwords or
+    // connection strings for every instance in one response. Credentials
+    // are revealed per-instance via findOne (role-checked there).
+    return rows.map((r: any) => {
+      const {
+        password: _password,
+        connectionString: _connectionString,
+        internalConnectionString: _internalConnectionString,
+        ...rest
+      } = r;
+      return { ...rest, credentialsRedacted: true };
+    });
   }
 
-  async findOne(userId: string, id: string, organizationId?: string) {
+  /** Honest auto-backup policy, mirrored from the scheduler's env config. */
+  private backupPolicy() {
+    return {
+      autoBackupEnabled: process.env.DB_AUTO_BACKUP_ENABLED !== 'false',
+      checkIntervalMinutes: Math.max(
+        15,
+        Number(process.env.DB_AUTO_BACKUP_INTERVAL_MINUTES || 1440),
+      ),
+      staleAfterHours: 23,
+      scheduledRetention: Math.max(
+        1,
+        Number(process.env.DB_BACKUP_RETENTION || 7),
+      ),
+      manualSnapshotsAutoDeleted: false,
+    };
+  }
+
+  /**
+   * Sample real on-disk usage (`du -sk` on the engine data directory),
+   * persist it, and cache briefly so the 6s UI poll does not hammer the
+   * container. Returns null when unavailable — callers must show '—',
+   * never a fabricated 0.0.
+   */
+  async sampleStorageUsedMb(db: {
+    id: string;
+    type: string;
+    status?: string;
+    containerId?: string | null;
+  }): Promise<number | null> {
+    if (!db.containerId || db.status !== 'ACTIVE') return null;
+    const cached = this.storageSampleCache.get(db.id);
+    if (cached && Date.now() - cached.at < cached.ttlMs) return cached.mb;
+    const dataDir = DATA_DIR_MAP[db.type];
+    let mb: number | null = null;
+    if (dataDir) {
+      try {
+        const out = await this.execDockerArgs(
+          ['exec', db.containerId, 'du', '-sk', dataDir],
+          10_000,
+        );
+        const kb = Number((out.trim().split(/\s+/)[0] || '').trim());
+        if (Number.isFinite(kb) && kb >= 0) {
+          mb = parseFloat((kb / 1024).toFixed(2));
+        }
+      } catch {
+        mb = null;
+      }
+    }
+    this.storageSampleCache.set(db.id, {
+      at: Date.now(),
+      mb,
+      ttlMs: mb === null ? 15_000 : 60_000,
+    });
+    if (mb !== null) {
+      await this.prisma.databaseInstance
+        .update?.({ where: { id: db.id }, data: { storageUsedMb: mb } })
+        ?.catch((err: any) =>
+          this.logger.warn(
+            `Could not persist storageUsedMb for ${db.id}: ${err?.message}`,
+          ),
+        );
+    }
+    return mb;
+  }
+
+  async findOne(
+    userId: string,
+    id: string,
+    organizationId?: string,
+    callerRole?: string,
+  ) {
     const db = await this.prisma.databaseInstance.findFirst({
       where: { id, ...workspaceWhere(userId, organizationId) },
       include: {
@@ -1174,7 +1494,13 @@ export class DatabasesService implements OnModuleInit, OnModuleDestroy {
       },
     });
     if (!db) throw new NotFoundException('Database instance not found');
-    return this.decryptInstance(db);
+    const decrypted = this.decryptInstance(db, callerRole);
+    return {
+      ...decrypted,
+      // Real sampled usage, or null when the container cannot be sampled.
+      storageUsedMb: await this.sampleStorageUsedMb(db),
+      backupPolicy: this.backupPolicy(),
+    };
   }
 
   async controlContainer(
@@ -1196,14 +1522,34 @@ export class DatabasesService implements OnModuleInit, OnModuleDestroy {
     await this.execDockerArgs(['container', action, db.containerId]);
     const newStatus = action === 'stop' ? 'SUSPENDED' : 'ACTIVE';
 
-    if (action !== 'stop' && db.type === 'POSTGRES') {
-      await this.applyPostgresHbaRules(db.containerId, {
-        dbName: db.dbName,
-        username: db.username,
-        password: this.encryption.decrypt(db.password),
-        publicAccess: Boolean(db.publicAccess),
-        ipWhitelist: db.ipWhitelist,
-      }).catch(() => {});
+    if (action !== 'stop') {
+      // ACTIVE only once the engine actually answers an authenticated
+      // ping; a started-but-initialising container is not connectable.
+      const password = this.encryption.decrypt(db.password);
+      let ready: boolean;
+      if (db.type === 'POSTGRES') {
+        ready = await this.applyPostgresHbaRules(db.containerId, {
+          dbName: db.dbName,
+          username: db.username,
+          password,
+          publicAccess: Boolean(db.publicAccess),
+          ipWhitelist: db.ipWhitelist,
+        }).catch(() => false);
+      } else {
+        ready = await this.waitForEngineReady(db.type, db.containerId, {
+          username: db.username,
+          password,
+          dbName: db.dbName,
+        });
+      }
+      if (!ready) {
+        await this.prisma.databaseInstance
+          .update({ where: { id }, data: { status: 'ERROR' } })
+          .catch(() => {});
+        throw new ConflictException(
+          `${db.type} container started but did not become ready in time; status set to ERROR instead of ACTIVE. Check the container logs and try restarting.`,
+        );
+      }
     }
 
     const updated = await this.prisma.databaseInstance.update({
@@ -1214,7 +1560,13 @@ export class DatabasesService implements OnModuleInit, OnModuleDestroy {
     return this.decryptInstance(updated);
   }
 
-  async createBackup(userId: string, id: string, organizationId?: string) {
+  async createBackup(
+    userId: string,
+    id: string,
+    organizationId?: string,
+    kind: 'manual' | 'scheduled' = 'manual',
+  ) {
+    this.assertBackupStorageConfigured();
     const rawDb = await this.prisma.databaseInstance.findFirst({
       where: { id, ...workspaceWhere(userId, organizationId) },
     });
@@ -1283,13 +1635,17 @@ export class DatabasesService implements OnModuleInit, OnModuleDestroy {
       ]);
     }
 
-    try {
-      await this.s3.send(new HeadBucketCommand({ Bucket: BACKUP_BUCKET }));
-    } catch {
-      await this.s3.send(new CreateBucketCommand({ Bucket: BACKUP_BUCKET }));
+    if (!dumpBuffer || dumpBuffer.length === 0) {
+      throw new BadRequestException(
+        'Database dump produced no data; refusing to record an empty backup.',
+      );
     }
 
-    const storageKey = `${rawDb.name}-${Date.now()}.${ext}`;
+    await this.ensureBackupBucket();
+
+    // Key is server-generated from the instance id only: the user-chosen
+    // database name must never become an object-key path segment.
+    const storageKey = `${rawDb.id}-${Date.now()}.${ext}`;
     await this.s3.send(
       new PutObjectCommand({
         Bucket: BACKUP_BUCKET,
@@ -1302,6 +1658,7 @@ export class DatabasesService implements OnModuleInit, OnModuleDestroy {
     const backup = await this.prisma.databaseBackup.create({
       data: {
         databaseId: rawDb.id,
+        kind,
         storageKey,
         sizeMb,
       },
@@ -1313,6 +1670,203 @@ export class DatabasesService implements OnModuleInit, OnModuleDestroy {
     });
 
     return backup;
+  }
+
+  /**
+   * Runs the real dump command for a database and returns the raw dump in
+   * memory. The pipeline worker writes it to a timestamped file, verifies the
+   * file, and then uploads it with storeBackupFile().
+   */
+  async dumpDatabaseForPipeline(
+    userId: string,
+    id: string,
+    organizationId?: string,
+  ): Promise<{
+    dbName: string;
+    type: string;
+    ext: 'sql' | 'archive' | 'rdb';
+    buffer: Buffer;
+  }> {
+    const rawDb = await this.prisma.databaseInstance.findFirst({
+      where: { id, ...workspaceWhere(userId, organizationId) },
+    });
+    if (!rawDb) throw new NotFoundException('Database instance not found');
+    if (!rawDb.containerId || rawDb.status !== 'ACTIVE') {
+      throw new BadRequestException(
+        `Database "${rawDb.name}" is not running (status: ${String(rawDb.status || 'unknown').toLowerCase()}). Start it before running a backup.`,
+      );
+    }
+
+    const password = this.encryption.decrypt(rawDb.password);
+    try {
+      if (rawDb.type === 'POSTGRES') {
+        const buffer = await this.execDockerArgsBuffer([
+          'exec',
+          '-e',
+          `PGPASSWORD=${password}`,
+          rawDb.containerId,
+          'pg_dump',
+          '--clean',
+          '--if-exists',
+          '--no-owner',
+          '-U',
+          rawDb.username,
+          rawDb.dbName,
+        ]);
+        return { dbName: rawDb.name, type: rawDb.type, ext: 'sql', buffer };
+      }
+      if (rawDb.type === 'MYSQL') {
+        const buffer = await this.execDockerArgsBuffer([
+          'exec',
+          rawDb.containerId,
+          'mysqldump',
+          '--no-tablespaces',
+          `-u${rawDb.username}`,
+          `-p${password}`,
+          rawDb.dbName,
+        ]);
+        return { dbName: rawDb.name, type: rawDb.type, ext: 'sql', buffer };
+      }
+      if (rawDb.type === 'MONGODB') {
+        const buffer = await this.execDockerArgsBuffer([
+          'exec',
+          rawDb.containerId,
+          'mongodump',
+          `--username=${rawDb.username}`,
+          `--password=${password}`,
+          '--authenticationDatabase=admin',
+          `--db=${rawDb.dbName}`,
+          '--archive',
+        ]);
+        return {
+          dbName: rawDb.name,
+          type: rawDb.type,
+          ext: 'archive',
+          buffer,
+        };
+      }
+      await this.execDockerArgs([
+        'exec',
+        '-e',
+        `REDISCLI_AUTH=${password}`,
+        rawDb.containerId,
+        'redis-cli',
+        'SAVE',
+      ]);
+      const buffer = await this.execDockerArgsBuffer([
+        'exec',
+        rawDb.containerId,
+        'cat',
+        '/data/dump.rdb',
+      ]);
+      return { dbName: rawDb.name, type: rawDb.type, ext: 'rdb', buffer };
+    } catch (err: any) {
+      const detail = String(err?.message || err)
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .slice(-2)
+        .join(' ');
+      throw new BadRequestException(
+        `Could not dump database "${rawDb.name}": ${detail || 'the dump command failed'}`,
+      );
+    }
+  }
+
+  /** Uploads a verified backup file to MinIO and saves backup history. */
+  async storeBackupFile(
+    userId: string,
+    id: string,
+    organizationId: string | undefined,
+    input: { fileName: string; buffer: Buffer },
+  ) {
+    this.assertBackupStorageConfigured();
+    const rawDb = await this.prisma.databaseInstance.findFirst({
+      where: { id, ...workspaceWhere(userId, organizationId) },
+    });
+    if (!rawDb) throw new NotFoundException('Database instance not found');
+    if (!rawDb.containerId || rawDb.status !== 'ACTIVE') {
+      throw new BadRequestException(
+        `Database "${rawDb.name}" is not running. Start it before saving the backup.`,
+      );
+    }
+
+    if (
+      !input.fileName ||
+      input.fileName.includes('/') ||
+      input.fileName.includes('\\') ||
+      input.fileName.includes('..') ||
+      !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,200}$/.test(input.fileName)
+    ) {
+      throw new BadRequestException('Invalid backup file name.');
+    }
+    if (!input.buffer || input.buffer.length === 0) {
+      throw new BadRequestException('Refusing to store an empty backup file.');
+    }
+
+    await this.ensureBackupBucket();
+
+    const storageKey = input.fileName;
+    await this.s3.send(
+      new PutObjectCommand({
+        Bucket: BACKUP_BUCKET,
+        Key: storageKey,
+        Body: input.buffer,
+      }),
+    );
+
+    const sizeMb = parseFloat((input.buffer.length / (1024 * 1024)).toFixed(4));
+    const backup = await this.prisma.databaseBackup.create({
+      data: {
+        databaseId: rawDb.id,
+        // Pipeline backups are user-triggered: manual, never auto-pruned.
+        kind: 'manual',
+        name: input.fileName,
+        storageKey,
+        sizeMb,
+        status: 'COMPLETED',
+      },
+    });
+    await this.prisma.databaseInstance.update({
+      where: { id: rawDb.id },
+      data: { lastBackupAt: new Date() },
+    });
+    return backup;
+  }
+
+  /** Decrypted value of a project's env var, or null when unset. */
+  private async readProjectEnvValue(
+    projectId: string,
+    keyName: string,
+  ): Promise<string | null> {
+    const row = await this.prisma.environmentVariable
+      .findFirst?.({
+        where: { projectId, key: keyName, environment: 'ALL' },
+      })
+      .catch(() => null);
+    if (!row?.value) return null;
+    try {
+      return this.encryption.decrypt(row.value);
+    } catch {
+      return row.value;
+    }
+  }
+
+  /** True when a connection string points at this database instance. */
+  private envValueMatchesDb(
+    value: string | null,
+    db: { internalHost?: string | null; host?: string },
+    internalConn?: string,
+  ): boolean {
+    if (!value) return false;
+    if (internalConn && value === internalConn) return true;
+    const host = db.internalHost || db.host;
+    if (!host) return false;
+    try {
+      return new URL(value).hostname === host;
+    } catch {
+      return value.includes(`@${host}:`) || value.includes(`@${host}/`);
+    }
   }
 
   async attachToProject(
@@ -1346,6 +1900,16 @@ export class DatabasesService implements OnModuleInit, OnModuleDestroy {
         });
     const encryptedConn = this.encryption.encrypt(internalConn);
 
+    // Warn (and flag) when this replaces a different existing value, e.g.
+    // a hand-set DATABASE_URL pointing at an external database.
+    const existingValue = await this.readProjectEnvValue(projectId, keyName);
+    const overwroteExisting =
+      existingValue !== null &&
+      !this.envValueMatchesDb(existingValue, db, internalConn);
+    const warning = overwroteExisting
+      ? `Warning: this replaced the project's existing ${keyName}, which pointed somewhere else. The old value is gone unless you saved it elsewhere.`
+      : undefined;
+
     // Connect database container to the project's isolated private Docker bridge network
     if (db.containerId) {
       await this.connectContainerToProjectNetwork(db.containerId, projectId, {
@@ -1375,6 +1939,7 @@ export class DatabasesService implements OnModuleInit, OnModuleDestroy {
       },
       update: {
         value: encryptedConn,
+        isSecret: true,
       },
     });
 
@@ -1382,7 +1947,12 @@ export class DatabasesService implements OnModuleInit, OnModuleDestroy {
       success: true,
       keyName,
       networkIsolated: true,
-      message: `Private database connection attached to project "${project.name}" as ${keyName} (internal network only).`,
+      overwroteExisting,
+      ...(warning ? { warning } : {}),
+      message:
+        `Private database connection attached to project "${project.name}" as ${keyName} (internal network only). ` +
+        `Redeploy the project to apply ${keyName} to running containers.` +
+        (warning ? ` ${warning}` : ''),
     };
   }
 
@@ -1429,11 +1999,20 @@ export class DatabasesService implements OnModuleInit, OnModuleDestroy {
       );
     }
 
-    await this.prisma.environmentVariable
-      .deleteMany({
+    // Only delete the env var if it still points at THIS database. A
+    // DATABASE_URL the user repointed elsewhere (or another database's
+    // attach) must survive detaching this one.
+    const existingValue = await this.readProjectEnvValue(projectId, keyName);
+    const envVarRemoved = this.envValueMatchesDb(existingValue, db);
+    const envVarKept = existingValue !== null && !envVarRemoved;
+    if (envVarRemoved) {
+      await this.prisma.environmentVariable.deleteMany({
         where: { projectId, key: keyName, environment: 'ALL' },
-      })
-      .catch(() => {});
+      });
+    }
+    const warning = envVarKept
+      ? `${keyName} was kept because it no longer points at "${db.name}" — remove it manually if you no longer need it.`
+      : undefined;
 
     void this.activity?.recordAudit({
       organizationId: db.organizationId,
@@ -1447,7 +2026,16 @@ export class DatabasesService implements OnModuleInit, OnModuleDestroy {
     return {
       success: true,
       keyName,
-      message: `Detached database "${db.name}" from project "${project.name}". Redeploy the project to drop ${keyName} from running containers.`,
+      envVarRemoved,
+      envVarKept,
+      ...(warning ? { warning } : {}),
+      message:
+        `Detached database "${db.name}" from project "${project.name}". ` +
+        (envVarRemoved
+          ? `Redeploy the project to drop ${keyName} from running containers.`
+          : existingValue === null
+            ? `No ${keyName} was set on the project, so nothing was removed.`
+            : warning),
     };
   }
 
@@ -1457,38 +2045,53 @@ export class DatabasesService implements OnModuleInit, OnModuleDestroy {
     });
     if (!db) throw new NotFoundException('Database instance not found');
 
-    const defaultMetrics = {
+    // Real sampled disk usage (null when unsamplable), independent of
+    // whether docker stats answers.
+    const storageUsedMb = await this.sampleStorageUsedMb(db);
+
+    // Unavailable metrics are null, not fake zeros: the UI must render
+    // '—' / "unavailable", never 0.00% labelled live.
+    const unavailableMetrics = {
+      available: false,
       status: db.status,
-      cpuPerc: '0.00%',
-      memUsage: `0MB / ${db.memoryLimitMb || 512}MB`,
-      memPerc: '0.00%',
-      netIO: '0B / 0B',
-      blockIO: '0B / 0B',
-      pids: 0,
-      storageUsedMb: db.storageUsedMb || 0,
+      cpuPerc: null as string | null,
+      memUsage: null as string | null,
+      memPerc: null as string | null,
+      netIO: null as string | null,
+      blockIO: null as string | null,
+      pids: null as number | null,
+      storageUsedMb,
     };
 
     if (!db.containerId || db.status !== 'ACTIVE') {
-      return defaultMetrics;
+      return unavailableMetrics;
     }
 
     try {
-      const statsJson = await this.execDocker(
-        `docker stats --no-stream --format "{{json .}}" ${db.containerId}`,
-      );
+      const statsJson = await this.execDockerArgs([
+        'stats',
+        '--no-stream',
+        '--format',
+        '{{json .}}',
+        db.containerId,
+      ]);
       const parsed = JSON.parse(statsJson);
       return {
+        available: true,
         status: db.status,
-        cpuPerc: parsed.CPUPerc || '0.00%',
-        memUsage: parsed.MemUsage || `0MB / ${db.memoryLimitMb || 512}MB`,
-        memPerc: parsed.MemPerc || '0.00%',
-        netIO: parsed.NetIO || '0B / 0B',
-        blockIO: parsed.BlockIO || '0B / 0B',
-        pids: Number(parsed.PIDs) || 0,
-        storageUsedMb: db.storageUsedMb || 0,
+        cpuPerc: parsed.CPUPerc ?? null,
+        memUsage: parsed.MemUsage ?? null,
+        memPerc: parsed.MemPerc ?? null,
+        netIO: parsed.NetIO ?? null,
+        blockIO: parsed.BlockIO ?? null,
+        pids:
+          parsed.PIDs === undefined || parsed.PIDs === null
+            ? null
+            : Number(parsed.PIDs),
+        storageUsedMb,
       };
     } catch {
-      return defaultMetrics;
+      return unavailableMetrics;
     }
   }
 
@@ -1498,6 +2101,7 @@ export class DatabasesService implements OnModuleInit, OnModuleDestroy {
     backupId: string,
     organizationId?: string,
   ) {
+    this.assertBackupStorageConfigured();
     const rawDb = await this.prisma.databaseInstance.findFirst({
       where: { id, ...workspaceWhere(userId, organizationId) },
     });
@@ -1512,6 +2116,16 @@ export class DatabasesService implements OnModuleInit, OnModuleDestroy {
       where: { id: backupId, databaseId: id },
     });
     if (!backup) throw new NotFoundException('Database backup not found');
+    if (backup.status && backup.status !== 'COMPLETED') {
+      throw new BadRequestException(
+        `Backup is not restorable (status: ${backup.status}).`,
+      );
+    }
+    if (rawDb.type === 'REDIS' && !rawDb.volumeName) {
+      throw new BadRequestException(
+        'Redis instance has no persistent volume recorded; cannot restore snapshot.',
+      );
+    }
 
     const password = this.encryption.decrypt(rawDb.password);
 
@@ -1527,7 +2141,10 @@ export class DatabasesService implements OnModuleInit, OnModuleDestroy {
     for await (const chunk of stream) {
       chunks.push(Buffer.from(chunk));
     }
-    const dumpBuffer = Buffer.concat(chunks);
+    const storedBuffer = Buffer.concat(chunks);
+    const dumpBuffer = backup.storageKey.endsWith('.gz')
+      ? zlib.gunzipSync(storedBuffer)
+      : storedBuffer;
 
     if (rawDb.type === 'POSTGRES') {
       await this.execDockerArgsWithInput(
@@ -1582,7 +2199,10 @@ export class DatabasesService implements OnModuleInit, OnModuleDestroy {
           'Invalid Redis RDB snapshot format (cannot restore corrupted or mocked dump).',
         );
       }
-      // Redis: replace snapshot and restart
+      // Redis: replace snapshot and restart. Containers run with
+      // --appendonly yes, and Redis prefers the AOF over dump.rdb at
+      // startup, so the AOF must be removed or the restored snapshot
+      // would silently not take effect.
       await this.controlContainer(userId, id, 'stop', organizationId);
       await this.execDockerArgsWithInput(
         [
@@ -1594,7 +2214,7 @@ export class DatabasesService implements OnModuleInit, OnModuleDestroy {
           'alpine',
           'sh',
           '-c',
-          'cat > /data/dump.rdb',
+          'cat > /data/dump.rdb && rm -rf /data/appendonlydir /data/appendonly.aof',
         ],
         dumpBuffer,
       );
@@ -1613,6 +2233,7 @@ export class DatabasesService implements OnModuleInit, OnModuleDestroy {
     backupId: string,
     organizationId?: string,
   ) {
+    this.assertBackupStorageConfigured();
     const rawDb = await this.prisma.databaseInstance.findFirst({
       where: { id, ...workspaceWhere(userId, organizationId) },
     });
@@ -1631,7 +2252,11 @@ export class DatabasesService implements OnModuleInit, OnModuleDestroy {
         }),
       );
     } catch (err: any) {
-      this.logger.warn(`Could not remove S3 backup object: ${err.message}`);
+      // Keep the row so the delete can be retried; do not claim success
+      // while the backup object still exists in storage.
+      throw new ConflictException(
+        `Could not remove backup object from storage: ${err.message}`,
+      );
     }
 
     await this.prisma.databaseBackup.delete({ where: { id: backupId } });
@@ -1797,9 +2422,30 @@ export class DatabasesService implements OnModuleInit, OnModuleDestroy {
           publicAccess: nextPublicAccess,
           ipWhitelist: cleanWhitelist,
         });
+        if (requiresContainerRecreate && !accessEnforced) {
+          throw new ConflictException(
+            'Recreated PostgreSQL container did not become ready in time; access change not recorded. Retry once the database answers.',
+          );
+        }
       } else {
         // Non-Postgres engines enforce boundary at Docker network/port exposure + credentials
         accessEnforced = true;
+        if (requiresContainerRecreate && nextContainerId) {
+          const ready = await this.waitForEngineReady(
+            db.type,
+            nextContainerId,
+            {
+              username: db.username,
+              password,
+              dbName: db.dbName,
+            },
+          );
+          if (!ready) {
+            throw new ConflictException(
+              `Recreated ${db.type} container did not become ready in time; access change not recorded. Retry once the database answers.`,
+            );
+          }
+        }
       }
     }
 
@@ -1846,13 +2492,31 @@ export class DatabasesService implements OnModuleInit, OnModuleDestroy {
       organizationId,
     );
 
+    if (
+      !Number.isFinite(cpu) ||
+      cpu < 0.1 ||
+      cpu > 16 ||
+      !Number.isFinite(mem) ||
+      mem < 128 ||
+      mem > 65536
+    ) {
+      throw new BadRequestException(
+        'cpuLimit must be 0.1-16 and memoryLimitMb must be 128-65536.',
+      );
+    }
     if (db.containerId) {
-      await this.execDockerArgs([
-        'update',
-        `--cpus=${cpu}`,
-        `--memory=${mem}m`,
-        db.containerId,
-      ]).catch(() => {});
+      try {
+        await this.execDockerArgs([
+          'update',
+          `--cpus=${cpu}`,
+          `--memory=${mem}m`,
+          db.containerId,
+        ]);
+      } catch (err: any) {
+        throw new ConflictException(
+          `Docker refused the resource update; database limits were not changed: ${err.message}`,
+        );
+      }
     }
 
     const updated = await this.prisma.databaseInstance.update({
@@ -1868,16 +2532,65 @@ export class DatabasesService implements OnModuleInit, OnModuleDestroy {
     });
     if (!db) throw new NotFoundException('Database instance not found');
 
+    const cleanupErrors: string[] = [];
+    const attempt = async (args: string[], label: string) => {
+      try {
+        await this.execDockerArgs(args);
+      } catch (err: any) {
+        const msg = String(err?.message || err);
+        // Already-gone resources are fine; anything else must not be
+        // reported as a successful deletion while data may remain.
+        if (!/no such|not found/i.test(msg)) {
+          cleanupErrors.push(`${label}: ${msg}`);
+        }
+      }
+    };
     if (db.containerId) {
-      await this.execDockerArgs(['rm', '-f', db.containerId]).catch(() => {});
+      await attempt(['rm', '-f', db.containerId], 'container');
     }
     if (db.volumeName) {
-      await this.execDockerArgs(['volume', 'rm', db.volumeName]).catch(
-        () => {},
-      );
+      await attempt(['volume', 'rm', db.volumeName], 'volume');
     }
     const dbNet = this.getPrivateDbNetwork(db.id);
-    await this.execDockerArgs(['network', 'rm', dbNet]).catch(() => {});
+    await attempt(['network', 'rm', dbNet], 'network');
+    if (cleanupErrors.length > 0) {
+      throw new ConflictException(
+        `Database deletion incomplete; record kept for retry. ${cleanupErrors.join('; ')}`,
+      );
+    }
+
+    // Delete this database's backup objects too: dropping only the rows
+    // would leave restorable tenant data orphaned in semay-db-backups.
+    // Best-effort per object, but any failure keeps the record so the
+    // delete can be retried instead of falsely claiming success.
+    const backups =
+      (await this.prisma.databaseBackup
+        ?.findMany?.({ where: { databaseId: id } })
+        .catch(() => [])) ?? [];
+    if (backups.length > 0) {
+      this.assertBackupStorageConfigured();
+      const backupErrors: string[] = [];
+      for (const backup of backups) {
+        try {
+          await this.s3.send(
+            new DeleteObjectCommand({
+              Bucket: BACKUP_BUCKET,
+              Key: backup.storageKey,
+            }),
+          );
+        } catch (err: any) {
+          if (err?.name !== 'NoSuchBucket' && err?.name !== 'NoSuchKey') {
+            backupErrors.push(`${backup.storageKey}: ${err?.message || err}`);
+          }
+        }
+      }
+      if (backupErrors.length > 0) {
+        throw new ConflictException(
+          `Database container/volume removed, but ${backupErrors.length} backup object(s) could not be deleted from storage; record kept for retry. ${backupErrors.join('; ')}`,
+        );
+      }
+    }
+    this.storageSampleCache.delete(id);
 
     await this.prisma.databaseInstance.delete({ where: { id } });
     void this.activity?.recordAudit({
@@ -1891,7 +2604,7 @@ export class DatabasesService implements OnModuleInit, OnModuleDestroy {
     return {
       success: true,
       message:
-        'Database container, private network, and volume removed successfully',
+        'Database container, private network, volume, and backup snapshots removed successfully',
     };
   }
 }

@@ -21,8 +21,7 @@ scratch/
 # Turbo
 .turbo
 
-# Prisma
-packages/database/prisma/migrations/
+# Prisma (migrations ARE committed — production uses prisma migrate deploy)
 
 # Logs
 *.log
@@ -43,3 +42,6 @@ minio_data/
 
 apps/web/test-results/
 
+
+# Local runtime/test data (compute pipelines, volumes)
+apps/api/data/

@@ -12,10 +12,20 @@ const PREFIX = 'enc:v1:';
 export class EncryptionService {
   private readonly logger = new Logger(EncryptionService.name);
   private readonly key: Buffer;
+  private readonly previousKey: Buffer | null;
 
   constructor() {
     const rawSecret = resolveEncryptionSecret();
     this.key = crypto.createHash('sha256').update(rawSecret).digest();
+    // Rotation path: set ENCRYPTION_KEY to the new key and
+    // ENCRYPTION_KEY_PREVIOUS to the old one. New writes use the new key;
+    // reads fall back to the previous key so old ciphertext keeps working
+    // while rows are re-encrypted. Remove ENCRYPTION_KEY_PREVIOUS afterwards.
+    const previous = process.env.ENCRYPTION_KEY_PREVIOUS?.trim();
+    this.previousKey =
+      previous && previous !== rawSecret
+        ? crypto.createHash('sha256').update(previous).digest()
+        : null;
   }
 
   encrypt(plainText: string): string {
@@ -35,7 +45,15 @@ export class EncryptionService {
 
     const payload = cipherText.slice(PREFIX.length);
     const [ivHex, tagHex, dataHex] = payload.split(':');
-    if (!ivHex || !tagHex || !dataHex) {
+    if (
+      !ivHex ||
+      !tagHex ||
+      !dataHex ||
+      !/^[0-9a-f]{24}$/i.test(ivHex) ||
+      !/^[0-9a-f]{32}$/i.test(tagHex) ||
+      !/^[0-9a-f]+$/i.test(dataHex) ||
+      dataHex.length % 2 !== 0
+    ) {
       this.logger.error(
         'Malformed encrypted payload encountered during decrypt.',
       );
@@ -44,19 +62,28 @@ export class EncryptionService {
       );
     }
 
-    try {
+    const attempt = (key: Buffer): string => {
       const decipher = crypto.createDecipheriv(
         'aes-256-gcm',
-        this.key,
+        key,
         Buffer.from(ivHex, 'hex'),
       );
       decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
-      const decrypted = Buffer.concat([
+      return Buffer.concat([
         decipher.update(Buffer.from(dataHex, 'hex')),
         decipher.final(),
-      ]);
-      return decrypted.toString('utf8');
+      ]).toString('utf8');
+    };
+    try {
+      return attempt(this.key);
     } catch (err: any) {
+      if (this.previousKey) {
+        try {
+          return attempt(this.previousKey);
+        } catch {
+          // fall through to the error below
+        }
+      }
       this.logger.error(
         `Failed to decrypt sensitive credential: ${err?.message || 'unknown error'}`,
       );

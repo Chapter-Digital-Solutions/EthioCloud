@@ -49,6 +49,97 @@ export class AdminController {
     return this.adminService.getOverview();
   }
 
+  @Get('ops-summary')
+  getOpsSummary() {
+    return this.adminService.getOpsSummary();
+  }
+
+  @Get('organizations')
+  listOrganizations(@Query('search') search?: string) {
+    return this.adminService.listOrganizations(search);
+  }
+
+  @Patch('organizations/:id/suspension')
+  setOrganizationSuspended(
+    @Request() req: any,
+    @Param('id') id: string,
+    @Body() body: any,
+  ) {
+    return this.adminService.setOrganizationSuspended(
+      req.user.id,
+      req.user.email,
+      id,
+      Boolean(body?.suspended),
+      body?.reason,
+    );
+  }
+
+  @Post('organizations/:id/plan-override')
+  overrideOrganizationPlan(
+    @Request() req: any,
+    @Param('id') id: string,
+    @Body() body: any,
+  ) {
+    return this.adminService.overrideOrganizationPlan(
+      req.user.id,
+      req.user.email,
+      id,
+      String(body?.planId || ''),
+      Number(body?.days || 30),
+      body?.reason,
+    );
+  }
+
+  @Post('organizations/:id/credit')
+  grantOrganizationCredit(
+    @Request() req: any,
+    @Param('id') id: string,
+    @Body() body: any,
+  ) {
+    return this.adminService.grantOrganizationCredit(
+      req.user.id,
+      req.user.email,
+      id,
+      Number(body?.amountEtb),
+      body?.reason,
+    );
+  }
+
+  @Get('abuse')
+  listAbuseQueue() {
+    return this.adminService.listAbuseQueue();
+  }
+
+  @Post('abuse/flags/:id/review')
+  reviewAbuseFlag(
+    @Request() req: any,
+    @Param('id') id: string,
+    @Body() body: any,
+  ) {
+    return this.adminService.reviewAbuseFlag(
+      req.user.id,
+      req.user.email,
+      id,
+      body?.action === 'TAKEDOWN' ? 'TAKEDOWN' : 'DISMISS',
+      body?.note,
+    );
+  }
+
+  @Get('errors')
+  listErrorEvents(@Query('status') status?: string) {
+    return this.adminService.listErrorEvents(status);
+  }
+
+  @Post('errors/:id/resolve')
+  resolveErrorEvent(@Request() req: any, @Param('id') id: string) {
+    return this.adminService.resolveErrorEvent(req.user.id, req.user.email, id);
+  }
+
+  @Get('email-deliveries')
+  listEmailDeliveries(@Query('status') status?: string) {
+    return this.adminService.listEmailDeliveries(status);
+  }
+
   @Get('resources')
   getResources() {
     return this.adminService.getPlatformResources();
@@ -292,8 +383,20 @@ export class AdminController {
 
   // Disaster Recovery Backups
   @Get('backups')
-  listBackups() {
-    return this.platformBackupService.listBackups();
+  async listBackups() {
+    try {
+      const items = await this.platformBackupService.listBackups();
+      return { items, unavailable: false };
+    } catch (err: any) {
+      // MinIO down must not 500 the whole admin console; say so honestly.
+      this.logger.warn(`Backup list unavailable: ${err?.message || err}`);
+      return {
+        items: [],
+        unavailable: true,
+        error:
+          'Backup storage (MinIO) is unreachable, so the backup list cannot be shown. This does not mean no backups exist.',
+      };
+    }
   }
 
   @Post('backups')

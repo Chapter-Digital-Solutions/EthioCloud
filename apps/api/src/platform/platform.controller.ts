@@ -9,25 +9,32 @@ import {
   Post,
   Query,
   Request,
+  Res,
   UseGuards,
 } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { OrgRoleGuard, RequireRole } from '../auth/guards/org-role.guard';
+import { MediaRateLimitGuard } from '../common/guards/media-rate-limit.guard';
 import { PlatformService } from './platform.service';
 import {
   AddMediaDomainDto,
   AttachVolumeDto,
   CreatePipelineDto,
+  OptimizeMediaDto,
   CreatePodDto,
   CreateSupportTicketDto,
   CreateToggleDto,
   CreateVolumeDto,
   CreateWorkerDto,
+  CopilotChatDto,
   DiagnoseDeploymentDto,
+  ExecPodDto,
+  ExtendPodDto,
   RunQualityCheckDto,
   RunSecurityScanDto,
   SampleTraceDto,
   TestModelRouterDto,
+  UpdatePipelineScheduleDto,
   UpdateToggleDto,
   UpsertPrivateLinkDto,
 } from './dto/platform.dto';
@@ -80,7 +87,7 @@ export class PlatformController {
   @Get('toggles')
   @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
   listToggles(@Request() req: any) {
-    return this.platform.listToggles(req.user.id, req.organizationId);
+    return this.platform.listToggles(req.user.id, req.organizationId, req.orgRole);
   }
 
   @Get('toggles/evaluate')
@@ -111,19 +118,42 @@ export class PlatformController {
     @Param('id') id: string,
     @Body() dto: UpdateToggleDto,
   ) {
-    return this.platform.updateToggle(id, dto, req.organizationId);
+    return this.platform.updateToggle(id, dto, req.organizationId, req.user.id);
   }
 
   @Delete('toggles/:id')
   @RequireRole('OWNER', 'DEVELOPER')
   deleteToggle(@Request() req: any, @Param('id') id: string) {
-    return this.platform.deleteToggle(id, req.organizationId);
+    return this.platform.deleteToggle(id, req.organizationId, req.user.id);
   }
 
   @Get('copilot')
   @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
   getCopilot(@Request() req: any) {
-    return this.platform.getCopilotData(req.user.id, req.organizationId);
+    return this.platform.getCopilotData(req.user.id, req.organizationId, req.orgRole);
+  }
+
+  @Post('copilot/chat')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  copilotChat(@Request() req: any, @Body() dto: CopilotChatDto) {
+    return this.platform.chatCopilot(
+      req.user.id,
+      req.organizationId,
+      req.orgRole,
+      dto,
+    );
+  }
+
+  @Get('copilot/history')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  copilotHistory(@Request() req: any) {
+    return this.platform.getCopilotHistory(req.user.id, req.organizationId);
+  }
+
+  @Delete('copilot/history')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  clearCopilotHistory(@Request() req: any) {
+    return this.platform.clearCopilotHistory(req.user.id, req.organizationId);
   }
 
   @Post('copilot/diagnose')
@@ -155,13 +185,16 @@ export class PlatformController {
   @Get('model-router')
   @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
   listModelRouter(@Request() req: any) {
-    return this.platform.listModelRouter(req.organizationId);
+    return this.platform.listModelRouter(req.organizationId, req.user.id);
   }
 
   @Post('model-router/test')
   @RequireRole('OWNER', 'DEVELOPER')
   testModelRouter(@Request() req: any, @Body() dto: TestModelRouterDto) {
-    return this.platform.testModelRouter(req.organizationId, dto);
+    return this.platform.testModelRouter(req.organizationId, {
+      ...dto,
+      userId: req.user.id,
+    });
   }
 
   @Get('compute')
@@ -204,6 +237,42 @@ export class PlatformController {
     return this.platform.createWorker(req.user.id, req.organizationId, dto);
   }
 
+  @Get('compute/pods/:id/logs')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  podLogs(@Request() req: any, @Param('id') id: string) {
+    return this.platform.getPodLogs(id, req.organizationId);
+  }
+
+  @Post('compute/pods/:id/exec')
+  @RequireRole('OWNER', 'DEVELOPER')
+  execPod(@Request() req: any, @Param('id') id: string, @Body() dto: ExecPodDto) {
+    return this.platform.execInPod(id, dto.command, req.organizationId);
+  }
+
+  @Post('compute/pods/:id/extend')
+  @RequireRole('OWNER', 'DEVELOPER')
+  extendPod(@Request() req: any, @Param('id') id: string, @Body() dto: ExtendPodDto) {
+    return this.platform.extendPod(id, dto.minutes, req.organizationId);
+  }
+
+  @Get('compute/workers/:id/logs')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  workerLogs(@Request() req: any, @Param('id') id: string) {
+    return this.platform.getWorkerLogs(id, req.organizationId);
+  }
+
+  @Post('compute/workers/:id/restart')
+  @RequireRole('OWNER', 'DEVELOPER')
+  restartWorker(@Request() req: any, @Param('id') id: string) {
+    return this.platform.restartWorker(id, req.organizationId);
+  }
+
+  @Get('compute/volumes/:id/files')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  volumeFiles(@Request() req: any, @Param('id') id: string) {
+    return this.platform.listVolumeFiles(id, req.organizationId);
+  }
+
   @Delete('compute/:kind/:id')
   @RequireRole('OWNER', 'DEVELOPER')
   deleteCompute(
@@ -228,13 +297,95 @@ export class PlatformController {
   @Post('pipelines')
   @RequireRole('OWNER', 'DEVELOPER')
   createPipeline(@Request() req: any, @Body() dto: CreatePipelineDto) {
-    return this.platform.createPipeline(req.organizationId, dto);
+    return this.platform.createPipeline(
+      req.organizationId,
+      dto,
+      req.user?.email,
+      req.user?.id,
+    );
+  }
+
+  @Get('pipelines/:id/backup')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  async getPipelineBackup(
+    @Request() req: any,
+    @Param('id') id: string,
+    @Res() res: any,
+  ) {
+    const file = await this.platform.getPipelineBackupFile(
+      id,
+      req.organizationId,
+    );
+    res.setHeader('Content-Type', file.mime);
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${file.filename}"`,
+    );
+    res.send(file.buffer);
+  }
+
+  @Get('pipelines/:id/artifact')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  async getPipelineArtifact(
+    @Request() req: any,
+    @Param('id') id: string,
+    @Res() res: any,
+  ) {
+    const file = await this.platform.getPipelineArtifactFile(
+      id,
+      req.organizationId,
+    );
+    res.setHeader('Content-Type', file.mime);
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${file.filename}"`,
+    );
+    res.send(file.buffer);
+  }
+
+  @Get('pipelines/:id/result')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  async getPipelineResult(
+    @Request() req: any,
+    @Param('id') id: string,
+    @Res() res: any,
+  ) {
+    const file = await this.platform.getPipelineResultFile(
+      id,
+      req.organizationId,
+    );
+    res.setHeader('Content-Type', 'application/json');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${file.filename}"`,
+    );
+    res.send(file.content);
+  }
+
+  @Patch('pipelines/:id/schedule')
+  @RequireRole('OWNER', 'DEVELOPER')
+  setPipelineSchedule(
+    @Request() req: any,
+    @Param('id') id: string,
+    @Body() dto: UpdatePipelineScheduleDto,
+  ) {
+    return this.platform.setPipelineSchedule(
+      id,
+      req.organizationId,
+      dto.scheduleCron ?? null,
+    );
   }
 
   @Post('pipelines/:id/retry')
   @RequireRole('OWNER', 'DEVELOPER')
   retryPipeline(@Request() req: any, @Param('id') id: string) {
     return this.platform.retryPipeline(id, req.organizationId);
+  }
+
+  @Delete('pipelines/:id')
+  @RequireRole('OWNER', 'DEVELOPER')
+  deletePipeline(@Request() req: any, @Param('id') id: string) {
+    return this.platform.deletePipeline(id, req.organizationId);
   }
 
   @Get('network-media')
@@ -259,10 +410,67 @@ export class PlatformController {
     return this.platform.addMediaDomain(req.organizationId, dto);
   }
 
+  @Post('network-media/media-domain/:id/optimize')
+  @UseGuards(MediaRateLimitGuard)
+  @RequireRole('OWNER', 'DEVELOPER')
+  optimizeMedia(
+    @Request() req: any,
+    @Param('id') id: string,
+    @Body() dto: OptimizeMediaDto,
+  ) {
+    return this.platform.optimizeMedia(id, req.organizationId, dto);
+  }
+
+  @Get('network-media/media-domain/:id/signed-url')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  signedMediaUrl(
+    @Request() req: any,
+    @Param('id') id: string,
+    @Query('url') url: string,
+    @Query('w') w: string,
+    @Query('fmt') fmt: string,
+  ) {
+    return this.platform.createSignedMediaUrl(
+      req.organizationId,
+      id,
+      url,
+      w ? Number(w) : undefined,
+      fmt,
+    );
+  }
+
   @Delete('network-media/media-domain/:id')
   @RequireRole('OWNER', 'DEVELOPER')
   deleteMediaDomain(@Request() req: any, @Param('id') id: string) {
     return this.platform.deleteMediaDomain(id, req.organizationId);
+  }
+
+  @Delete('network-media/private-link/:id')
+  @RequireRole('OWNER', 'DEVELOPER')
+  deletePrivateLink(@Request() req: any, @Param('id') id: string) {
+    return this.platform.deletePrivateLink(id, req.organizationId);
+  }
+
+  @Get('media/optimize')
+  @UseGuards(MediaRateLimitGuard)
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  async optimizeMediaDirect(
+    @Request() req: any,
+    @Query('url') url: string,
+    @Query('w') w: string,
+    @Query('fmt') fmt: string,
+    @Res() res: any,
+  ) {
+    const width = w ? Number(w) : undefined;
+    const result = await this.platform.optimizeMediaDirect(
+      req.organizationId,
+      url,
+      width,
+      fmt,
+    );
+    res.setHeader('Content-Type', result.mime);
+    res.setHeader('Cache-Control', result.cacheControl);
+    res.send(result.buffer);
   }
 
   @Get('support')
@@ -279,5 +487,39 @@ export class PlatformController {
       req.organizationId,
       dto,
     );
+  }
+}
+
+/**
+ * Public signed media delivery. No session: the HMAC signature + expiry in
+ * the URL is the credential, and the domain allowlist is re-checked on
+ * every request. Rate-limited like the authenticated transform route.
+ */
+@Controller('platform/media')
+export class PublicMediaController {
+  constructor(private readonly platform: PlatformService) {}
+
+  @Get('optimize')
+  @UseGuards(MediaRateLimitGuard)
+  async optimizeSigned(
+    @Query('org') org: string,
+    @Query('url') url: string,
+    @Query('w') w: string,
+    @Query('fmt') fmt: string,
+    @Query('exp') exp: string,
+    @Query('sig') sig: string,
+    @Res() res: any,
+  ) {
+    const result = await this.platform.optimizeMediaPublic(
+      org || '',
+      url,
+      w ? Number(w) : undefined,
+      fmt,
+      exp,
+      sig,
+    );
+    res.setHeader('Content-Type', result.mime);
+    res.setHeader('Cache-Control', result.cacheControl);
+    res.send(result.buffer);
   }
 }

@@ -29,7 +29,7 @@ function TickMatrixMeter({
     <div className="space-y-1.5">
       <div className="flex items-center justify-between gap-2 text-xs">
         <span className="text-[var(--text-muted)]">{label}</span>
-        <span className="font-mono text-[11px] text-[var(--text-primary)] tabular-nums">
+        <span className="font-mono text-xs text-[var(--text-primary)] tabular-nums">
           {readout}
         </span>
       </div>
@@ -48,7 +48,7 @@ function TickMatrixMeter({
               key={idx}
               className={`w-[2px] h-3 transition-colors ${
                 active
-                  ? "bg-[#0EA5E9]"
+                  ? "bg-[#10B981]"
                   : "bg-black/[0.08] dark:bg-white/[0.08]"
               }`}
             />
@@ -77,17 +77,16 @@ export function ResourceMetricsPanel({
   const cpu = metrics?.resources.cpuPercent ?? 0;
   const mem = metrics?.resources.memoryPercent ?? 0;
   const activeContainers = metrics?.monitoring.activeContainers ?? 0;
-  const memUsed = metrics?.resources.memoryUsedMb ?? metrics?.monitoring.avgMemoryMb ?? 0;
-  const memLimit = metrics?.resources.memoryLimitMb ?? (activeContainers > 0 ? activeContainers * 512 : 512);
+  // Only API-reported figures — never fabricate limits or usage.
+  const memUsed = metrics?.resources.memoryUsedMb ?? 0;
+  const memLimit = metrics?.resources.memoryLimitMb ?? 0;
   const storageUsed = metrics?.resources.storageUsedMb ?? 0;
   const storageLimit = metrics?.resources.storageLimitMb ?? 0;
-  const vcpuUsed = (
-    metrics?.resources.vcpuUsed ??
-    (cpu / 100) * (metrics?.resources.vcpuLimit ?? 0.5 * Math.max(1, activeContainers))
-  ).toFixed(2);
+  const vcpuUsed = (metrics?.resources.vcpuUsed ?? 0).toFixed(2);
+  const hasSamples = activeContainers > 0 && memLimit > 0;
 
   const activity = metrics?.deploymentActivity ?? [];
-  const maxCount = Math.max(1, ...activity.map((a) => a.count));
+  const maxCount = Math.max(1, ...activity.map((a) => a.count ?? 0));
 
   const svgWidth = 280;
   const svgHeight = 76;
@@ -102,7 +101,7 @@ export function ResourceMetricsPanel({
       activity.length > 1
         ? padX + (idx / (activity.length - 1)) * plotW
         : padX + plotW / 2;
-    const y = padTop + plotH - (pt.count / maxCount) * plotH;
+    const y = padTop + plotH - ((pt.count ?? 0) / maxCount) * plotH;
     return { x, y, ...pt };
   });
 
@@ -120,21 +119,22 @@ export function ResourceMetricsPanel({
     <section className="space-y-4">
       <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] pb-2.5">
         <div className="flex items-center gap-2">
-          <Activity className="w-4 h-4 text-[#0EA5E9]" />
+          <Activity className="w-4 h-4 text-[#10B981]" />
           <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
-            Resource usage
+            How much you are using
           </h2>
         </div>
 
-        <div className="inline-flex items-center gap-3 font-mono text-[11px]">
+        <div className="inline-flex items-center gap-3 font-mono text-xs">
           {(["1h", "24h", "7d"] as const).map((rangeOption) => (
             <button
               key={rangeOption}
               type="button"
               onClick={() => handleRangeSelect(rangeOption)}
-              className={`pb-1 border-b-2 transition-colors cursor-pointer ${
+              aria-pressed={windowRange === rangeOption}
+              className={`pb-1 px-2 min-h-10 border-b-2 transition-colors cursor-pointer ${
                 windowRange === rangeOption
-                  ? "border-[#0EA5E9] text-[var(--text-primary)] font-semibold"
+                  ? "border-[#10B981] text-[var(--text-primary)] font-semibold"
                   : "border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)]"
               }`}
             >
@@ -150,30 +150,44 @@ export function ResourceMetricsPanel({
           <div className="h-6 rounded bg-[var(--bg-elevated)] animate-pulse" />
           <div className="h-4 rounded bg-[var(--bg-elevated)] animate-pulse" />
         </div>
+      ) : metrics === null ? (
+        <p role="alert" className="text-xs text-amber-400 py-3">
+          Resource metrics could not be loaded from the API — no usage figures are shown rather than invented ones. Use Retry above.
+        </p>
       ) : (
         <>
           <div className="space-y-3.5">
-            <TickMatrixMeter
-              label="CPU"
-              percent={cpu}
-              readout={`${cpu.toFixed(1)}% · ${vcpuUsed} vCPU`}
-            />
-            <TickMatrixMeter
-              label="Memory"
-              percent={mem}
-              readout={`${mem.toFixed(1)}% · ${memUsed.toFixed(1)} / ${memLimit} MB`}
-            />
+            {hasSamples ? (
+              <>
+                <TickMatrixMeter
+                  label="CPU"
+                  percent={cpu}
+                  readout={`${cpu.toFixed(1)}% · ${vcpuUsed} vCPU`}
+                />
+                <TickMatrixMeter
+                  label="Memory"
+                  percent={mem}
+                  readout={`${mem.toFixed(1)}% · ${memUsed.toFixed(1)} / ${memLimit} MB`}
+                />
+              </>
+            ) : (
+              <p className="text-xs text-[var(--text-muted)] py-1">
+                No running containers in this range, so there are no CPU/memory samples to report — deploy or start an app to see live usage.
+              </p>
+            )}
 
             <div className="space-y-1.5 pt-0.5">
               <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="text-[var(--text-muted)]">Storage</span>
-                <span className="font-mono text-[11px] text-[var(--text-primary)] tabular-nums">
-                  {storageUsed.toFixed(1)} MB / {storageLimit.toLocaleString()} MB allocated
+                <span className="font-mono text-xs text-[var(--text-primary)] tabular-nums">
+                  {storageLimit > 0
+                    ? `${storageUsed.toFixed(1)} MB / ${storageLimit.toLocaleString()} MB allocated`
+                    : "No storage buckets allocated"}
                 </span>
               </div>
               <div className="h-[2px] w-full bg-[var(--border-hairline)] overflow-hidden">
                 <div
-                  className="h-full bg-[#0EA5E9]"
+                  className="h-full bg-[#10B981]"
                   style={{
                     width:
                       storageLimit > 0
@@ -188,9 +202,9 @@ export function ResourceMetricsPanel({
           <div className="pt-3 border-t border-[var(--border-hairline)] space-y-2">
             <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
               <span>Deployment activity ({windowRange})</span>
-              <span className="font-mono text-[11px] text-[var(--text-primary)]">
+              <span className="font-mono text-xs text-[var(--text-primary)]">
                 {hovered
-                  ? `${hovered.day} · ${hovered.count} deploy${hovered.count === 1 ? "" : "s"}`
+                  ? hovered.count === null ? `${hovered.day} · deployments unavailable` : `${hovered.day} · ${hovered.count} deploy${hovered.count === 1 ? "" : "s"}`
                   : `${activeContainers} active`}
               </span>
             </div>
@@ -209,8 +223,8 @@ export function ResourceMetricsPanel({
                   >
                     <defs>
                       <linearGradient id="semaySparkFill" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor="#0EA5E9" stopOpacity="0.16" />
-                        <stop offset="100%" stopColor="#0EA5E9" stopOpacity="0" />
+                        <stop offset="0%" stopColor="#10B981" stopOpacity="0.16" />
+                        <stop offset="100%" stopColor="#10B981" stopOpacity="0" />
                       </linearGradient>
                     </defs>
 
@@ -251,7 +265,7 @@ export function ResourceMetricsPanel({
                     {coords.length > 1 && (
                       <polyline
                         fill="none"
-                        stroke="#0EA5E9"
+                        stroke="#10B981"
                         strokeWidth="1.5"
                         strokeLinejoin="round"
                         strokeLinecap="round"
@@ -275,13 +289,13 @@ export function ResourceMetricsPanel({
                     {/* 3px point markers on non-zero days */}
                     {coords.map(
                       (c, idx) =>
-                        c.count > 0 && (
+                        (c.count ?? 0) > 0 && (
                           <circle
                             key={c.day}
                             cx={c.x}
                             cy={c.y}
                             r={hoverIdx === idx ? 4 : 3}
-                            fill="#0EA5E9"
+                            fill="#10B981"
                           />
                         ),
                     )}
@@ -305,7 +319,7 @@ export function ResourceMetricsPanel({
                   </svg>
                 </div>
 
-                <div className="flex items-center justify-between font-mono text-[9px] text-[var(--text-muted)] px-1">
+                <div className="flex items-center justify-between font-mono text-xs text-[var(--text-muted)] px-1 overflow-x-auto">
                   {activity.map((pt, idx) => (
                     <span
                       key={pt.day}

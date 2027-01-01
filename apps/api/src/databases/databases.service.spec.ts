@@ -255,6 +255,7 @@ describe('DatabasesService (Private Isolation, CIDR Validation & pg_hba Enforcem
       },
       environmentVariable: {
         upsert: envUpsert,
+        findFirst: jest.fn().mockResolvedValue(null),
       },
     } as any;
 
@@ -273,12 +274,16 @@ describe('DatabasesService (Private Isolation, CIDR Validation & pg_hba Enforcem
     const attached = await svc.attachToProject('user-1', 'db-1', 'proj-own');
     expect(attached.success).toBe(true);
     expect(attached.networkIsolated).toBe(true);
+    expect(attached.overwroteExisting).toBe(false);
+    expect(attached.message).toMatch(/Redeploy the project to apply/);
     expect(envUpsert).toHaveBeenCalledWith(
       expect.objectContaining({
         create: expect.objectContaining({
           key: 'DATABASE_URL',
           value: 'enc(postgresql://usr_shop:pw@semay-db-shop:5432/db_shop)',
+          isSecret: true,
         }),
+        update: expect.objectContaining({ isSecret: true }),
       }),
     );
     expect(hbaSpy).toHaveBeenCalledTimes(1);

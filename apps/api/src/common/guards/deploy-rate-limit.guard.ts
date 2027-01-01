@@ -8,15 +8,17 @@ import {
 } from '@nestjs/common';
 import { SharedRateLimiter } from './rate-limit.helper';
 
+/** A malformed env value must never silently disable rate limiting. */
+function positiveInt(raw: string | undefined, fallback: number): number {
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
+}
+
 @Injectable()
 export class DeployRateLimitGuard implements CanActivate, OnModuleDestroy {
   private readonly limiter = new SharedRateLimiter('deploy');
-  private readonly windowMs = Number(
-    process.env.DEPLOY_RATE_LIMIT_WINDOW_MS || 60_000,
-  );
-  private readonly maxRequests = Number(
-    process.env.DEPLOY_RATE_LIMIT_MAX || 10,
-  );
+  private readonly windowMs = positiveInt(process.env.DEPLOY_RATE_LIMIT_WINDOW_MS, 60_000);
+  private readonly maxRequests = positiveInt(process.env.DEPLOY_RATE_LIMIT_MAX, 10);
 
   async onModuleDestroy() {
     await this.limiter.close();

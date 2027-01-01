@@ -8,7 +8,14 @@ import {
   UseGuards,
   Request,
 } from '@nestjs/common';
-import { IsIn, IsInt, IsNotEmpty, IsOptional, IsString } from 'class-validator';
+import {
+  IsIn,
+  IsInt,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  MaxLength,
+} from 'class-validator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { OrgRoleGuard, RequireRole } from '../auth/guards/org-role.guard';
 import { DomainsService } from './domains.service';
@@ -16,12 +23,14 @@ import { DomainsService } from './domains.service';
 class AddDomainDto {
   @IsString()
   @IsNotEmpty()
+  @MaxLength(253)
   domain: string;
 }
 
 class RedirectDomainDto {
   @IsString()
   @IsNotEmpty()
+  @MaxLength(2048)
   targetDomain: string;
 
   @IsOptional()

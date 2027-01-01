@@ -34,6 +34,7 @@ import {
   SupportAndAnnouncementsPanel,
 } from "../../components/admin/AdminOpsPanels";
 import { api, getApiErrorMessage } from "../../lib/api";
+import { AdminMustHavePanel } from "../../components/admin/AdminMustHavePanel";
 import { formatFullDate, formatRelativeTime } from "../../lib/format";
 
 interface AdminOverview {
@@ -72,7 +73,8 @@ type AdminTab =
   | "billing"
   | "support"
   | "audit"
-  | "reports";
+  | "reports"
+  | "ops";
 
 function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return "0 B";
@@ -88,6 +90,10 @@ export default function AdminPage() {
   const [resources, setResources] = useState<PlatformResourcesPayload | null>(null);
   const [users, setUsers] = useState<AdminUserRow[]>([]);
   const [userSearch, setUserSearch] = useState("");
+  const [userStatus, setUserStatus] = useState("ALL");
+  const [userPage, setUserPage] = useState(1);
+  const [gate, setGate] = useState<"checking" | "admin" | "blocked">("checking");
+  const USER_PAGE_SIZE = 25;
   const [projects, setProjects] = useState<AdminProjectRow[]>([]);
   const [projectSearch, setProjectSearch] = useState("");
   const [plans, setPlans] = useState<AdminPlanRow[]>([]);
@@ -99,6 +105,7 @@ export default function AdminPage() {
   const [systemConfig, setSystemConfig] = useState<AdminSystemConfig | null>(null);
   const [report, setReport] = useState<AdminReportPayload | null>(null);
   const [backups, setBackups] = useState<PlatformBackupRow[]>([]);
+  const [backupsUnavailable, setBackupsUnavailable] = useState("");
 
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState("");
@@ -112,10 +119,11 @@ export default function AdminPage() {
 
   const loadCore = useCallback(async () => {
     setErrorMsg("");
+    const failed: string[] = [];
+    const guard = <T,>(label: string, fallback: T) => () => { failed.push(label); return { data: fallback }; };
     try {
       const [
         ovRes,
-        usersRes,
         healthRes,
         resRes,
         projRes,
@@ -127,19 +135,17 @@ export default function AdminPage() {
         backupsRes,
       ] = await Promise.all([
         api.get<AdminOverview>("/admin/overview"),
-        api.get<AdminUserRow[]>("/admin/users"),
-        api.get<ServiceHealthPayload>("/admin/health").catch(() => ({ data: null })),
-        api.get<PlatformResourcesPayload>("/admin/resources").catch(() => ({ data: null })),
-        api.get<AdminProjectRow[]>("/admin/projects").catch(() => ({ data: [] as AdminProjectRow[] })),
-        api.get<AdminPlanRow[]>("/admin/plans").catch(() => ({ data: [] as AdminPlanRow[] })),
-        api.get<AdminSubscriptionRow[]>("/admin/subscriptions").catch(() => ({ data: [] as AdminSubscriptionRow[] })),
-        api.get<AdminTicketRow[]>("/admin/support").catch(() => ({ data: [] as AdminTicketRow[] })),
-        api.get<AdminAnnouncementRow[]>("/admin/announcements").catch(() => ({ data: [] as AdminAnnouncementRow[] })),
-        api.get<AdminSystemConfig>("/admin/settings").catch(() => ({ data: null })),
-        api.get<PlatformBackupRow[]>("/admin/backups").catch(() => ({ data: [] as PlatformBackupRow[] })),
+        api.get<ServiceHealthPayload>("/admin/health").catch(guard("health", null)),
+        api.get<PlatformResourcesPayload>("/admin/resources").catch(guard("resources", null)),
+        api.get<AdminProjectRow[]>("/admin/projects").catch(guard("projects", [] as AdminProjectRow[])),
+        api.get<AdminPlanRow[]>("/admin/plans").catch(guard("plans", [] as AdminPlanRow[])),
+        api.get<AdminSubscriptionRow[]>("/admin/subscriptions").catch(guard("subscriptions", [] as AdminSubscriptionRow[])),
+        api.get<AdminTicketRow[]>("/admin/support").catch(guard("support tickets", [] as AdminTicketRow[])),
+        api.get<AdminAnnouncementRow[]>("/admin/announcements").catch(guard("announcements", [] as AdminAnnouncementRow[])),
+        api.get<AdminSystemConfig>("/admin/settings").catch(guard("settings", null)),
+        api.get<{ items: PlatformBackupRow[]; unavailable?: boolean; error?: string }>("/admin/backups").catch(guard("backups", { items: [] as PlatformBackupRow[], unavailable: false, error: "" })),
       ]);
       setOverview(ovRes.data);
-      setUsers(usersRes.data);
       setHealth(healthRes.data);
       setResources(resRes.data);
       setProjects(Array.isArray(projRes.data) ? projRes.data : []);
@@ -148,7 +154,11 @@ export default function AdminPage() {
       setTickets(Array.isArray(ticketsRes.data) ? ticketsRes.data : []);
       setAnnouncements(Array.isArray(annRes.data) ? annRes.data : []);
       setSystemConfig(cfgRes.data);
-      setBackups(Array.isArray(backupsRes.data) ? backupsRes.data : []);
+      setBackups(Array.isArray(backupsRes.data?.items) ? backupsRes.data.items : Array.isArray(backupsRes.data) ? (backupsRes.data as unknown as PlatformBackupRow[]) : []);
+      setBackupsUnavailable(backupsRes.data?.unavailable ? backupsRes.data.error || "Backup storage is unreachable." : "");
+      if (failed.length > 0) {
+        setErrorMsg(`Some admin data could not be loaded (${failed.join(", ")}) — those sections may be incomplete, not empty.`);
+      }
     } catch (err: unknown) {
       setErrorMsg(getApiErrorMessage(err, "Super Admin privileges required to view platform controls."));
     } finally {
@@ -156,13 +166,34 @@ export default function AdminPage() {
     }
   }, []);
 
+  const loadUsers = useCallback(
+    async (search: string, status: string, page: number) => {
+      try {
+        const res = await api.get<AdminUserRow[]>("/admin/users", {
+          params: {
+            ...(search.trim() ? { search: search.trim() } : {}),
+            ...(status !== "ALL" ? { status } : {}),
+            page,
+            limit: USER_PAGE_SIZE,
+          },
+        });
+        setUsers(Array.isArray(res.data) ? res.data : []);
+      } catch (err: unknown) {
+        setErrorMsg(getApiErrorMessage(err, "Users could not be loaded."));
+      }
+    },
+    [],
+  );
+
   const loadAuditLogs = useCallback(async (category: string) => {
     try {
       const res = await api.get<AdminAuditRow[]>("/admin/audit-logs", {
         params: category !== "ALL" ? { category } : {},
       });
       setAuditLogs(Array.isArray(res.data) ? res.data : []);
-    } catch {}
+    } catch {
+      setErrorMsg("Audit logs could not be loaded from the API.");
+    }
   }, []);
 
   const loadReport = useCallback(async () => {
@@ -178,26 +209,40 @@ export default function AdminPage() {
   }, []);
 
   useEffect(() => {
-    const rawUser = localStorage.getItem("user");
-    if (!rawUser) {
+    if (!localStorage.getItem("user")) {
       window.location.href = "/login";
       return;
     }
-    try {
-      const parsed = JSON.parse(rawUser);
-      if (parsed?.role !== "SUPER_ADMIN") {
-        window.location.href = "/dashboard";
-        return;
-      }
-    } catch {
-      window.location.href = "/login";
-      return;
-    }
+    // Server-verified gate: never trust a role stored in localStorage.
+    // Non-admins see an explanation and no admin data is fetched for them
+    // (the API's AdminGuard enforces this too).
+    let cancelled = false;
+    api
+      .get<{ data?: { role?: string }; role?: string }>("/auth/profile")
+      .then((res) => {
+        if (cancelled) return;
+        const role = res.data?.data?.role || res.data?.role;
+        if (role !== "SUPER_ADMIN") {
+          setGate("blocked");
+          setLoading(false);
+          return;
+        }
+        setGate("admin");
+        void loadCore();
+        void loadUsers("", "ALL", 1);
+        void loadAuditLogs("ALL");
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setGate("blocked");
+          setLoading(false);
+        }
+      });
 
     const initialTab = new URLSearchParams(window.location.search).get("tab");
     if (
       initialTab &&
-      ["overview", "users", "billing", "support", "audit", "reports"].includes(initialTab)
+      ["overview", "users", "billing", "support", "audit", "reports", "ops"].includes(initialTab)
     ) {
       setTab(initialTab as AdminTab);
       if (initialTab === "reports") void loadReport();
@@ -208,7 +253,7 @@ export default function AdminPage() {
         (ev as CustomEvent<string>)?.detail ||
         new URLSearchParams(window.location.search).get("tab") ||
         "overview";
-      if (["overview", "users", "billing", "support", "audit", "reports"].includes(next)) {
+      if (["overview", "users", "billing", "support", "audit", "reports", "ops"].includes(next)) {
         setTab(next as AdminTab);
         if (next === "reports") void loadReport();
         if (next === "audit") void loadAuditLogs("ALL");
@@ -216,20 +261,22 @@ export default function AdminPage() {
     };
     window.addEventListener("semay-admin-tab-change", onTabChange);
 
-    void loadCore();
-    void loadAuditLogs("ALL");
-    return () => window.removeEventListener("semay-admin-tab-change", onTabChange);
-  }, [loadCore, loadAuditLogs, loadReport]);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("semay-admin-tab-change", onTabChange);
+    };
+  }, [loadCore, loadAuditLogs, loadReport, loadUsers]);
 
-  const filteredUsers = useMemo(() => {
-    const q = userSearch.trim().toLowerCase();
-    if (!q) return users;
-    return users.filter(
-      (u) =>
-        u.email.toLowerCase().includes(q) ||
-        `${u.firstName} ${u.lastName}`.toLowerCase().includes(q),
-    );
-  }, [users, userSearch]);
+  // Server-side user search/status/pagination (debounced).
+  useEffect(() => {
+    if (gate !== "admin") return;
+    const id = setTimeout(() => {
+      void loadUsers(userSearch, userStatus, userPage);
+    }, 350);
+    return () => clearTimeout(id);
+  }, [gate, userSearch, userStatus, userPage, loadUsers]);
+
+  const filteredUsers = users;
 
   const filteredProjects = useMemo(() => {
     const q = projectSearch.trim().toLowerCase();
@@ -243,13 +290,21 @@ export default function AdminPage() {
 
   const toggleUserStatus = async (u: AdminUserRow) => {
     const nextStatus = u.status === "SUSPENDED" ? "ACTIVE" : "SUSPENDED";
+    if (
+      nextStatus === "SUSPENDED" &&
+      !window.confirm(
+        `Suspend ${u.email}? They will be signed out and unable to log in until restored. Their projects keep running.`,
+      )
+    ) {
+      return;
+    }
     setBusyId(u.id);
     setErrorMsg("");
     setSuccessMsg("");
     try {
       await api.patch(`/admin/users/${u.id}/status`, { status: nextStatus });
       setSuccessMsg(`${u.email} is now ${nextStatus}.`);
-      await loadCore();
+      await Promise.all([loadCore(), loadUsers(userSearch, userStatus, userPage)]);
     } catch (err: unknown) {
       setErrorMsg(getApiErrorMessage(err, "Failed to update user status."));
     } finally {
@@ -258,12 +313,14 @@ export default function AdminPage() {
   };
 
   const verifyUserEmail = async (u: AdminUserRow) => {
+    if (!window.confirm(`Mark ${u.email} as email-verified without them clicking a verification link?`)) return;
     setBusyId(u.id);
     setErrorMsg("");
+    setSuccessMsg("");
     try {
       await api.patch(`/admin/users/${u.id}/verify`);
       setSuccessMsg(`Verified email for ${u.email}.`);
-      await loadCore();
+      await Promise.all([loadCore(), loadUsers(userSearch, userStatus, userPage)]);
     } catch (err: unknown) {
       setErrorMsg(getApiErrorMessage(err, "Failed to verify user email."));
     } finally {
@@ -277,6 +334,7 @@ export default function AdminPage() {
   ) => {
     setBusyId(id);
     setErrorMsg("");
+    setSuccessMsg("");
     try {
       await api.patch(`/admin/projects/${id}/status`, patch);
       setSuccessMsg("Project oversight status updated.");
@@ -294,6 +352,7 @@ export default function AdminPage() {
   ) => {
     setBusyId(planId);
     setErrorMsg("");
+    setSuccessMsg("");
     try {
       await api.patch(`/admin/plans/${planId}`, patch);
       setSuccessMsg(`Plan '${planId}' updated.`);
@@ -318,12 +377,15 @@ export default function AdminPage() {
   }) => {
     setBusyId("create-plan");
     setErrorMsg("");
+    setSuccessMsg("");
     try {
       await api.post("/admin/plans", dto);
       setSuccessMsg(`Created plan '${dto.name}' (${dto.id}).`);
       await loadCore();
+      return true;
     } catch (err: unknown) {
       setErrorMsg(getApiErrorMessage(err, "Failed to create plan."));
+      return false;
     } finally {
       setBusyId(null);
     }
@@ -335,6 +397,7 @@ export default function AdminPage() {
   ) => {
     setBusyId(id);
     setErrorMsg("");
+    setSuccessMsg("");
     try {
       await api.patch(`/admin/subscriptions/${id}`, patch);
       setSuccessMsg("Subscription updated.");
@@ -353,9 +416,10 @@ export default function AdminPage() {
   ) => {
     setBusyId(id);
     setErrorMsg("");
+    setSuccessMsg("");
     try {
       await api.patch(`/admin/support/${id}`, { status, resolutionNote });
-      setSuccessMsg("Support ticket updated and user notified.");
+      setSuccessMsg("Support ticket updated; the user gets an in-app notification.");
       await loadCore();
     } catch (err: unknown) {
       setErrorMsg(getApiErrorMessage(err, "Failed to update support ticket."));
@@ -371,12 +435,15 @@ export default function AdminPage() {
   }) => {
     setBusyId("new-announcement");
     setErrorMsg("");
+    setSuccessMsg("");
     try {
       await api.post("/admin/announcements", dto);
       setSuccessMsg("Announcement published.");
       await loadCore();
+      return true;
     } catch (err: unknown) {
       setErrorMsg(getApiErrorMessage(err, "Failed to publish announcement."));
+      return false;
     } finally {
       setBusyId(null);
     }
@@ -384,8 +451,11 @@ export default function AdminPage() {
 
   const handleToggleAnnouncement = async (id: string, active: boolean) => {
     setBusyId(id);
+    setErrorMsg("");
+    setSuccessMsg("");
     try {
       await api.patch(`/admin/announcements/${id}`, { active });
+      setSuccessMsg(active ? "Announcement is now visible to users." : "Announcement paused.");
       await loadCore();
     } catch (err: unknown) {
       setErrorMsg(getApiErrorMessage(err, "Failed to update announcement."));
@@ -396,8 +466,11 @@ export default function AdminPage() {
 
   const handleDeleteAnnouncement = async (id: string) => {
     setBusyId(id);
+    setErrorMsg("");
+    setSuccessMsg("");
     try {
       await api.delete(`/admin/announcements/${id}`);
+      setSuccessMsg("Announcement deleted.");
       await loadCore();
     } catch (err: unknown) {
       setErrorMsg(getApiErrorMessage(err, "Failed to delete announcement."));
@@ -409,6 +482,7 @@ export default function AdminPage() {
   const handleSaveSystemConfig = async (next: AdminSystemConfig) => {
     setBusyId("config");
     setErrorMsg("");
+    setSuccessMsg("");
     try {
       const res = await api.patch<AdminSystemConfig>("/admin/settings", next);
       setSystemConfig(res.data);
@@ -420,7 +494,11 @@ export default function AdminPage() {
     }
   };
 
+  const [exporting, setExporting] = useState(false);
   const handleExportReportCsv = async () => {
+    if (exporting) return;
+    setExporting(true);
+    setErrorMsg("");
     try {
       const res = await api.get("/admin/reports/export", { responseType: "blob" });
       const url = URL.createObjectURL(res.data);
@@ -430,7 +508,20 @@ export default function AdminPage() {
       a.click();
       URL.revokeObjectURL(url);
     } catch (err: unknown) {
-      setErrorMsg(getApiErrorMessage(err, "Failed to export report CSV."));
+      let message = getApiErrorMessage(err, "Failed to export report CSV.");
+      const blobData = (err as { response?: { data?: unknown } })?.response?.data;
+      if (blobData instanceof Blob) {
+        try {
+          const parsed = JSON.parse(await blobData.text()) as { message?: string | string[] };
+          if (Array.isArray(parsed.message)) message = parsed.message.join(", ");
+          else if (parsed.message) message = parsed.message;
+        } catch {
+          // keep generic message
+        }
+      }
+      setErrorMsg(message);
+    } finally {
+      setExporting(false);
     }
   };
 
@@ -496,20 +587,63 @@ export default function AdminPage() {
     }
   };
 
+  if (gate !== "admin") {
+    return (
+      <ConsoleShell breadcrumb="Not available">
+        <PageContainer>
+          <div className="mx-auto max-w-md rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-8 text-center space-y-3">
+            <Shield className="mx-auto h-6 w-6 text-[var(--text-muted)]" />
+            {gate === "checking" ? (
+              <p className="text-xs text-[var(--text-muted)] inline-flex items-center gap-2">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                Checking your access…
+              </p>
+            ) : (
+              <>
+                <h1 className="font-display text-base font-semibold text-[var(--text-primary)]">
+                  This page is not available
+                </h1>
+                <p className="text-xs leading-relaxed text-[var(--text-muted)]">
+                  Your account cannot open this page. Go back to your
+                  workspace to keep working on your projects.
+                </p>
+                <a
+                  href="/dashboard"
+                  className="inline-flex min-h-10 items-center rounded-md semay-btn-primary px-4 text-xs font-semibold"
+                >
+                  Go to my workspace
+                </a>
+              </>
+            )}
+          </div>
+        </PageContainer>
+      </ConsoleShell>
+    );
+  }
+
   return (
-    <ConsoleShell breadcrumb="Super Admin">
+    <ConsoleShell breadcrumb="Platform Admin">
       <PageContainer>
         <div className="space-y-6">
           <PageHeader
-            title="Super Admin Console"
-            description="Centralized platform operations: users, project oversight, subscriptions, support, service health, audit logs, and DR backups."
+            title="Platform Admin"
+            description="For Semay operators only: users, projects, payments, support, health, and backups."
           />
 
           {errorMsg && (
-            <div className="flex items-center gap-2 rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-400">
+            <div role="alert" className="flex flex-wrap items-center gap-2 rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-400">
               <AlertCircle className="w-4 h-4 shrink-0" />
               <span>{errorMsg}</span>
+              <button type="button" onClick={() => void loadCore()} className="underline font-medium cursor-pointer min-h-8">
+                Reload admin data
+              </button>
             </div>
+          )}
+
+          {loading && (
+            <p className="text-xs text-[var(--text-muted)] inline-flex items-center gap-2">
+              <Loader2 className="w-3.5 h-3.5 animate-spin" /> Loading platform data…
+            </p>
           )}
 
           {successMsg && (
@@ -548,7 +682,7 @@ export default function AdminPage() {
               />
               <StatCard
                 label="ETB Revenue"
-                value={`${overview.revenueEtb.toLocaleString()} ETB`}
+                value={`${overview.revenueEtb.toLocaleString("en-US")} ETB`}
                 sublabel={`${overview.activeSubscriptions ?? 0} active subs · ${overview.activeAnnouncements ?? 0} banners`}
               />
             </section>
@@ -563,6 +697,7 @@ export default function AdminPage() {
               { id: "support", label: "Support & Announcements" },
               { id: "audit", label: "Audit Logs, Config & DR" },
               { id: "reports", label: "Reports & Analytics" },
+              { id: "ops", label: "Operations, Abuse & Errors" },
             ].map((item) => (
               <button
                 key={item.id}
@@ -582,7 +717,7 @@ export default function AdminPage() {
                 }}
                 className={`h-8 px-3 rounded-md text-xs font-medium cursor-pointer border transition-colors ${
                   tab === item.id
-                    ? "border-[#0EA5E9]/40 bg-[#0EA5E9]/15 text-[var(--text-primary)]"
+                    ? "border-[#10B981]/40 bg-[#10B981]/15 text-[var(--text-primary)]"
                     : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                 }`}
               >
@@ -600,6 +735,8 @@ export default function AdminPage() {
             />
           )}
 
+          {tab === "ops" && <AdminMustHavePanel />}
+
           {tab === "users" && (
             <div className="space-y-6">
               <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden">
@@ -607,20 +744,33 @@ export default function AdminPage() {
                   <div className="flex items-center gap-2">
                     <Shield className="w-4 h-4 text-[var(--text-muted)]" />
                     <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
-                      User Management ({filteredUsers.length})
+                      User Management (page {userPage}, {filteredUsers.length} shown)
                     </h2>
                   </div>
-                  <input
-                    type="text"
-                    value={userSearch}
-                    onChange={(e) => setUserSearch(e.target.value)}
-                    placeholder="Filter users by email or name..."
-                    className="h-8 px-3 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)] w-full sm:w-64"
-                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="search"
+                      value={userSearch}
+                      onChange={(e) => { setUserSearch(e.target.value); setUserPage(1); }}
+                      placeholder="Search users by email or name..."
+                      aria-label="Search users"
+                      className="h-9 px-3 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)] w-full sm:w-64"
+                    />
+                    <select
+                      value={userStatus}
+                      onChange={(e) => { setUserStatus(e.target.value); setUserPage(1); }}
+                      aria-label="Filter users by status"
+                      className="h-9 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 text-xs text-[var(--text-primary)]"
+                    >
+                      <option value="ALL">All statuses</option>
+                      <option value="ACTIVE">Active</option>
+                      <option value="SUSPENDED">Suspended</option>
+                    </select>
+                  </div>
                 </div>
                 <div className="overflow-x-auto">
                   <table className="w-full text-left font-mono text-xs">
-                    <thead className="border-b border-[var(--border-hairline)] text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                    <thead className="border-b border-[var(--border-hairline)] text-[12px] uppercase tracking-wider text-[var(--text-muted)]">
                       <tr>
                         <th className="px-6 py-3">User</th>
                         <th className="px-6 py-3">Role</th>
@@ -630,20 +780,31 @@ export default function AdminPage() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--border-hairline)]">
+                      {filteredUsers.length === 0 && (
+                        <tr>
+                          <td colSpan={5} className="px-6 py-8 text-center text-[var(--text-muted)]">
+                            {loading
+                              ? "Loading users…"
+                              : userSearch
+                                ? `No users match "${userSearch}".`
+                                : "No users found."}
+                          </td>
+                        </tr>
+                      )}
                       {filteredUsers.map((u) => (
                         <tr key={u.id}>
                           <td className="px-6 py-3.5">
                             <p className="font-display font-semibold text-[var(--text-primary)]">
                               {u.firstName} {u.lastName}
                             </p>
-                            <p className="text-[11px] text-[var(--text-muted)]">
+                            <p className="text-[12px] text-[var(--text-muted)]">
                               {u.email} · {u.emailVerified ? "verified" : "unverified"}
                             </p>
                           </td>
                           <td className="px-6 py-3.5 text-[var(--text-muted)]">{u.role}</td>
                           <td className="px-6 py-3.5">
                             <span
-                              className={`px-2 py-0.5 rounded text-[10px] border ${
+                              className={`px-2 py-0.5 rounded text-[12px] border ${
                                 u.status === "ACTIVE"
                                   ? "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]"
                                   : "border-rose-500/35 bg-rose-500/10 text-rose-400"
@@ -661,7 +822,7 @@ export default function AdminPage() {
                                 type="button"
                                 disabled={busyId === u.id}
                                 onClick={() => verifyUserEmail(u)}
-                                className="px-2.5 py-1 rounded text-[11px] border border-[#0EA5E9]/35 bg-[#0EA5E9]/10 text-[#0EA5E9] cursor-pointer disabled:opacity-40"
+                                className="px-2.5 py-1 rounded text-[12px] border border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981] cursor-pointer disabled:opacity-40"
                               >
                                 Verify
                               </button>
@@ -670,7 +831,7 @@ export default function AdminPage() {
                               type="button"
                               disabled={busyId === u.id || u.role === "SUPER_ADMIN"}
                               onClick={() => toggleUserStatus(u)}
-                              className={`px-3 py-1 rounded text-[11px] border cursor-pointer disabled:opacity-40 ${
+                              className={`px-3 py-1 rounded text-[12px] border cursor-pointer disabled:opacity-40 ${
                                 u.status === "SUSPENDED"
                                   ? "border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]"
                                   : "border-rose-500/35 bg-rose-500/10 text-rose-400"
@@ -683,6 +844,30 @@ export default function AdminPage() {
                       ))}
                     </tbody>
                   </table>
+                </div>
+                <div className="flex items-center justify-between border-t border-[var(--border-hairline)] px-6 py-3 text-xs text-[var(--text-muted)]">
+                  <span>
+                    Page {userPage} · {filteredUsers.length} users
+                    {overview ? ` · ${overview.users.total} total on platform` : ""}
+                  </span>
+                  <span className="flex gap-2">
+                    <button
+                      type="button"
+                      disabled={userPage <= 1}
+                      onClick={() => setUserPage((pg) => Math.max(1, pg - 1))}
+                      className="min-h-9 rounded-md border border-[var(--border-hairline)] px-3 cursor-pointer disabled:opacity-40"
+                    >
+                      Previous
+                    </button>
+                    <button
+                      type="button"
+                      disabled={filteredUsers.length < USER_PAGE_SIZE}
+                      onClick={() => setUserPage((pg) => pg + 1)}
+                      className="min-h-9 rounded-md border border-[var(--border-hairline)] px-3 cursor-pointer disabled:opacity-40"
+                    >
+                      Next
+                    </button>
+                  </span>
                 </div>
               </section>
 
@@ -736,7 +921,7 @@ export default function AdminPage() {
               <section className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden">
                 <div className="px-6 py-4 border-b border-[var(--border-hairline)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5">
-                    <DatabaseBackup className="w-4 h-4 text-[#0EA5E9] shrink-0" />
+                    <DatabaseBackup className="w-4 h-4 text-[#10B981] shrink-0" />
                     <div>
                       <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
                         Platform Disaster Recovery Backups
@@ -761,14 +946,16 @@ export default function AdminPage() {
                   </button>
                 </div>
 
-                {backups.length === 0 ? (
+                {backupsUnavailable ? (
+                  <div className="p-6 text-xs text-amber-300">{backupsUnavailable}</div>
+                ) : backups.length === 0 ? (
                   <div className="p-6 text-xs text-[var(--text-muted)]">
                     No platform backups found yet.
                   </div>
                 ) : (
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-xs">
-                      <thead className="border-b border-[var(--border-hairline)] text-[10px] font-mono uppercase tracking-wider text-[var(--text-muted)]">
+                      <thead className="border-b border-[var(--border-hairline)] text-[12px] font-mono uppercase tracking-wider text-[var(--text-muted)]">
                         <tr>
                           <th className="px-6 py-3">Snapshot Key</th>
                           <th className="px-6 py-3">Size</th>
@@ -779,10 +966,10 @@ export default function AdminPage() {
                       <tbody className="divide-y divide-[var(--border-hairline)]">
                         {backups.map((b) => (
                           <tr key={b.key}>
-                            <td className="px-6 py-3.5 font-mono text-[11px] text-[var(--text-primary)]">
+                            <td className="px-6 py-3.5 font-mono text-[12px] text-[var(--text-primary)]">
                               {b.key}
                             </td>
-                            <td className="px-6 py-3.5 font-mono text-[11px] text-[var(--text-muted)]">
+                            <td className="px-6 py-3.5 font-mono text-[12px] text-[var(--text-muted)]">
                               {formatBytes(b.sizeBytes)}
                             </td>
                             <td
@@ -797,7 +984,7 @@ export default function AdminPage() {
                                   type="button"
                                   disabled={verifyingKey === b.key}
                                   onClick={() => handleVerifyBackup(b.key)}
-                                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded text-[11px] font-medium border border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981] hover:bg-[#10B981]/20 cursor-pointer disabled:opacity-50"
+                                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded text-[12px] font-medium border border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981] hover:bg-[#10B981]/20 cursor-pointer disabled:opacity-50"
                                 >
                                   {verifyingKey === b.key ? (
                                     <Loader2 className="w-3 h-3 animate-spin" />
@@ -812,7 +999,7 @@ export default function AdminPage() {
                                     setRestoreTarget(b);
                                     setRestoreConfirmText("");
                                   }}
-                                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded text-[11px] font-medium border border-amber-500/35 bg-amber-500/10 text-amber-400 hover:bg-amber-500/20 cursor-pointer"
+                                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded text-[12px] font-medium border border-amber-500/35 bg-amber-500/10 text-amber-400 hover:bg-amber-500/20 cursor-pointer"
                                 >
                                   <RotateCcw className="w-3 h-3" />
                                   Restore
@@ -835,17 +1022,29 @@ export default function AdminPage() {
               onGenerate={loadReport}
               onDownloadCsv={handleExportReportCsv}
               busy={busyId === "report"}
+              exporting={exporting}
             />
           )}
         </div>
 
         {/* Restore Confirmation Modal */}
         {restoreTarget && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
-            <div className="w-full max-w-md rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-4 shadow-2xl">
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Restore platform database"
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && !restoring) {
+                setRestoreTarget(null);
+                setRestoreConfirmText("");
+              }
+            }}
+          >
+            <div className="w-full max-w-md rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-4 shadow-2xl max-h-[calc(100vh-2rem)] overflow-y-auto">
               <div className="flex items-start justify-between gap-4">
                 <div>
-                  <span className="font-mono text-[10px] uppercase tracking-wider text-rose-400">
+                  <span className="font-mono text-[12px] uppercase tracking-wider text-rose-400">
                     Irreversible Action
                   </span>
                   <h3 className="font-display text-base font-semibold text-[var(--text-primary)] mt-1">

@@ -9,7 +9,7 @@ import { AuthShell } from "../../components/auth/AuthShell";
 import { OAuthButtons } from "../../components/auth/AuthPrimitives";
 import { useAuthStore } from "../../store/useAuthStore";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001/api/v1";
+const API_URL = process.env.NEXT_PUBLIC_API_URL || "/api/v1";
 
 function getErrorMessage(err: unknown, fallback: string): string {
   if (axios.isAxiosError(err)) {
@@ -54,6 +54,7 @@ function LoginContent() {
       localStorage.removeItem("semay_session_only");
       sessionStorage.removeItem("semay_session_only");
     }
+    if (user?.mustChangePassword) { router.push("/change-password"); return; }
     const nextPath = searchParams.get("next");
     const isSuperAdmin = user?.role === "SUPER_ADMIN";
     const safeNext =
@@ -129,9 +130,9 @@ function LoginContent() {
     setResendMsg("");
     try {
       await axios.post(`${API_URL}/auth/resend-verification`, { email });
-      setResendMsg("6-digit verification OTP sent. Check your inbox.");
+      setResendMsg("6-digit verification code sent. Check your inbox.");
     } catch {
-      setResendMsg("Could not resend verification OTP. Please try again.");
+      setResendMsg("Could not resend verification code. Please try again.");
     } finally {
       setResending(false);
     }
@@ -145,30 +146,30 @@ function LoginContent() {
     <AuthShell>
       <div className="space-y-6">
         <div className="space-y-2">
-          <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-[#10B981]">
+          <p className="font-mono text-[12px] uppercase tracking-[0.2em] semay-accent-text">
             Workspace Access
           </p>
           <h1
             className="font-display font-bold tracking-tight text-[var(--text-primary)]"
             style={{ fontSize: "clamp(1.9rem, 3.2vw, 2.5rem)", letterSpacing: "-0.03em" }}
           >
-            Sign in to <span className="font-serif italic font-normal text-[#10B981]">Semay</span>.
+            {"Sign in to Semay."}
           </h1>
           <p className="text-sm text-[var(--text-muted)]">
-            Access your deployments, databases, and ETB billing console.
+            {"Sign in to see your apps, databases and Birr bill."}
           </p>
         </div>
 
         {isVerified && (
-          <div className="rounded-md border border-[#10B981]/35 bg-[#10B981]/10 px-4 py-3 text-xs font-mono text-[#10B981] flex items-center gap-2.5">
+          <div role="status" className="rounded-md border border-[#10B981]/35 bg-[#10B981]/10 px-4 py-3 text-xs font-mono semay-accent-text flex items-center gap-2.5">
             <CheckCircle2 className="w-4 h-4 shrink-0" />
             <span>Email verified. Sign in to launch your workspace.</span>
           </div>
         )}
 
         {error && (
-          <div className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs space-y-2.5">
-            <div className="flex items-start gap-2.5 text-rose-400">
+          <div role="alert" className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs space-y-2.5">
+            <div className="flex items-start gap-2.5 semay-error-text">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{error}</span>
             </div>
@@ -178,37 +179,41 @@ function LoginContent() {
                   type="button"
                   onClick={handleResendVerification}
                   disabled={resending}
-                  className="font-mono text-[11px] text-[#10B981] hover:underline cursor-pointer disabled:opacity-50"
+                  className="inline-flex min-h-10 items-center px-1 font-mono text-[12px] semay-accent-text hover:underline cursor-pointer disabled:opacity-50 semay-focusable"
                 >
-                  {resending ? "Sending OTP..." : "Resend 6-digit OTP"}
+                  {resending ? "Sending code..." : "Resend 6-digit code"}
                 </button>
                 <Link
                   href={`/verify-email?email=${encodeURIComponent(email)}`}
-                  className="font-mono text-[11px] text-[var(--text-primary)] hover:underline"
+                  className="inline-flex min-h-10 items-center px-1 font-mono text-[12px] text-[var(--text-primary)] hover:underline semay-focusable"
                 >
-                  Enter OTP &rarr;
+                  Enter code &rarr;
                 </Link>
               </div>
             )}
-            {resendMsg && <p className="pl-6 font-mono text-[11px] text-[#10B981]">{resendMsg}</p>}
+            {resendMsg && <p role="status" className="pl-6 font-mono text-[12px] semay-accent-text">{resendMsg}</p>}
           </div>
         )}
 
         {twoFactorToken ? (
           <form onSubmit={handleVerifyTwoFactor} className="space-y-4">
             <div className="rounded-md border border-[#10B981]/30 bg-[#10B981]/10 px-4 py-3 text-xs text-[var(--text-primary)] flex items-start gap-2.5">
-              <ShieldCheck className="w-4 h-4 text-[#10B981] shrink-0 mt-0.5" />
+              <ShieldCheck className="w-4 h-4 semay-accent-text shrink-0 mt-0.5" />
               <span>
-                Two-Factor Authentication is enabled on your account. Enter the 6-digit code from your authenticator app or a recovery backup code.
+                One more step to keep your account safe: enter the 6-digit code from your authenticator app, or a backup code.
               </span>
             </div>
 
             <div className="space-y-1.5">
-              <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
-                Verification or Backup Code
+              <label htmlFor="login-2fa-code" className="block font-mono text-[12px] uppercase tracking-wider text-[var(--text-muted)]">
+                6-digit code or backup code
               </label>
               <input
+                id="login-2fa-code"
                 type="text"
+                autoComplete="one-time-code"
+                autoCapitalize="characters"
+                spellCheck={false}
                 placeholder="123456 or ABCD-EF12"
                 value={twoFactorCode}
                 onChange={(e) => setTwoFactorCode(e.target.value)}
@@ -246,11 +251,14 @@ function LoginContent() {
 
             <form onSubmit={handleLogin} className="space-y-4">
               <div className="space-y-1.5">
-                <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
-                  Work Email
+                <label htmlFor="login-email" className="block font-mono text-[12px] uppercase tracking-wider text-[var(--text-muted)]">
+                  {"Work Email"}
                 </label>
                 <input
+                  id="login-email"
                   type="email"
+                  autoComplete="email"
+                  inputMode="email"
                   placeholder="abebe@company.et"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
@@ -261,20 +269,22 @@ function LoginContent() {
 
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
-                  <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
-                    Password
+                  <label htmlFor="login-password" className="block font-mono text-[12px] uppercase tracking-wider text-[var(--text-muted)]">
+                    {"Password"}
                   </label>
                   <Link
                     href="/forgot-password"
-                    className="font-mono text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
+                    className="inline-flex min-h-10 items-center px-1 -my-2 font-mono text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors semay-focusable"
                   >
-                    Forgot password?
+                    {"Forgot password?"}
                   </Link>
                 </div>
                 <div className="relative">
                   <input
+                    id="login-password"
                     type={showPass ? "text" : "password"}
-                    placeholder="Enter your password"
+                    autoComplete="current-password"
+                    placeholder={"Enter your password"}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     required
@@ -284,21 +294,22 @@ function LoginContent() {
                     type="button"
                     onClick={() => setShowPass(!showPass)}
                     aria-label={showPass ? "Hide password" : "Show password"}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                    aria-pressed={showPass}
+                    className="absolute right-1 top-1/2 -translate-y-1/2 w-10 h-10 flex items-center justify-center rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer semay-focusable"
                   >
                     {showPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
               </div>
 
-              <label className="inline-flex items-center gap-2.5 text-xs text-[var(--text-muted)] cursor-pointer select-none">
+              <label className="inline-flex min-h-10 items-center gap-2.5 text-xs text-[var(--text-muted)] cursor-pointer select-none">
                 <input
                   type="checkbox"
                   checked={remember}
                   onChange={(e) => setRemember(e.target.checked)}
-                  className="w-3.5 h-3.5 rounded-sm accent-[#10B981]"
+                  className="w-5 h-5 rounded-sm accent-[#10B981]"
                 />
-                <span>Remember me on this device</span>
+                <span>{"Remember me on this device"}</span>
               </label>
 
               <button
@@ -314,9 +325,9 @@ function LoginContent() {
         )}
 
         <p className="text-xs text-[var(--text-muted)] font-mono pt-2">
-          New to Semay?{" "}
-          <Link href="/register" className="text-[var(--text-primary)] hover:text-[#10B981] underline underline-offset-4">
-            Create developer account
+          {"New to Semay?"}{" "}
+          <Link href="/register" className="text-[var(--text-primary)] semay-accent-hover underline underline-offset-4">
+            {"Create developer account"}
           </Link>
         </p>
       </div>

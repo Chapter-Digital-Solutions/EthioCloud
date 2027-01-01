@@ -3,45 +3,45 @@ import { ArrowRight, Check } from "lucide-react";
 
 const PLANS = [
   {
-    name: "Hobby",
+    name: "Free",
     price: "0 ETB",
     period: "/mo",
-    desc: "For students, hackathons, and weekend prototypes.",
+    desc: "For students, personal prototypes, and small tests.",
     features: [
-      "2 Dockerized Services",
-      "512 MB RAM / 0.5 vCPU",
-      "1 GB MinIO S3 Storage",
-      "Auto-SSL & *.semay.app Subdomain",
+      "2 services",
+      "512 MB RAM / 0.5 vCPU per service",
+      "1 managed database",
+      "1 GB S3 storage",
     ],
-    cta: "Start Hobby",
+    cta: "Start Free",
     highlight: false,
   },
   {
     name: "Starter",
     price: "450 ETB",
     period: "/mo",
-    desc: "For solo Ethiopian founders shipping production apps.",
+    desc: "For developers shipping production apps.",
     features: [
-      "5 Always-On Services",
-      "1 GB RAM / 1 vCPU per Container",
-      "1 Managed PostgreSQL or MongoDB",
-      "20 GB S3 Storage + Custom Domains",
+      "10 services",
+      "2 GB RAM / 1 vCPU per service",
+      "5 managed databases",
+      "20 GB S3 storage",
     ],
     cta: "Deploy Starter",
     highlight: true,
   },
   {
-    name: "Pro Team",
+    name: "Pro",
     price: "1,800 ETB",
     period: "/mo",
-    desc: "For growing engineering teams scaling full-stack.",
+    desc: "For startups and teams scaling full-stack.",
     features: [
-      "Unlimited Services & Team RBAC",
-      "4 GB RAM / 2 vCPU per Container",
-      "Automated Daily MinIO Backups",
-      "100 GB S3 + Chapa/Telebirr Invoices",
+      "50 services",
+      "4 GB RAM / 2 vCPU per service",
+      "20 managed databases",
+      "100 GB S3 storage",
     ],
-    cta: "Go Pro Team",
+    cta: "Go Pro",
     highlight: false,
   },
 ];
@@ -161,7 +161,7 @@ export function PricingHorizonSection() {
                 Developers
               </p>
               <Link href="/about" className="block text-[var(--text-muted)] hover:text-[var(--text-primary)]">
-                Documentation
+                About Semay
               </Link>
               <Link href="/login" className="block text-[var(--text-muted)] hover:text-[var(--text-primary)]">
                 Console Login
@@ -193,19 +193,19 @@ export function PricingHorizonSection() {
               <Link href="/contact" className="block text-[var(--text-muted)] hover:text-[var(--text-primary)]">
                 Contact Support
               </Link>
-              <Link href="/about" className="block text-[var(--text-muted)] hover:text-[var(--text-primary)]">
-                Terms &amp; SLA
+              <Link href="/privacy" className="block text-[var(--text-muted)] hover:text-[var(--text-primary)]">
+                Privacy Policy
               </Link>
-              <Link href="/about" className="block text-[var(--text-muted)] hover:text-[var(--text-primary)]">
-                Security Policy
+              <Link href="/terms" className="block text-[var(--text-muted)] hover:text-[var(--text-primary)]">
+                Terms of Service
               </Link>
             </div>
           </div>
 
           <div className="pt-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 font-mono text-xs">
             <div className="inline-flex items-center gap-2.5 text-[var(--text-primary)]">
-              <span className="w-2 h-2 rounded-full bg-[#10B981] animate-pulse" />
-              <span>All Systems Operational — Addis Ababa Edge</span>
+              <span className="w-2 h-2 rounded-full bg-[#10B981]" />
+              <span>Built in Addis Ababa · ETB billing</span>
             </div>
             <span className="text-[var(--text-muted)]">
               &copy; {new Date().getFullYear()} Semay Cloud. Built in Addis Ababa.

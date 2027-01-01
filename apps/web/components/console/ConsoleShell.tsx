@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import axios from "axios";
 import {
   Home,
@@ -31,21 +31,30 @@ import {
   Rocket,
   ArrowLeft,
   CheckCircle2,
-  GitBranch,
   Bot,
   Cpu,
   Sliders,
   LifeBuoy,
   Network,
   Zap,
+  Search,
+  Check,
+  Building2,
+  ChevronsUpDown,
+  Users,
+  Server,
+  Waypoints,
+  Workflow,
+  type LucideIcon,
 } from "lucide-react";
 import { useTheme } from "../ThemeProvider";
 import { useOrgRole } from "../../hooks/useOrgRole";
 import { useAuthStore } from "../../store/useAuthStore";
 import { SemayLogo } from "../SemayLogo";
-import { api } from "../../lib/api";
+import { api, getApiErrorMessage } from "../../lib/api";
+import { CommandPalette, type CommandItem } from "./CommandPalette";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001/api/v1";
+const API_URL = process.env.NEXT_PUBLIC_API_URL || "/api/v1";
 
 export interface ConsoleUser {
   id?: string;
@@ -55,66 +64,78 @@ export interface ConsoleUser {
   role?: string;
 }
 
-const ADMIN_NAV_GROUPS = [
-  {
-    label: "Platform Operations",
-    items: [
-      { label: "Health & Resources", href: "/admin?tab=overview", icon: Activity, match: "/admin", tab: "overview" },
-      { label: "Users & Projects", href: "/admin?tab=users", icon: Shield, match: "/admin", tab: "users" },
-      { label: "Plans & Subscriptions", href: "/admin?tab=billing", icon: CreditCard, match: "/admin", tab: "billing" },
-    ],
-  },
-  {
-    label: "Governance & Support",
-    items: [
-      { label: "Support & Announcements", href: "/admin?tab=support", icon: LifeBuoy, match: "/admin", tab: "support" },
-      { label: "Audit Logs, Config & DR", href: "/admin?tab=audit", icon: Sliders, match: "/admin", tab: "audit" },
-      { label: "Reports & Analytics", href: "/admin?tab=reports", icon: FileText, match: "/admin", tab: "reports" },
-    ],
-  },
-] as const;
+interface NavItem {
+  label: string;
+  href: string;
+  icon: LucideIcon;
+  match: string;
+  tab?: string;
+}
 
-const NAV_GROUPS = [
+/* Nav is ordered by the developer journey: build → resources → observe →
+   workspace admin. Every console route is reachable from here, the footer,
+   the notification bell, the New-project CTA, or the command palette. */
+const ADMIN_NAV_GROUPS: Array<{ label: string; items: NavItem[] }> = [
   {
-    label: "Core",
+    label: "Platform",
+    items: [
+      { label: "Platform Health", href: "/admin?tab=overview", icon: Activity, match: "/admin", tab: "overview" },
+      { label: "Users & Projects", href: "/admin?tab=users", icon: Shield, match: "/admin", tab: "users" },
+      { label: "Plans & Payments", href: "/admin?tab=billing", icon: CreditCard, match: "/admin", tab: "billing" },
+    ],
+  },
+  {
+    label: "Support & Safety",
+    items: [
+      { label: "Support & News", href: "/admin?tab=support", icon: LifeBuoy, match: "/admin", tab: "support" },
+      { label: "Audit & Settings", href: "/admin?tab=audit", icon: Sliders, match: "/admin", tab: "audit" },
+      { label: "Reports", href: "/admin?tab=reports", icon: FileText, match: "/admin", tab: "reports" },
+    ],
+  },
+];
+
+const NAV_GROUPS: Array<{ label: string; items: NavItem[] }> = [
+  {
+    label: "Build",
     items: [
       { label: "Overview", href: "/dashboard", icon: Home, match: "/dashboard" },
       { label: "Projects", href: "/projects", icon: Boxes, match: "/projects" },
       { label: "Deployments", href: "/deployments", icon: Rocket, match: "/deployments" },
-      { label: "Quality Checks", href: "/checks", icon: CheckCircle2, match: "/checks" },
       { label: "Templates", href: "/templates", icon: LayoutTemplate, match: "/templates" },
+      { label: "Quality Checks", href: "/checks", icon: CheckCircle2, match: "/checks" },
     ],
   },
   {
-    label: "Resources & Compute",
+    label: "Resources",
     items: [
       { label: "Databases", href: "/databases", icon: Database, match: "/databases" },
       { label: "Storage", href: "/storage", icon: HardDrive, match: "/storage" },
       { label: "Domains", href: "/domains", icon: Globe, match: "/domains" },
-      { label: "Cloud Compute", href: "/compute", icon: Cpu, match: "/compute" },
-      { label: "Durable Pipelines", href: "/pipelines", icon: GitBranch, match: "/pipelines" },
-      { label: "Model Router", href: "/model-router", icon: Zap, match: "/model-router" },
-      { label: "Private Link & Media", href: "/network", icon: Network, match: "/network" },
+      { label: "Servers", href: "/compute", icon: Server, match: "/compute" },
+      { label: "Pipelines & Cron Jobs", href: "/pipelines", icon: Workflow, match: "/pipelines" },
+      { label: "AI Models", href: "/model-router", icon: Cpu, match: "/model-router" },
+      { label: "Outbound IP & Images", href: "/network", icon: Network, match: "/network" },
     ],
   },
   {
-    label: "Observe & Security",
+    label: "Monitor & Protect",
     items: [
-      { label: "Monitoring & Usage", href: "/monitoring", icon: Activity, match: "/monitoring" },
-      { label: "Request Traces", href: "/traces", icon: Activity, match: "/traces" },
-      { label: "Edge Cache", href: "/edge-cache", icon: Globe, match: "/edge-cache" },
+      { label: "Monitoring", href: "/monitoring", icon: Activity, match: "/monitoring" },
+      { label: "Request History", href: "/traces", icon: Waypoints, match: "/traces" },
+      { label: "Edge Cache", href: "/edge-cache", icon: Zap, match: "/edge-cache" },
       { label: "Security Center", href: "/security-center", icon: Shield, match: "/security-center" },
-      { label: "Feature Toggles", href: "/toggles", icon: Sliders, match: "/toggles" },
+      { label: "Feature Switches", href: "/toggles", icon: Sliders, match: "/toggles" },
     ],
   },
   {
     label: "Workspace",
     items: [
+      { label: "Team", href: "/teams", icon: Users, match: "/teams" },
       { label: "Semay Copilot", href: "/copilot", icon: Bot, match: "/copilot" },
-      { label: "Help Desk", href: "/support", icon: LifeBuoy, match: "/support" },
+      { label: "Support", href: "/support", icon: LifeBuoy, match: "/support" },
     ],
   },
-] as const;
+];
 
 function isRouteActive(pathname: string, match: string): boolean {
   if (match === "/dashboard") return pathname === "/dashboard";
@@ -129,6 +150,12 @@ export interface ProjectSidebarNav {
   sections: Array<{ id: string; label: string }>;
 }
 
+interface Org {
+  id: string;
+  name: string;
+  role: string;
+}
+
 export function ConsoleShell({
   children,
   breadcrumb = "Overview",
@@ -141,14 +168,21 @@ export function ConsoleShell({
   projectNav?: ProjectSidebarNav;
 }) {
   const pathname = usePathname();
+  const router = useRouter();
   const { theme, toggleTheme } = useTheme();
   const { isViewer, canMutate } = useOrgRole();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [storedUser, setStoredUser] = useState<ConsoleUser | null>(null);
+  // Admin visibility is server-verified only; never trust localStorage role.
+  const [verifiedRole, setVerifiedRole] = useState<string | null>(null);
   const [signingOut, setSigningOut] = useState(false);
   const [showProfileMenu, setShowProfileMenu] = useState(false);
-  const [orgs, setOrgs] = useState<Array<{ id: string; name: string; role: string }>>([]);
+  const [orgs, setOrgs] = useState<Org[]>([]);
   const [activeOrgId, setActiveOrgId] = useState<string>("");
+  const [orgMenuOpen, setOrgMenuOpen] = useState(false);
+  const [newOrgName, setNewOrgName] = useState("");
+  const [creatingOrg, setCreatingOrg] = useState(false);
+  const [orgError, setOrgError] = useState("");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [systemHealthy, setSystemHealthy] = useState<boolean | null>(null);
   const [unreadCount, setUnreadCount] = useState(0);
@@ -157,6 +191,9 @@ export function ConsoleShell({
   >([]);
   const [maintenanceMode, setMaintenanceMode] = useState(false);
   const [adminTab, setAdminTab] = useState<string>("overview");
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const drawerRef = useRef<HTMLElement>(null);
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     const syncTab = () => {
@@ -172,6 +209,26 @@ export function ConsoleShell({
       window.removeEventListener("popstate", syncTab);
     };
   }, [pathname]);
+
+  // Close transient chrome on navigation.
+  useEffect(() => {
+    setMobileOpen(false);
+    setShowProfileMenu(false);
+    setOrgMenuOpen(false);
+    setPaletteOpen(false);
+  }, [pathname]);
+
+  // Command palette shortcut.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((open) => !open);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   useEffect(() => {
     setSidebarCollapsed(localStorage.getItem("semay_sidebar_collapsed") === "true");
@@ -225,7 +282,7 @@ export function ConsoleShell({
       const healthy = healthRes.status === "fulfilled" ? healthRes.value.data?.status === "ok" : false;
       setSystemHealthy(healthy);
 
-      let orgList: Array<{ id: string; name: string; role: string }> = [];
+      let orgList: Org[] = [];
       if (orgsRes.status === "fulfilled" && Array.isArray(orgsRes.value.data)) {
         orgList = orgsRes.value.data;
         setOrgs(orgList);
@@ -234,6 +291,7 @@ export function ConsoleShell({
           setActiveOrgId(current.id);
           localStorage.setItem("semay_org_id", current.id);
           localStorage.setItem("semay_org_role", current.role);
+          window.dispatchEvent(new Event("semay-org-change"));
         }
       }
 
@@ -263,13 +321,94 @@ export function ConsoleShell({
   }, []);
 
   useEffect(() => {
-    if (propUser) return;
-    const hydrated = useAuthStore.getState().hydrate();
-    if (hydrated) setStoredUser(hydrated);
+    if (!propUser) {
+      const hydrated = useAuthStore.getState().hydrate();
+      if (hydrated) setStoredUser(hydrated);
+    }
+    let cancelled = false;
+    api
+      .get("/auth/profile", { timeout: 4000 })
+      .then((res) => {
+        const profile = res.data?.data || res.data;
+        if (!cancelled && profile) {
+          setVerifiedRole(typeof profile.role === "string" ? profile.role : "USER");
+          setStoredUser((prev) => ({ ...prev, ...profile }));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setVerifiedRole("USER");
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [propUser]);
 
+  // Esc + outside-click for menus; drawer gets scroll-lock, initial focus,
+  // a Tab trap, and focus restoration to the menu button.
+  useEffect(() => {
+    if (!showProfileMenu && !mobileOpen && !orgMenuOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setShowProfileMenu(false);
+        setOrgMenuOpen(false);
+        setMobileOpen(false);
+      }
+      if (e.key === "Tab" && mobileOpen && drawerRef.current) {
+        const focusables = drawerRef.current.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), input, select, [tabindex]:not([tabindex="-1"])',
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    const onClick = (e: MouseEvent) => {
+      const target = e.target as HTMLElement;
+      if (showProfileMenu && !target.closest("[data-profile-menu]")) {
+        setShowProfileMenu(false);
+      }
+      if (orgMenuOpen && !target.closest("[data-org-menu]")) {
+        setOrgMenuOpen(false);
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("mousedown", onClick);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("mousedown", onClick);
+    };
+  }, [showProfileMenu, mobileOpen, orgMenuOpen]);
+
+  useEffect(() => {
+    if (!mobileOpen) return;
+    // Rotating/resizing to desktop hides the drawer via CSS; close it for
+    // real so the body scroll-lock below is released.
+    const mq = window.matchMedia("(min-width: 1024px)");
+    const onChange = () => {
+      if (mq.matches) setMobileOpen(false);
+    };
+    mq.addEventListener("change", onChange);
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    drawerRef.current
+      ?.querySelector<HTMLElement>("[data-drawer-close]")
+      ?.focus();
+    return () => {
+      mq.removeEventListener("change", onChange);
+      document.body.style.overflow = prevOverflow;
+      menuButtonRef.current?.focus();
+    };
+  }, [mobileOpen]);
+
   const activeUser = propUser ?? storedUser;
-  const isSuperAdmin = activeUser?.role === "SUPER_ADMIN";
+  const isSuperAdmin = verifiedRole === "SUPER_ADMIN";
   const displayName =
     activeUser?.firstName || activeUser?.lastName
       ? `${activeUser.firstName ?? ""} ${activeUser.lastName ?? ""}`.trim()
@@ -279,10 +418,12 @@ export function ConsoleShell({
     activeUser?.email?.[0] ||
     "S"
   ).toUpperCase();
+  const activeOrg = orgs.find((o) => o.id === activeOrgId) ?? orgs[0];
 
   const handleSwitchOrg = (orgId: string) => {
     const chosen = orgs.find((o) => o.id === orgId);
     setActiveOrgId(orgId);
+    setOrgMenuOpen(false);
     localStorage.setItem("semay_org_id", orgId);
     if (chosen) {
       localStorage.setItem("semay_org_role", chosen.role);
@@ -290,6 +431,25 @@ export function ConsoleShell({
     sessionStorage.removeItem("semay_shell_cache");
     window.dispatchEvent(new Event("semay-org-change"));
     window.location.reload();
+  };
+
+  const handleCreateOrg = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = newOrgName.trim();
+    if (!name || creatingOrg) return;
+    setCreatingOrg(true);
+    setOrgError("");
+    try {
+      const res = await api.post("/organizations", { name });
+      localStorage.setItem("semay_org_id", res.data.id);
+      localStorage.setItem("semay_org_role", "OWNER");
+      sessionStorage.removeItem("semay_shell_cache");
+      window.dispatchEvent(new Event("semay-org-change"));
+      window.location.reload();
+    } catch (err: unknown) {
+      setOrgError(getApiErrorMessage(err, "Failed to create workspace."));
+      setCreatingOrg(false);
+    }
   };
 
   const toggleSidebar = () => {
@@ -300,7 +460,7 @@ export function ConsoleShell({
     });
   };
 
-  const handleSignOut = async () => {
+  const handleSignOut = useCallback(async () => {
     setSigningOut(true);
     try {
       await useAuthStore.getState().logout();
@@ -308,111 +468,312 @@ export function ConsoleShell({
       sessionStorage.removeItem("semay_session_only");
       window.location.href = "/login";
     }
+  }, []);
+
+  const commandItems = useMemo<CommandItem[]>(() => {
+    const go = (href: string) => () => router.push(href);
+    const items: CommandItem[] = [];
+    if (!isSuperAdmin && canMutate) {
+      items.push({ id: "new", label: "New project", hint: "Action", keywords: "create deploy", run: go("/new") });
+    }
+    const groups = isSuperAdmin ? ADMIN_NAV_GROUPS : NAV_GROUPS;
+    for (const group of groups) {
+      for (const item of group.items) {
+        items.push({
+          id: item.href,
+          label: item.label,
+          hint: group.label,
+          run: go(item.href),
+        });
+      }
+    }
+    items.push(
+      { id: "notifications", label: "Notifications", hint: "Workspace", run: go("/notifications") },
+      ...(isSuperAdmin
+        ? [{ id: "settings", label: "Account Settings", hint: "Workspace", run: go("/settings") }]
+        : [
+            { id: "billing", label: "Billing & Plans", hint: "Workspace", keywords: "birr etb payment", run: go("/billing") },
+            { id: "settings", label: "Settings", hint: "Workspace", run: go("/settings") },
+            { id: "api-keys", label: "API Keys", hint: "Settings", keywords: "token secret key", run: go("/settings?tab=api-keys") },
+            { id: "audit-logs", label: "Audit Logs", hint: "Settings", keywords: "history activity who did", run: go("/settings?tab=audit-logs") },
+          ]),
+      {
+        id: "theme",
+        label: theme === "dark" ? "Switch to light theme" : "Switch to dark theme",
+        hint: "Action",
+        run: toggleTheme,
+      },
+      { id: "signout", label: "Log out", hint: "Action", run: () => void handleSignOut() },
+    );
+    return items;
+  }, [canMutate, handleSignOut, isSuperAdmin, router, theme, toggleTheme]);
+
+  const navLinkClass = (active: boolean, collapsed: boolean) =>
+    `flex min-h-10 items-center rounded-md border text-[13px] font-medium transition-colors ${
+      collapsed ? "justify-center px-2" : "justify-between px-2.5"
+    } ${
+      active
+        ? "border-[#10B981]/40 bg-[#10B981]/10 text-[var(--text-primary)]"
+        : "border-transparent text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+    }`;
+
+  const renderNavItem = (item: NavItem, collapsed: boolean) => {
+    const active = item.tab
+      ? pathname === "/admin" && adminTab === item.tab
+      : isRouteActive(pathname, item.match);
+    const Icon = item.icon;
+    return (
+      <Link
+        key={item.label}
+        href={item.href}
+        title={collapsed ? item.label : undefined}
+        aria-label={collapsed ? item.label : undefined}
+        aria-current={active ? "page" : undefined}
+        onClick={() => {
+          setMobileOpen(false);
+          if (item.tab) {
+            setAdminTab(item.tab);
+            window.dispatchEvent(
+              new CustomEvent("semay-admin-tab-change", { detail: item.tab }),
+            );
+          }
+        }}
+        className={navLinkClass(active, collapsed)}
+      >
+        <span className="inline-flex min-w-0 items-center gap-2.5">
+          <Icon
+            strokeWidth={1.75}
+            aria-hidden="true"
+            className={`h-[18px] w-[18px] shrink-0 ${
+              active ? "text-[var(--accent-text)]" : "text-[var(--text-muted)]"
+            }`}
+          />
+          {!collapsed && <span className="truncate">{item.label}</span>}
+        </span>
+        {active && !collapsed && (
+          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#10B981]" aria-hidden="true" />
+        )}
+      </Link>
+    );
   };
 
-  const navContent = (
-    <div
-      className={`flex flex-col h-full py-2.5 gap-2 overflow-hidden ${
-        sidebarCollapsed ? "px-2" : "px-3"
-      }`}
-    >
-      <div className="space-y-2 shrink-0">
-        {/* Brand + Minimize/Maximize Toggle */}
-        <div
-          className={`flex items-center ${
-            sidebarCollapsed ? "flex-col gap-2.5" : "justify-between px-1"
-          }`}
+  const renderWorkspaceSwitcher = (collapsed: boolean, idSuffix: string) => {
+    if (isSuperAdmin || orgs.length === 0 || !activeOrg) return null;
+    if (collapsed) {
+      return (
+        <button
+          type="button"
+          onClick={() => {
+            setSidebarCollapsed(false);
+            localStorage.setItem("semay_sidebar_collapsed", "false");
+            setOrgMenuOpen(true);
+          }}
+          title={`Workspace: ${activeOrg.name} (${activeOrg.role}) — switch`}
+          aria-label={`Current workspace ${activeOrg.name}, role ${activeOrg.role}. Expand sidebar to switch workspace`}
+          className="flex min-h-10 w-full items-center justify-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
         >
-          <Link href="/" title="Back to Home" className="group">
-            <SemayLogo collapsed={sidebarCollapsed} />
-          </Link>
+          <Building2 className="h-[18px] w-[18px]" strokeWidth={1.75} aria-hidden="true" />
+        </button>
+      );
+    }
+    return (
+      <div className="relative" data-org-menu>
+        <button
+          type="button"
+          onClick={() => setOrgMenuOpen((open) => !open)}
+          aria-haspopup="menu"
+          aria-expanded={orgMenuOpen}
+          title={`${activeOrg.name} (${activeOrg.role})`}
+          className="flex min-h-11 w-full items-center gap-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-2 text-left transition-colors hover:border-[var(--border-strong)]"
+        >
+          <Building2
+            className="h-4 w-4 shrink-0 text-[var(--accent-text)]"
+            strokeWidth={1.75}
+            aria-hidden="true"
+          />
+          {/* Name gets the full column width and ellipsizes on its own line;
+              the role badge sits below it instead of squeezing the name
+              into "Tsedenia's ..." next to OWNER. Full name in title. */}
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-[13px] font-medium text-[var(--text-primary)]">
+              {activeOrg.name}
+            </span>
+            <span className="mt-1 inline-block rounded-sm border border-[#10B981]/35 bg-[#10B981]/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--accent-text)]">
+              {activeOrg.role}
+            </span>
+          </span>
+          <ChevronsUpDown
+            className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]"
+            aria-hidden="true"
+          />
+        </button>
 
+        {orgMenuOpen && (
+          <div
+            role="menu"
+            aria-label="Switch workspace"
+            className="absolute inset-x-0 top-full z-50 mt-1.5 overflow-hidden rounded-md border border-[var(--border-strong)] bg-[var(--bg-canvas)] shadow-2xl"
+          >
+            <p className="px-3 pb-1 pt-2.5 font-mono text-xs uppercase tracking-wider text-[var(--text-muted)]">
+              Workspaces
+            </p>
+            <div className="semay-scroll max-h-56 overflow-y-auto px-1.5 pb-1.5">
+              {orgs.map((org) => {
+                const selected = org.id === activeOrg.id;
+                return (
+                  <button
+                    key={org.id}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={selected}
+                    title={`${org.name} (${org.role})`}
+                    onClick={() => handleSwitchOrg(org.id)}
+                    className={`flex min-h-10 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] transition-colors ${
+                      selected
+                        ? "bg-[#10B981]/10 text-[var(--text-primary)]"
+                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]"
+                    }`}
+                  >
+                    <span className="min-w-0 flex-1 truncate">{org.name}</span>
+                    <span className="shrink-0 font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                      {org.role}
+                    </span>
+                    {selected && (
+                      <Check
+                        className="h-4 w-4 shrink-0 text-[var(--accent-text)]"
+                        aria-hidden="true"
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+            <form
+              onSubmit={handleCreateOrg}
+              className="border-t border-[var(--border-hairline)] p-2"
+            >
+              <label
+                htmlFor={`semay-new-workspace-${idSuffix}`}
+                className="px-1 font-mono text-xs uppercase tracking-wider text-[var(--text-muted)]"
+              >
+                New workspace
+              </label>
+              <div className="mt-1.5 flex gap-1.5">
+                <input
+                  id={`semay-new-workspace-${idSuffix}`}
+                  value={newOrgName}
+                  onChange={(e) => setNewOrgName(e.target.value)}
+                  placeholder="e.g. Acme Addis"
+                  maxLength={80}
+                  disabled={creatingOrg}
+                  className="h-10 min-w-0 flex-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] disabled:opacity-50"
+                />
+                <button
+                  type="submit"
+                  disabled={creatingOrg || !newOrgName.trim()}
+                  className="semay-btn-primary inline-flex h-10 shrink-0 items-center gap-1 rounded-md px-3 text-xs font-semibold disabled:opacity-50"
+                >
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                  {creatingOrg ? "Creating…" : "Create"}
+                </button>
+              </div>
+              {orgError && (
+                <p role="alert" className="semay-danger-text px-1 pt-1.5 text-xs">
+                  {orgError}
+                </p>
+              )}
+            </form>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  /* `collapsed` is a parameter, not the desktop state: the mobile drawer
+     always renders expanded even when the desktop rail is collapsed. */
+  const renderNav = (collapsed: boolean, idSuffix: string) => (
+    <div className={`flex h-full flex-col gap-2 overflow-hidden py-3 ${collapsed ? "px-2" : "px-3"}`}>
+      <div className="shrink-0 space-y-2">
+        <div className={`flex items-center ${collapsed ? "flex-col gap-2.5" : "justify-between px-1"}`}>
+          <Link
+            href="/"
+            title="Back to Home"
+            aria-label="Semay — back to home"
+            className="inline-flex min-h-10 items-center rounded-md"
+          >
+            <SemayLogo collapsed={collapsed} />
+          </Link>
           <button
             type="button"
             onClick={toggleSidebar}
-            title={sidebarCollapsed ? "Expand sidebar" : "Minimize sidebar"}
-            aria-label={sidebarCollapsed ? "Expand sidebar" : "Minimize sidebar"}
-            className="hidden lg:inline-flex w-7 h-7 rounded-md semay-btn-secondary items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer shrink-0"
+            title={collapsed ? "Expand sidebar" : "Minimize sidebar"}
+            aria-label={collapsed ? "Expand sidebar" : "Minimize sidebar"}
+            aria-expanded={!collapsed}
+            className="semay-btn-secondary hidden h-10 w-10 shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] lg:inline-flex"
           >
-            {sidebarCollapsed ? (
-              <PanelLeftOpen className="w-3.5 h-3.5" />
+            {collapsed ? (
+              <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
             ) : (
-              <PanelLeftClose className="w-3.5 h-3.5" />
+              <PanelLeftClose className="h-4 w-4" aria-hidden="true" />
             )}
           </button>
         </div>
 
-        {/* Prominent + New project CTA (developer workspaces only) */}
         {!isSuperAdmin && canMutate && (
           <Link
             href="/new"
             title="New project"
+            aria-label="New project"
             onClick={() => setMobileOpen(false)}
-            className={`w-full h-8 rounded-md semay-btn-primary text-xs font-semibold inline-flex items-center justify-center gap-1.5 ${
-              sidebarCollapsed ? "px-0" : "px-3"
+            className={`semay-btn-primary inline-flex min-h-10 w-full items-center justify-center gap-1.5 rounded-md text-[13px] font-semibold ${
+              collapsed ? "px-0" : "px-3"
             }`}
           >
-            <Plus className="w-3.5 h-3.5 shrink-0" />
-            {!sidebarCollapsed && <span>New project</span>}
+            <Plus className="h-4 w-4 shrink-0" aria-hidden="true" />
+            {!collapsed && <span>New project</span>}
           </Link>
         )}
 
-        {/* Super Admin Role Badge */}
-        {isSuperAdmin && !sidebarCollapsed && (
-          <div className="px-2.5 py-2 rounded-md border border-[#10B981]/35 bg-[#10B981]/10 flex items-center justify-between">
-            <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#10B981]">
-              <Shield className="w-3.5 h-3.5" />
-              Super Admin
+        {isSuperAdmin && !collapsed && (
+          <div className="flex items-center justify-between rounded-md border border-[#10B981]/35 bg-[#10B981]/10 px-2.5 py-2">
+            <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold uppercase tracking-wider text-[var(--accent-text)]">
+              <Shield className="h-3.5 w-3.5" aria-hidden="true" />
+              Platform Admin
             </span>
-            <span className="w-1.5 h-1.5 rounded-full bg-[#10B981]" />
+            <span className="h-1.5 w-1.5 rounded-full bg-[#10B981]" aria-hidden="true" />
           </div>
         )}
 
-        {/* Workspace / Org Switcher (developer workspaces only) */}
-        {!isSuperAdmin && orgs.length > 0 && !sidebarCollapsed && (
-          <div>
-            <select
-              aria-label="Workspace Switcher"
-              value={activeOrgId}
-              onChange={(e) => handleSwitchOrg(e.target.value)}
-              className="w-full h-8 px-2.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-primary)] text-xs focus:outline-none focus:border-[#0EA5E9]"
-            >
-              {orgs.map((org) => (
-                <option key={org.id} value={org.id}>
-                  {org.name} ({org.role})
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
+        {renderWorkspaceSwitcher(collapsed, idSuffix)}
+      </div>
 
-        {/* Grouped Navigation (scrollable) */}
-        </div>
-        <div className="flex-1 min-h-0 overflow-y-auto space-y-2 pr-0.5">
+      <div className="semay-scroll min-h-0 flex-1 overflow-y-auto pr-0.5">
         {projectNav ? (
           <nav aria-label="Project Navigation" className="space-y-3">
             <Link
               href="/projects"
               onClick={() => setMobileOpen(false)}
-              className="flex items-center gap-2 px-2.5 py-1.5 rounded-md text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface)] border border-[var(--border-hairline)] transition-colors"
+              title={collapsed ? "Back to Projects" : undefined}
+              aria-label="Back to Projects"
+              className={`flex min-h-10 items-center gap-2 rounded-md border border-[var(--border-hairline)] px-2.5 text-[13px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] ${
+                collapsed ? "justify-center" : ""
+              }`}
             >
-              <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
-              {!sidebarCollapsed && <span>Back to Projects</span>}
+              <ArrowLeft className="h-4 w-4 shrink-0" aria-hidden="true" />
+              {!collapsed && <span>Back to Projects</span>}
             </Link>
-
-            {!sidebarCollapsed && (
-              <div className="px-2.5 py-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)]">
-                <p className="text-xs font-semibold text-[var(--text-primary)] truncate">
+            {!collapsed && (
+              <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-2">
+                <p className="truncate text-[13px] font-semibold text-[var(--text-primary)]" title={projectNav.projectName}>
                   {projectNav.projectName}
                 </p>
                 {projectNav.projectStatus && (
-                  <p className="mt-0.5 text-[10px] font-mono text-[var(--text-muted)]">
+                  <p className="mt-0.5 font-mono text-xs text-[var(--text-muted)]">
                     Status: {projectNav.projectStatus}
                   </p>
                 )}
               </div>
             )}
-
             <div className="space-y-0.5">
               {projectNav.sections.map((sec) => {
                 const active = projectNav.activeSection === sec.id;
@@ -420,258 +781,202 @@ export function ConsoleShell({
                   <button
                     key={sec.id}
                     type="button"
+                    title={collapsed ? sec.label : undefined}
+                    aria-label={sec.label}
+                    aria-current={active ? "true" : undefined}
                     onClick={() => {
                       projectNav.onSelectSection(sec.id);
                       setMobileOpen(false);
                     }}
-                    className={`w-full flex items-center ${
-                      sidebarCollapsed ? "justify-center px-2" : "justify-between px-2.5"
-                    } py-1.5 rounded-md text-xs font-medium transition-colors border cursor-pointer ${
-                      active
-                        ? "border-[#0EA5E9]/40 bg-[#0EA5E9]/10 text-[var(--text-primary)]"
-                        : "border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface)]"
-                    }`}
+                    className={`${navLinkClass(active, collapsed)} w-full`}
                   >
                     <span className="truncate">
-                      {sidebarCollapsed ? sec.label.slice(0, 2) : sec.label}
+                      {collapsed ? sec.label.slice(0, 2) : sec.label}
                     </span>
-                    {active && !sidebarCollapsed && (
-                      <span className="w-1.5 h-1.5 rounded-full bg-[#0EA5E9]" />
+                    {active && !collapsed && (
+                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#10B981]" aria-hidden="true" />
                     )}
                   </button>
                 );
               })}
             </div>
           </nav>
-        ) : isSuperAdmin ? (
-        <nav aria-label="Super Admin Navigation" className="space-y-3 pt-1">
-          {ADMIN_NAV_GROUPS.map((group) => (
-            <div key={group.label} className="space-y-0.5">
-              {!sidebarCollapsed && (
-                <p className="px-2.5 text-[10px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
-                  {group.label}
-                </p>
-              )}
-              {group.items.map((item) => {
-                const active = pathname === "/admin" && adminTab === item.tab;
-                const Icon = item.icon;
-                return (
-                  <Link
-                    key={item.label}
-                    href={item.href}
-                    title={item.label}
-                    onClick={() => {
-                      setMobileOpen(false);
-                      setAdminTab(item.tab);
-                      window.dispatchEvent(
-                        new CustomEvent("semay-admin-tab-change", { detail: item.tab }),
-                      );
-                    }}
-                    className={`flex items-center ${
-                      sidebarCollapsed ? "justify-center px-2" : "justify-between px-2.5"
-                    } py-2 rounded-md text-xs font-medium transition-colors border ${
-                      active
-                        ? "border-[#10B981]/40 bg-[#10B981]/10 text-[var(--text-primary)]"
-                        : "border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface)]"
-                    }`}
-                  >
-                    <span className="inline-flex items-center gap-2.5">
-                      <Icon
-                        className={`w-4 h-4 shrink-0 ${
-                          active ? "text-[#10B981]" : "text-[var(--text-muted)]"
-                        }`}
-                      />
-                      {!sidebarCollapsed && <span>{item.label}</span>}
-                    </span>
-                    {active && !sidebarCollapsed && (
-                      <span className="w-1.5 h-1.5 rounded-full bg-[#10B981]" />
-                    )}
-                  </Link>
-                );
-              })}
-            </div>
-          ))}
-        </nav>
         ) : (
-        <nav aria-label="Console Navigation" className="space-y-2">
-          {NAV_GROUPS.map((group) => (
-            <div key={group.label} className="space-y-0.5">
-              {!sidebarCollapsed && (
-                <p className="px-2.5 text-[10px] font-medium text-[var(--text-muted)]">
-                  {group.label}
-                </p>
-              )}
-              {group.items.map((item) => {
-                const active = isRouteActive(pathname, item.match);
-                const Icon = item.icon;
-                return (
-                  <Link
-                    key={item.label}
-                    href={item.href}
-                    title={item.label}
-                    onClick={() => setMobileOpen(false)}
-                    className={`flex items-center ${
-                      sidebarCollapsed ? "justify-center px-2" : "justify-between px-2.5"
-                    } py-1.5 rounded-md text-xs font-medium transition-colors border ${
-                      active
-                        ? "border-[#0EA5E9]/40 bg-[#0EA5E9]/10 text-[var(--text-primary)]"
-                        : "border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface)]"
-                    }`}
-                  >
-                    <span className="inline-flex items-center gap-2.5">
-                      <Icon
-                        className={`w-4 h-4 shrink-0 ${
-                          active ? "text-[#0EA5E9]" : "text-[var(--text-muted)]"
-                        }`}
-                      />
-                      {!sidebarCollapsed && <span>{item.label}</span>}
-                    </span>
-                    {active && !sidebarCollapsed && (
-                      <span className="w-1.5 h-1.5 rounded-full bg-[#0EA5E9]" />
-                    )}
-                  </Link>
-                );
-              })}
-            </div>
-          ))}
-        </nav>
+          <nav
+            aria-label={isSuperAdmin ? "Platform admin navigation" : "Console navigation"}
+            className="space-y-4 pt-1"
+          >
+            {(isSuperAdmin ? ADMIN_NAV_GROUPS : NAV_GROUPS).map((group) => (
+              <div key={group.label} className="space-y-0.5">
+                {!collapsed && (
+                  <p className="px-2.5 pb-1 font-mono text-xs font-medium uppercase tracking-wider text-[var(--text-muted)]">
+                    {group.label}
+                  </p>
+                )}
+                {group.items.map((item) => renderNavItem(item, collapsed))}
+              </div>
+            ))}
+          </nav>
         )}
+      </div>
 
-      {/* Bottom Footer Links */}
-      <div className="mt-auto space-y-0.5 pt-2 border-t border-[var(--border-hairline)]">
+      <div className="shrink-0 space-y-0.5 border-t border-[var(--border-hairline)] pt-2">
         {(isSuperAdmin
           ? [{ label: "Account Settings", href: "/settings", icon: Settings, match: "/settings" }]
           : [
               { label: "Billing", href: "/billing", icon: CreditCard, match: "/billing" },
               { label: "Settings", href: "/settings", icon: Settings, match: "/settings" },
             ]
-        ).map((item) => {
-          const active = isRouteActive(pathname, item.match);
-          const Icon = item.icon;
-          return (
-            <Link
-              key={item.label}
-              href={item.href}
-              title={item.label}
-              onClick={() => setMobileOpen(false)}
-              className={`flex items-center ${
-                sidebarCollapsed ? "justify-center px-2" : "justify-between px-2.5"
-              } py-1.5 rounded-md text-xs font-medium transition-colors border ${
-                active
-                  ? "border-[#0EA5E9]/40 bg-[#0EA5E9]/10 text-[var(--text-primary)]"
-                  : "border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface)]"
-              }`}
-            >
-              <span className="inline-flex items-center gap-2.5">
-                <Icon
-                  className={`w-4 h-4 shrink-0 ${
-                    active ? "text-[#0EA5E9]" : "text-[var(--text-muted)]"
-                  }`}
-                />
-                {!sidebarCollapsed && <span>{item.label}</span>}
-              </span>
-            </Link>
-          );
-        })}
-        </div>
+        ).map((item) => renderNavItem(item, collapsed))}
       </div>
     </div>
   );
 
   return (
-    <div className="min-h-screen flex bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      {/* Desktop Persistent Sidebar */}
+    <div className="flex min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+      {/* Desktop persistent sidebar */}
       <aside
-        className={`hidden lg:flex shrink-0 flex-col border-r border-[var(--border-hairline)] bg-[var(--bg-canvas)] sticky top-0 h-screen overflow-hidden transition-all duration-200 ${
+        className={`sticky top-0 hidden h-screen shrink-0 flex-col overflow-hidden border-r border-[var(--border-hairline)] bg-[var(--bg-canvas)] transition-[width] duration-200 motion-reduce:transition-none lg:flex ${
           sidebarCollapsed ? "w-16" : "w-60"
         }`}
       >
-        {navContent}
+        {renderNav(sidebarCollapsed, "desktop")}
       </aside>
 
-      {/* Mobile Drawer */}
+      {/* Mobile drawer — always expanded, regardless of desktop collapse */}
       {mobileOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex">
+        <div className="fixed inset-0 z-50 flex lg:hidden">
           <div
             className="fixed inset-0 bg-black/60 backdrop-blur-xs"
             onClick={() => setMobileOpen(false)}
+            aria-hidden="true"
           />
-          <aside className="relative z-10 w-64 max-w-[80vw] h-full overflow-y-auto border-r border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
+          <aside
+            ref={drawerRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Console navigation"
+            className="relative z-10 h-full w-72 max-w-[85vw] overflow-hidden border-r border-[var(--border-hairline)] bg-[var(--bg-canvas)] shadow-2xl"
+          >
             <button
               type="button"
+              data-drawer-close
               onClick={() => setMobileOpen(false)}
               aria-label="Close navigation"
-              className="absolute top-4 right-3 w-7 h-7 rounded-md semay-btn-secondary flex items-center justify-center text-[var(--text-muted)]"
+              className="semay-btn-secondary absolute right-3 top-3 z-10 flex h-10 w-10 items-center justify-center rounded-md text-[var(--text-muted)]"
             >
-              <X className="w-4 h-4" />
+              <X className="h-4 w-4" aria-hidden="true" />
             </button>
-            {navContent}
+            {renderNav(false, "drawer")}
           </aside>
         </div>
       )}
 
-      {/* Main Content Column */}
-      <div className="flex-1 min-w-0 flex flex-col">
-        {/* Top Bar */}
-        <header className="sticky top-0 z-40 h-14 semay-header px-4 sm:px-8 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Top bar — at 375px: menu, breadcrumb (current page only),
+            search, notifications, theme, avatar. Language, viewer badge,
+            health, and the profile name collapse away below sm/md. */}
+        <header className="semay-header sticky top-0 z-40 flex h-14 items-center justify-between gap-2 px-3 sm:gap-4 sm:px-6 lg:px-8">
+          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
             <button
+              ref={menuButtonRef}
               type="button"
               onClick={() => setMobileOpen(true)}
               aria-label="Open navigation"
-              className="lg:hidden w-8 h-8 rounded-md semay-btn-secondary flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+              aria-expanded={mobileOpen}
+              className="semay-btn-secondary flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] lg:hidden"
             >
-              <Menu className="w-4 h-4" />
+              <Menu className="h-4 w-4" aria-hidden="true" />
             </button>
 
-            <div className="flex items-center gap-2 text-xs truncate">
+            <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-2 text-[13px]">
               <Link
                 href={isSuperAdmin ? "/admin" : "/dashboard"}
-                className="text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
+                className="hidden shrink-0 rounded-sm text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)] sm:inline"
               >
                 {isSuperAdmin ? "Platform" : "Workspace"}
               </Link>
-              <span className="text-[var(--text-muted)]">/</span>
-              <span className="text-[var(--text-primary)] font-medium truncate">
+              <span className="hidden shrink-0 text-[var(--text-muted)] sm:inline" aria-hidden="true">
+                /
+              </span>
+              <span
+                aria-current="page"
+                title={breadcrumb}
+                className="truncate font-medium text-[var(--text-primary)]"
+              >
                 {breadcrumb}
               </span>
-            </div>
+            </nav>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2.5">
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              aria-label="Search pages and actions (Command K)"
+              aria-keyshortcuts="Meta+K Control+K"
+              className="semay-btn-secondary flex h-10 items-center justify-center gap-2 rounded-md px-2.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] md:min-w-44 md:justify-start md:px-3"
+            >
+              <Search className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span className="hidden flex-1 text-left text-[13px] md:inline">Jump to…</span>
+              <kbd className="hidden shrink-0 rounded border border-[var(--border-hairline)] px-1.5 py-0.5 font-mono text-[11px] md:inline">
+                ⌘K
+              </kbd>
+            </button>
+
+            <span className="hidden md:inline-flex">
+            </span>
+
             {isViewer && (
-              <span className="inline-flex items-center px-2 py-1 rounded-md border border-amber-500/35 bg-amber-500/10 font-mono text-[10px] uppercase tracking-wider text-amber-400">
-                READ-ONLY VIEWER
+              <span
+                title="You have read-only access to this workspace"
+                className="semay-warn-text hidden items-center rounded-md border border-amber-500/35 bg-amber-500/10 px-2 py-1 font-mono text-xs uppercase tracking-wider sm:inline-flex"
+              >
+                Read-only viewer
               </span>
             )}
 
             <div
-              className={`hidden md:inline-flex items-center gap-2 px-2.5 py-1 rounded-md border text-xs ${
+              className={`hidden items-center gap-2 rounded-md border px-2.5 py-1 text-xs lg:inline-flex ${
                 systemHealthy === false
-                  ? "border-amber-500/30 bg-amber-500/10 text-amber-400"
+                  ? "semay-warn-text border-amber-500/30 bg-amber-500/10"
                   : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
               }`}
             >
               <span
-                className={`w-1.5 h-1.5 rounded-full ${
+                className={`h-1.5 w-1.5 rounded-full ${
                   systemHealthy === true
                     ? "bg-[#10B981]"
                     : systemHealthy === false
                       ? "bg-amber-400"
                       : "bg-[#64748B]"
                 }`}
+                aria-hidden="true"
               />
-              <span>{systemHealthy === false ? "Degraded" : "Healthy"}</span>
+              <span>
+                {systemHealthy === false
+                  ? "Degraded"
+                  : systemHealthy === true
+                    ? "Healthy"
+                    : "Checking…"}
+              </span>
             </div>
 
             <Link
               href="/notifications"
-              aria-label="Notifications"
-              className="relative w-8 h-8 rounded-md semay-btn-secondary flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              aria-label={
+                unreadCount > 0
+                  ? `Notifications, ${unreadCount} unread`
+                  : "Notifications"
+              }
+              className="semay-btn-secondary relative flex h-10 w-10 items-center justify-center rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             >
-              <Bell className="w-3.5 h-3.5" />
+              <Bell className="h-4 w-4" aria-hidden="true" />
               {unreadCount > 0 && (
-                <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-[#0EA5E9] text-white font-mono text-[9px] font-bold flex items-center justify-center">
+                <span
+                  aria-hidden="true"
+                  className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#047857] px-1 font-mono text-[10px] font-bold text-white"
+                >
                   {unreadCount > 9 ? "9+" : unreadCount}
                 </span>
               )}
@@ -680,73 +985,95 @@ export function ConsoleShell({
             <button
               type="button"
               onClick={toggleTheme}
-              aria-label="Toggle Dark/Light Theme"
-              className="w-8 h-8 rounded-md semay-btn-secondary flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+              aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+              aria-pressed={theme === "light"}
+              className="semay-btn-secondary flex h-10 w-10 items-center justify-center rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             >
               {theme === "dark" ? (
-                <Sun className="w-3.5 h-3.5" />
+                <Sun className="h-4 w-4" aria-hidden="true" />
               ) : (
-                <Moon className="w-3.5 h-3.5" />
+                <Moon className="h-4 w-4" aria-hidden="true" />
               )}
             </button>
 
-            <div className="relative">
+            <div className="relative" data-profile-menu>
               <button
                 type="button"
                 onClick={() => setShowProfileMenu((prev) => !prev)}
-                className="flex items-center gap-2 pl-2 pr-2.5 py-1 rounded-md bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-hairline)] transition-colors cursor-pointer"
+                aria-haspopup="menu"
+                aria-expanded={showProfileMenu}
+                aria-label={`Account menu for ${displayName}`}
+                className="flex min-h-10 items-center gap-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] py-1 pl-1.5 pr-1.5 transition-colors hover:bg-[var(--bg-elevated)] sm:pr-2.5"
               >
-                <div className="w-6 h-6 rounded-sm bg-[#0EA5E9] text-white flex items-center justify-center font-mono font-bold text-[10px]">
+                <span
+                  className="flex h-7 w-7 items-center justify-center rounded-sm bg-[#047857] font-mono text-xs font-bold text-white"
+                  aria-hidden="true"
+                >
                   {initials}
-                </div>
-                <span className="text-xs font-medium text-[var(--text-primary)] max-w-[120px] truncate hidden sm:block">
+                </span>
+                <span className="hidden max-w-[120px] truncate text-[13px] font-medium text-[var(--text-primary)] sm:block">
                   {displayName}
                 </span>
-                <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                <ChevronDown
+                  className="hidden h-3.5 w-3.5 text-[var(--text-muted)] sm:block"
+                  aria-hidden="true"
+                />
               </button>
 
               {showProfileMenu && (
                 <div
-                  onMouseLeave={() => setShowProfileMenu(false)}
-                  className="absolute right-0 mt-2 w-60 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-strong)] shadow-2xl py-2 z-50"
+                  role="menu"
+                  aria-label="Account"
+                  className="absolute right-0 z-50 mt-2 w-60 max-w-[calc(100vw-1.5rem)] rounded-md border border-[var(--border-strong)] bg-[var(--bg-canvas)] py-2 shadow-2xl"
                 >
-                  <div className="px-4 py-2.5 border-b border-[var(--border-hairline)]">
-                    <p className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                  <div className="border-b border-[var(--border-hairline)] px-4 py-2.5">
+                    <p className="truncate text-[13px] font-semibold text-[var(--text-primary)]" title={displayName}>
                       {displayName}
                     </p>
-                    <p className="text-[11px] font-mono text-[var(--text-muted)] truncate">
+                    <p className="truncate font-mono text-xs text-[var(--text-muted)]" title={activeUser?.email || ""}>
                       {activeUser?.email || ""}
                     </p>
+                    {isViewer && (
+                      <p className="semay-warn-text pt-1 font-mono text-xs uppercase tracking-wider sm:hidden">
+                        Read-only viewer
+                      </p>
+                    )}
                   </div>
 
                   <div className="py-1">
                     <Link
                       href="/settings"
+                      role="menuitem"
                       onClick={() => setShowProfileMenu(false)}
-                      className="w-full px-4 py-2 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-surface)] flex items-center gap-2.5 transition-colors"
+                      className="flex min-h-10 items-center gap-2.5 px-4 text-[13px] text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-surface)]"
                     >
-                      <User className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                      <User className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
                       <span>Profile &amp; Settings</span>
                     </Link>
                     <Link
                       href={isSuperAdmin ? "/admin?tab=billing" : "/billing"}
+                      role="menuitem"
                       onClick={() => setShowProfileMenu(false)}
-                      className="w-full px-4 py-2 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-surface)] flex items-center gap-2.5 transition-colors"
+                      className="flex min-h-10 items-center gap-2.5 px-4 text-[13px] text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-surface)]"
                     >
-                      <Crown className="w-3.5 h-3.5 text-[#0EA5E9]" />
-                      <span>{isSuperAdmin ? "Plans & Subscriptions" : "Billing & Plans"}</span>
+                      <Crown className="h-4 w-4 text-[var(--accent-text)]" aria-hidden="true" />
+                      <span>{isSuperAdmin ? "Plans & Payments" : "Billing & Plans"}</span>
                     </Link>
+                    <div className="flex min-h-10 items-center justify-between gap-2.5 px-4 md:hidden">
+                      <span className="text-[13px] text-[var(--text-primary)]">Language</span>
+                    </div>
                   </div>
 
-                  <div className="border-t border-[var(--border-hairline)] pt-1 mt-1">
+                  <div className="mt-1 border-t border-[var(--border-hairline)] pt-1">
                     <button
                       type="button"
+                      role="menuitem"
                       onClick={handleSignOut}
                       disabled={signingOut}
-                      className="w-full px-4 py-2 text-left text-xs font-semibold text-red-400 hover:bg-red-500/10 flex items-center gap-2.5 transition-colors cursor-pointer disabled:opacity-50"
+                      className="semay-danger-text flex min-h-10 w-full items-center gap-2.5 px-4 text-left text-[13px] font-semibold transition-colors hover:bg-red-500/10 disabled:opacity-50"
                     >
-                      <LogOut className="w-3.5 h-3.5" />
-                      <span>{signingOut ? "Logging out..." : "Log out"}</span>
+                      <LogOut className="h-4 w-4" aria-hidden="true" />
+                      <span>{signingOut ? "Logging out…" : "Log out"}</span>
                     </button>
                   </div>
                 </div>
@@ -755,24 +1082,24 @@ export function ConsoleShell({
           </div>
         </header>
 
-        {/* Page Body */}
-        <main className="flex-1 min-w-0">
+        <main className="min-w-0 flex-1">
           {(maintenanceMode || announcements.length > 0) && (
-            <div className="px-4 sm:px-8 pt-3 space-y-2">
+            <div className="space-y-2 px-4 pt-3 sm:px-6 lg:px-8">
               {maintenanceMode && (
-                <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-4 py-2 text-xs text-amber-300">
+                <div role="status" className="semay-warn-text rounded-md border border-amber-500/40 bg-amber-500/10 px-4 py-2 text-[13px]">
                   <strong className="font-semibold">Maintenance Mode Active:</strong> Platform maintenance is in progress. Non-essential changes may be restricted.
                 </div>
               )}
               {announcements.map((a) => (
                 <div
                   key={a.id}
-                  className={`rounded-md border px-4 py-2 text-xs ${
+                  role="status"
+                  className={`rounded-md border px-4 py-2 text-[13px] ${
                     a.severity === "CRITICAL"
-                      ? "border-rose-500/40 bg-rose-500/10 text-rose-300"
+                      ? "semay-danger-text border-rose-500/40 bg-rose-500/10"
                       : a.severity === "WARNING" || a.severity === "MAINTENANCE"
-                        ? "border-amber-500/40 bg-amber-500/10 text-amber-300"
-                        : "border-[#0EA5E9]/40 bg-[#0EA5E9]/10 text-sky-300"
+                        ? "semay-warn-text border-amber-500/40 bg-amber-500/10"
+                        : "semay-info-text border-[#10B981]/40 bg-[#10B981]/10"
                   }`}
                 >
                   <strong className="font-semibold">{a.title}:</strong> {a.message}
@@ -783,6 +1110,10 @@ export function ConsoleShell({
           {children}
         </main>
       </div>
+
+      {paletteOpen && (
+        <CommandPalette items={commandItems} onClose={() => setPaletteOpen(false)} />
+      )}
     </div>
   );
 }

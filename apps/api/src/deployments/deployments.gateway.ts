@@ -186,6 +186,33 @@ export class DeploymentsGateway
     return project.ownerId === user.id;
   }
 
+  /**
+   * Runtime logs can contain secrets the app printed, so they follow the
+   * REST snapshot rule (OWNER/DEVELOPER only) — a VIEWER who is denied
+   * GET /runtime-logs must not get the same lines over the socket.
+   * Build logs (join) stay viewer-visible, matching GET /deployments/:id/logs.
+   * API-key sockets carry an explicit projects:read scope grant.
+   */
+  private async canReadRuntimeLogs(
+    user: WsAuthUser,
+    project: { ownerId: string; organizationId: string | null },
+  ): Promise<boolean> {
+    if (!(await this.isAuthorizedForProject(user, project))) return false;
+    if (user.organizationId) return true; // API key with projects:read
+    if (!project.organizationId) return project.ownerId === user.id;
+    if (project.ownerId === user.id) return true;
+    const member = await this.prisma.organizationMember.findUnique({
+      where: {
+        organizationId_userId: {
+          organizationId: project.organizationId,
+          userId: user.id,
+        },
+      },
+      select: { role: true },
+    });
+    return Boolean(member && member.role !== 'VIEWER');
+  }
+
   @SubscribeMessage('join')
   async handleJoin(
     @MessageBody() data: { deploymentId: string },
@@ -237,7 +264,7 @@ export class DeploymentsGateway
 
   @SubscribeMessage('join:runtime')
   async handleJoinRuntime(
-    @MessageBody() data: { projectId: string },
+    @MessageBody() data: { projectId: string; tail?: number },
     @ConnectedSocket() client: Socket,
   ) {
     this.stopRuntimeStream(client.id);
@@ -275,12 +302,13 @@ export class DeploymentsGateway
       return { ok: false, error: 'Not found' };
     }
 
-    const authorized = await this.isAuthorizedForProject(user, project);
+    const authorized = await this.canReadRuntimeLogs(user, project);
     if (!authorized) {
       client.emit('runtime:status', {
         projectId: data.projectId,
         streaming: false,
-        reason: 'Forbidden',
+        reason:
+          'Runtime logs are available to owners and developers only.',
       });
       return { ok: false, error: 'Forbidden' };
     }
@@ -290,9 +318,9 @@ export class DeploymentsGateway
         [
           ...(project.containerIds || []),
           ...(project.containerId ? [project.containerId] : []),
-        ].filter((cid) => /^[a-zA-Z0-9_-]{6,128}$/.test(cid)),
+        ].filter((cid) => /^[a-zA-Z0-9][a-zA-Z0-9_.-]{5,127}$/.test(cid)),
       ),
-    );
+    ).slice(0, 10); // bound docker-logs child processes per socket
     if (validIds.length === 0) {
       client.emit('runtime:status', {
         projectId: data.projectId,
@@ -304,6 +332,12 @@ export class DeploymentsGateway
 
     const children: ChildProcessWithoutNullStreams[] = [];
     this.runtimeStreams.set(client.id, children);
+    // tail=0 lets the console stream only new lines after loading its
+    // REST snapshot, instead of replaying (and duplicating) the last 100.
+    const tail = Math.min(
+      1000,
+      Math.max(0, Math.floor(Number(data.tail ?? 100)) || 0),
+    );
     client.emit('runtime:status', {
       projectId: data.projectId,
       streaming: true,
@@ -311,24 +345,52 @@ export class DeploymentsGateway
       containerIds: validIds,
     });
 
+    let ended = 0;
+    const onChildEnd = () => {
+      ended += 1;
+      if (ended < validIds.length) return;
+      // Every docker-logs child is gone (container stopped/removed or
+      // docker unavailable). Tell the client instead of leaving it
+      // showing "Streaming" over a dead stream. Only report if this
+      // stream is still the client's current one (not replaced/paused).
+      if (this.runtimeStreams.get(client.id) === children) {
+        this.runtimeStreams.delete(client.id);
+        client.emit('runtime:status', {
+          projectId: data.projectId,
+          streaming: false,
+          reason:
+            'Log stream ended — the container may have stopped. Refresh or resume streaming to reconnect.',
+        });
+      }
+    };
+
     validIds.forEach((cid, idx) => {
       const child = spawn('docker', [
         'logs',
         '-f',
         '--tail',
-        '100',
+        String(tail),
         '--timestamps',
         cid,
       ]);
       children.push(child);
 
       const prefix = validIds.length > 1 ? `[r${idx + 1}] ` : '';
-      const emitChunk = (chunk: Buffer) => {
-        const lines = chunk
-          .toString('utf8')
-          .split(/\r?\n/)
-          .filter((l) => l.length > 0);
-        for (const line of lines) {
+      // Buffer partial lines per stream: a chunk boundary mid-line must
+      // not split one log line into two, and a burst must not silently
+      // drop lines past an arbitrary per-chunk cap.
+      const buffers = { out: '', err: '' };
+      const emitChunk = (key: 'out' | 'err') => (chunk: Buffer) => {
+        buffers[key] += chunk.toString('utf8');
+        const parts = buffers[key].split(/\r?\n/);
+        buffers[key] = parts.pop() ?? '';
+        if (buffers[key].length > 65536) {
+          parts.push(buffers[key].slice(0, 65536));
+          buffers[key] = '';
+        }
+        for (const raw of parts) {
+          if (!raw) continue;
+          const line = raw.slice(0, 8192);
           client.emit('runtime:log', {
             projectId: data.projectId,
             line: prefix ? `${prefix}${line}` : line,
@@ -336,22 +398,22 @@ export class DeploymentsGateway
         }
       };
 
-      child.stdout.on('data', emitChunk);
-      child.stderr.on('data', emitChunk);
-      child.on('close', () => {
+      child.stdout.on('data', emitChunk('out'));
+      child.stderr.on('data', emitChunk('err'));
+      let childEnded = false;
+      const finish = () => {
+        if (childEnded) return;
+        childEnded = true;
         const active = this.runtimeStreams.get(client.id);
-        if (active) {
-          const remaining = active.filter((p) => p !== child);
+        if (active && active !== children) {
+          const remaining = active.filter((proc) => proc !== child);
           if (remaining.length === 0) this.runtimeStreams.delete(client.id);
           else this.runtimeStreams.set(client.id, remaining);
         }
-      });
-      child.on('error', () => {
-        const active = this.runtimeStreams.get(client.id);
-        if (active && active.every((p) => p.killed)) {
-          this.stopRuntimeStream(client.id);
-        }
-      });
+        onChildEnd();
+      };
+      child.on('close', finish);
+      child.on('error', finish);
     });
   }
 

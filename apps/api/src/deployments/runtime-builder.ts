@@ -1,5 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import { validateSingleLineCommand } from './deploy-input.validation';
 
 export type SemayRuntimeKind =
   'node' | 'nextjs' | 'static' | 'python' | 'php' | 'java' | 'go' | 'dotnet';
@@ -63,7 +64,16 @@ export function validateRuntimeVersion(
 }
 
 function escapeShellCmd(cmd: string): string {
-  return cmd.replace(/"/g, '\\"');
+  // Embedded in a Dockerfile CMD ["sh", "-c", "..."] JSON string.
+  return cmd.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+/** User commands are embedded in generated Dockerfiles; single-line only. */
+function userCommand(
+  raw: string | null | undefined,
+  label: string,
+): string {
+  return validateSingleLineCommand(raw, label);
 }
 
 function findMatchingFiles(
@@ -556,18 +566,18 @@ export function generateRuntimeDockerfile(
     const docRoot = hasPublicDir ? '/app/public' : '/app';
 
     const installCmd =
-      project.installCommand?.trim() ||
+      userCommand(project.installCommand, 'Install command') ||
       (hasComposer
         ? 'composer install --no-dev --optimize-autoloader --no-interaction'
         : 'true');
-    const buildCmd = project.buildCommand?.trim() || '';
-    const customStart = project.startCommand?.trim();
+    const buildCmd = userCommand(project.buildCommand, 'Build command');
+    const customStart = userCommand(project.startCommand, 'Start command');
 
     const lines = [
       `FROM ${baseImage}`,
       'WORKDIR /app',
       'RUN apt-get update && apt-get install -y --no-install-recommends git unzip libzip-dev libpq-dev && rm -rf /var/lib/apt/lists/* && docker-php-ext-install zip pdo_mysql pdo_pgsql opcache && (pecl install redis && docker-php-ext-enable redis || true)',
-      'COPY --from=composer:2 /usr/bin/composer /usr/bin/composer',
+      'COPY --from=composer:2.8 /usr/bin/composer /usr/bin/composer',
       'COPY . .',
       `RUN ${installCmd}`,
       ...(buildCmd ? [`RUN ${buildCmd}`] : []),
@@ -604,10 +614,10 @@ export function generateRuntimeDockerfile(
       fs.existsSync(path.resolve(projectDir, 'build.gradle')) ||
       fs.existsSync(path.resolve(projectDir, 'build.gradle.kts'));
     const hasGradlew = fs.existsSync(path.resolve(projectDir, 'gradlew'));
-    const customStart = project.startCommand?.trim();
+    const customStart = userCommand(project.startCommand, 'Start command');
 
     let buildSteps: string[];
-    if (project.buildCommand?.trim()) {
+    if (userCommand(project.buildCommand, 'Build command')) {
       const toolInstall =
         hasPom && !hasMvnw
           ? 'RUN apk add --no-cache maven'
@@ -620,10 +630,10 @@ export function generateRuntimeDockerfile(
                 : 'RUN true';
       buildSteps = [
         toolInstall,
-        ...(project.installCommand?.trim()
-          ? [`RUN ${project.installCommand.trim()}`]
+        ...(userCommand(project.installCommand, 'Install command')
+          ? [`RUN ${userCommand(project.installCommand, 'Install command')}`]
           : []),
-        `RUN ${project.buildCommand.trim()}`,
+        `RUN ${userCommand(project.buildCommand, 'Build command')}`,
       ];
     } else if (hasPom) {
       buildSteps = [
@@ -684,13 +694,14 @@ export function generateRuntimeDockerfile(
       SUPPORTED_RUNTIME_IMAGES[validatedRv] || 'golang:1.23-alpine';
     const hasGoMod = fs.existsSync(path.resolve(projectDir, 'go.mod'));
     const installCmd =
-      project.installCommand?.trim() || (hasGoMod ? 'go mod download' : 'true');
+      userCommand(project.installCommand, 'Install command') ||
+      (hasGoMod ? 'go mod download' : 'true');
 
     // Determine default build target (handles root package or ./cmd/<name>)
     const defaultBuildCmd =
       'PKG="."; if ! ls *.go >/dev/null 2>&1 && [ -d cmd ]; then FIRST_CMD=$(find cmd -maxdepth 2 -name main.go | head -n 1); if [ -n "$FIRST_CMD" ]; then PKG="./$(dirname "$FIRST_CMD")"; fi; fi; CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /out/server "$PKG"';
-    const buildCmd = project.buildCommand?.trim() || defaultBuildCmd;
-    const customStart = project.startCommand?.trim();
+    const buildCmd = userCommand(project.buildCommand, 'Build command') || defaultBuildCmd;
+    const customStart = userCommand(project.startCommand, 'Start command');
 
     return [
       `FROM ${builderImage} AS builder`,
@@ -729,19 +740,19 @@ export function generateRuntimeDockerfile(
       try {
         const xml = fs.readFileSync(firstCsproj, 'utf8');
         const asmMatch = xml.match(/<AssemblyName>([^<]+)<\/AssemblyName>/i);
-        if (asmMatch) dllName = asmMatch[1].trim();
+        if (asmMatch && /^[A-Za-z0-9._-]+$/.test(asmMatch[1].trim())) dllName = asmMatch[1].trim();
       } catch {}
     }
 
-    const installCmd = project.installCommand?.trim() || 'dotnet restore';
+    const installCmd = userCommand(project.installCommand, 'Install command') || 'dotnet restore';
     const targetProjectArg =
       csprojs.length > 0
         ? ` "${path.relative(projectDir, csprojs[0]).replace(/\\/g, '/')}"`
         : '';
     const buildCmd =
-      project.buildCommand?.trim() ||
+      userCommand(project.buildCommand, 'Build command') ||
       `dotnet publish${targetProjectArg} -c Release -o /app/publish --no-restore`;
-    const customStart = project.startCommand?.trim();
+    const customStart = userCommand(project.startCommand, 'Start command');
     const defaultStart = dllName
       ? `dotnet /app/${dllName}.dll`
       : 'DLL=$(ls -1 /app/*.dll | grep -v "\\.Views\\.dll$" | head -n 1); exec dotnet "$DLL"';
@@ -776,8 +787,8 @@ export function generateRuntimeDockerfile(
         : 'manage.py';
 
     let pythonStartCmd = `python ${entry}`;
-    if (project.startCommand?.trim()) {
-      pythonStartCmd = project.startCommand.trim();
+    if (userCommand(project.startCommand, 'Start command')) {
+      pythonStartCmd = userCommand(project.startCommand, 'Start command');
     } else if (fs.existsSync(path.resolve(projectDir, 'manage.py'))) {
       pythonStartCmd = `python manage.py runserver 0.0.0.0:${containerPort}`;
     } else if (
@@ -804,11 +815,11 @@ export function generateRuntimeDockerfile(
       `FROM ${pythonImage}`,
       'WORKDIR /app',
       'COPY . .',
-      project.installCommand?.trim()
-        ? `RUN ${project.installCommand.trim()}`
+      userCommand(project.installCommand, 'Install command')
+        ? `RUN ${userCommand(project.installCommand, 'Install command')}`
         : 'RUN if [ -f requirements.txt ]; then pip install --no-cache-dir -r requirements.txt; fi',
-      ...(project.buildCommand?.trim()
-        ? [`RUN ${project.buildCommand.trim()}`]
+      ...(userCommand(project.buildCommand, 'Build command')
+        ? [`RUN ${userCommand(project.buildCommand, 'Build command')}`]
         : []),
       'RUN addgroup --gid 1000 semay 2>/dev/null || true && adduser --disabled-password --gecos "" --uid 1000 --gid 1000 semay 2>/dev/null || true && chown -R 1000:1000 /app',
       'USER 1000:1000',
@@ -820,15 +831,15 @@ export function generateRuntimeDockerfile(
 
   // 6. Node.js / Next.js
   const pkgPath = path.resolve(projectDir, 'package.json');
-  let startCmd = project.startCommand || 'npm start';
-  if (!project.startCommand && fs.existsSync(pkgPath)) {
+  let startCmd = userCommand(project.startCommand, 'Start command') || 'npm start';
+  if (!userCommand(project.startCommand, 'Start command') && fs.existsSync(pkgPath)) {
     try {
       const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
       const scripts = pkg.scripts || {};
       if (scripts['start:prod']) startCmd = 'npm run start:prod';
       else if (scripts.start) startCmd = 'npm start';
       else if (scripts.dev) startCmd = 'npm run dev';
-      else if (pkg.main) startCmd = `node ${pkg.main}`;
+      else if (pkg.main && /^[A-Za-z0-9._/-]+$/.test(String(pkg.main))) startCmd = `node ${pkg.main}`;
     } catch {}
   }
 
@@ -836,13 +847,14 @@ export function generateRuntimeDockerfile(
     path.resolve(projectDir, 'package-lock.json'),
   );
   const requestedInstall =
-    project.installCommand || 'npm install --production=false';
+    userCommand(project.installCommand, 'Install command') ||
+    'npm install --production=false';
   const installCmd =
-    requestedInstall.trim() === 'npm ci' && !hasLockfile
+    requestedInstall === 'npm ci' && !hasLockfile
       ? 'npm install --production=false'
       : requestedInstall;
   const buildCmd =
-    project.buildCommand ||
+    userCommand(project.buildCommand, 'Build command') ||
     'if grep -q \'"build"\' package.json; then npm run build; fi';
   const validatedRv = selectRuntimeVersion('node', 'node:20');
   const nodeImage = SUPPORTED_RUNTIME_IMAGES[validatedRv] || 'node:20-alpine';

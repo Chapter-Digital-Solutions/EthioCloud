@@ -35,23 +35,25 @@ export interface CustomDomainItem {
 
 export interface OverviewMetrics {
   counts: {
-    totalApplications: number;
-    runningDeployments: number;
-    databases: number;
-    domains: number;
+    totalApplications: number | null;
+    runningDeployments: number | null;
+    databases: number | null;
+    domains: number | null;
   };
+  /** Sections the API could not load; their counts are null, not zero. */
+  unavailable?: string[];
   resources: {
-    cpuPercent: number;
-    memoryPercent: number;
-    storagePercent: number;
-    vcpuUsed?: number;
-    vcpuLimit?: number;
-    memoryUsedMb?: number;
-    memoryLimitMb?: number;
-    storageUsedMb?: number;
-    storageLimitMb?: number;
+    cpuPercent: number | null;
+    memoryPercent: number | null;
+    storagePercent: number | null;
+    vcpuUsed?: number | null;
+    vcpuLimit?: number | null;
+    memoryUsedMb?: number | null;
+    memoryLimitMb?: number | null;
+    storageUsedMb?: number | null;
+    storageLimitMb?: number | null;
   };
-  deploymentActivity: Array<{ day: string; count: number }>;
+  deploymentActivity: Array<{ day: string; count: number | null }>;
   recentActivity: Array<{
     id: string;
     type: "deploy" | "database" | "domain";
@@ -61,11 +63,11 @@ export interface OverviewMetrics {
   }>;
   domains: CustomDomainItem[];
   monitoring: {
-    successRate: number;
-    avgCpuPercent: number;
-    avgMemoryMb: number;
-    activeContainers: number;
-    totalDeployments: number;
-    failedDeployments: number;
+    successRate: number | null;
+    avgCpuPercent: number | null;
+    avgMemoryMb: number | null;
+    activeContainers: number | null;
+    totalDeployments: number | null;
+    failedDeployments: number | null;
   };
 }

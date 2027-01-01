@@ -18,7 +18,9 @@ model User {
   twoFactorEnabled      Boolean        @default(false) @map("two_factor_enabled")
   twoFactorSecret       String?        @map("two_factor_secret") @db.Text
   twoFactorBackupCodes  String[]       @default([]) @map("two_factor_backup_codes")
+  lastTotpStep          Int?           @map("last_totp_step")
   role                  String         @db.VarChar(50) // 'USER' | 'SUPER_ADMIN'
+  mustChangePassword    Boolean        @default(false) @map("must_change_password")
   status         String         @db.VarChar(50) // e.g., ACTIVE, INACTIVE
   emailVerified  Boolean        @default(false) @map("email_verified")
   createdAt      DateTime       @default(now()) @map("created_at")
@@ -98,8 +100,13 @@ model Organization {
   description   String?                  @db.Text
   logoUrl       String?                  @map("logo_url") @db.Text
   require2fa    Boolean                  @default(false) @map("require_2fa")
+  monthlySpendCapEtb Int?                @map("monthly_spend_cap_etb")
+  spendGuardAutoPause Boolean            @default(true) @map("spend_guard_auto_pause")
   webhookUrl    String?                  @map("webhook_url") @db.Text
   webhookEvents String[]                 @default([]) @map("webhook_events")
+  suspendedAt   DateTime?                @map("suspended_at")
+  suspendReason String?                  @map("suspend_reason") @db.Text
+  creditBalanceEtb Int                   @default(0) @map("credit_balance_etb")
   createdAt     DateTime                 @default(now()) @map("created_at")
   updatedAt     DateTime                 @updatedAt @map("updated_at")
 
@@ -150,7 +157,8 @@ model Project {
   id               String       @id @default(uuid())
   ownerId          String       @map("owner_id")
   organizationId   String?      @map("organization_id")
-  name             String       @unique @db.VarChar(150)
+  name             String       @unique @db.VarChar(150) // global slug: used as subdomain/proxy route
+  displayName      String?      @map("display_name") @db.VarChar(150) // human label; may repeat across orgs
   framework        String       @db.VarChar(50)
   appType          String       @default("BACKEND") @map("app_type") @db.VarChar(50) // BACKEND, FRONTEND_STATIC, FULLSTACK_SSR, DOCKER, WORKER, CRON_JOB
   cpuLimit         Float        @default(0.5) @map("cpu_limit")
@@ -303,6 +311,7 @@ model DatabaseInstance {
 model DatabaseBackup {
   id         String           @id @default(uuid())
   databaseId String           @map("database_id")
+  kind       String           @default("manual") @map("kind") @db.VarChar(20) // 'manual' | 'scheduled'; retention prunes scheduled only
   name       String?          @db.VarChar(150)
   status     String           @default("COMPLETED") @db.VarChar(50) // 'PENDING', 'COMPLETED', 'FAILED'
   storageKey String           @map("storage_key") @db.VarChar(255)
@@ -362,6 +371,7 @@ model Plan {
   maxCpu        Float                @default(0.5) @map("max_cpu")
   maxStorageMb  Int                  @map("max_storage_mb") // total MinIO storage quota in MB
   maxDatabases  Int                  @map("max_databases") // -1 means unlimited
+  maxDomains    Int      @default(2) @map("max_domains") // -1 means unlimited
   description   String?              @db.Text
   createdAt     DateTime             @default(now()) @map("created_at")
   updatedAt     DateTime             @updatedAt @map("updated_at")
@@ -407,6 +417,7 @@ model PaymentTransaction {
   checkoutUrl       String?       @map("checkout_url") @db.Text
   chapaReference    String?       @map("chapa_reference") @db.VarChar(150)
   rawWebhookPayload String?       @map("raw_webhook_payload") @db.Text
+  creditAppliedEtb Int           @default(0) @map("credit_applied_etb")
   verifiedAt        DateTime?     @map("verified_at")
   createdAt         DateTime      @default(now()) @map("created_at")
   updatedAt         DateTime      @updatedAt @map("updated_at")
@@ -480,7 +491,7 @@ model ProjectPageView {
   projectId   String   @map("project_id")
   path        String   @db.VarChar(255)
   referrer    String?  @db.VarChar(255)
-  country     String   @default("ET") @db.VarChar(16)
+  country     String   @default("Unknown") @db.VarChar(16)
   visitorHash String   @map("visitor_hash") @db.VarChar(64)
   createdAt   DateTime @default(now()) @map("created_at")
 
@@ -653,15 +664,28 @@ model BackgroundWorker {
 }
 
 model DurablePipeline {
-  id             String   @id @default(uuid())
-  organizationId String?  @map("organization_id")
-  name           String   @db.VarChar(150)
-  status         String   @db.VarChar(30) // 'SUCCEEDED' | 'FAILED' | 'RETRYING'
+  id             String    @id @default(uuid())
+  organizationId String?   @map("organization_id")
+  name           String    @db.VarChar(150)
+  status         String    @db.VarChar(30) // 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED' | 'RETRYING'
   steps          Json
-  createdAt      DateTime @default(now()) @map("created_at")
-  updatedAt      DateTime @updatedAt @map("updated_at")
+  // Job meta lives in Postgres (disk run.json is only a fallback for rows
+  // created before these columns existed). Artifacts stay on disk.
+  jobType        String?   @map("job_type") @db.VarChar(40)
+  targetId       String?   @map("target_id") @db.VarChar(500)
+  config         Json?
+  result         Json?
+  // Real cron scheduling: 5-field expression in Africa/Addis_Ababa time.
+  // A row with scheduleCron set is the schedule definition; the scheduler
+  // spawns a fresh run row (without a schedule) at each fire time.
+  scheduleCron   String?   @map("schedule_cron") @db.VarChar(120)
+  nextRunAt      DateTime? @map("next_run_at")
+  lastRunAt      DateTime? @map("last_run_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
 
   @@index([organizationId, createdAt])
+  @@index([nextRunAt])
   @@map("durable_pipelines")
 }
 
@@ -684,6 +708,7 @@ model PrivateLinkConfig {
   projectName    String   @map("project_name") @db.VarChar(150)
   staticIp       String   @map("static_ip") @db.VarChar(64)
   vpcPeerId      String?  @map("vpc_peer_id") @db.VarChar(120)
+  webhookUrl     String?  @map("webhook_url") @db.VarChar(500)
   enabled        Boolean  @default(true)
   updatedAt      DateTime @updatedAt @map("updated_at")
 
@@ -732,4 +757,99 @@ model SystemSetting {
   updatedAt   DateTime @updatedAt @map("updated_at")
 
   @@map("system_settings")
+}
+
+model WebhookDelivery {
+  id         String   @id @default(uuid())
+  provider   String   @db.VarChar(50) // 'github'
+  deliveryId String   @map("delivery_id") @db.VarChar(150)
+  event      String?  @db.VarChar(100)
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@unique([provider, deliveryId])
+  @@index([createdAt])
+  @@map("webhook_deliveries")
+}
+
+model CopilotMessage {
+  id             String   @id @default(uuid())
+  userId         String   @map("user_id")
+  organizationId String?  @map("organization_id")
+  role           String   @db.VarChar(20) // 'user' | 'assistant'
+  content        String   @db.Text
+  kind           String   @default("data") @db.VarChar(30) // 'data' | 'ai' | 'heuristic' | 'diagnosis'
+  sources        Json?
+  actions        Json?
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@index([userId, organizationId, createdAt])
+  @@map("copilot_messages")
+}
+
+model AbuseFlag {
+  id             String   @id @default(uuid())
+  organizationId String?  @map("organization_id")
+  projectId      String?  @map("project_id")
+  userId         String?  @map("user_id")
+  kind           String   @db.VarChar(60) // MINER_PATTERN | BRAND_IMPERSONATION | REPORT
+  severity       String   @default("MEDIUM") @db.VarChar(20)
+  detail         String   @db.Text
+  status         String   @default("OPEN") @db.VarChar(30) // OPEN | DISMISSED | ACTIONED
+  reviewedById   String?  @map("reviewed_by_id")
+  reviewNote     String?  @map("review_note") @db.Text
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+  @@index([status, createdAt])
+  @@map("abuse_flags")
+}
+
+model AbuseReport {
+  id            String   @id @default(uuid())
+  target        String   @db.VarChar(255) // project slug or domain reported
+  projectId     String?  @map("project_id")
+  category      String   @db.VarChar(60)
+  description   String   @db.Text
+  reporterEmail String?  @map("reporter_email") @db.VarChar(255)
+  status        String   @default("OPEN") @db.VarChar(30)
+  createdAt     DateTime @default(now()) @map("created_at")
+  @@index([status, createdAt])
+  @@map("abuse_reports")
+}
+
+model EmailDelivery {
+  id        String   @id @default(uuid())
+  to        String   @db.VarChar(255)
+  template  String   @db.VarChar(80)
+  subject   String   @db.VarChar(255)
+  provider  String   @db.VarChar(40) // smtp | resend | dev-log
+  status    String   @db.VarChar(30) // SENT | FAILED | DEV_LOGGED
+  error     String?  @db.Text
+  attempts  Int      @default(1)
+  createdAt DateTime @default(now()) @map("created_at")
+  @@index([status, createdAt])
+  @@map("email_deliveries")
+}
+
+model ErrorEvent {
+  id          String   @id @default(uuid())
+  fingerprint String   @unique @db.VarChar(64)
+  message     String   @db.Text
+  stack       String?  @db.Text
+  route       String?  @db.VarChar(255)
+  statusCode  Int?     @map("status_code")
+  count       Int      @default(1)
+  status      String   @default("OPEN") @db.VarChar(30) // OPEN | RESOLVED
+  firstSeenAt DateTime @default(now()) @map("first_seen_at")
+  lastSeenAt  DateTime @default(now()) @map("last_seen_at")
+  @@index([status, lastSeenAt])
+  @@map("error_events")
+}
+
+model HealthCheckResult {
+  id         String   @id @default(uuid())
+  overall    String   @db.VarChar(30) // ok | degraded | down
+  components Json
+  checkedAt  DateTime @default(now()) @map("checked_at")
+  @@index([checkedAt])
+  @@map("health_check_results")
 }

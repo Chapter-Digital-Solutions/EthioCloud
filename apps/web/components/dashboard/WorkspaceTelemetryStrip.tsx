@@ -10,34 +10,38 @@ interface Props {
 }
 
 export function WorkspaceTelemetryStrip({ metrics, projectsCount, loading }: Props) {
+  // When metrics failed to load, show "—" rather than invented zeros.
+  const unavailable = !loading && metrics === null;
   const totalApps = metrics?.counts.totalApplications ?? projectsCount;
-  const running = metrics?.counts.runningDeployments ?? 0;
-  const failed = metrics?.monitoring.failedDeployments ?? 0;
-  const databases = metrics?.counts.databases ?? 0;
-  const domains = metrics?.counts.domains ?? 0;
+  const running = metrics?.counts.runningDeployments;
+  const failed = metrics?.monitoring.failedDeployments;
+  const databases = metrics?.counts.databases;
+  const domains = metrics?.counts.domains;
 
   return (
     <section className="grid grid-cols-2 lg:grid-cols-4 border-y border-[var(--border-hairline)] divide-y lg:divide-y-0 lg:divide-x divide-[var(--border-hairline)]">
+      <StatCard label="Projects" value={totalApps} loading={loading} />
       <StatCard
-        label="Total applications"
-        value={totalApps}
-        loading={loading}
-      />
-      <StatCard
-        label="Running deployments"
-        value={running}
-        dotColor={running > 0 ? "emerald" : "grey"}
-        sublabel={`${running} live, ${failed} failed`}
+        label="Apps live now"
+        value={unavailable || running === null || running === undefined ? "—" : running}
+        dotColor={!unavailable && (running ?? 0) > 0 ? "emerald" : "grey"}
+        sublabel={
+          unavailable
+            ? "numbers unavailable"
+            : `${running ?? 0} live, ${failed ?? 0} failed in range`
+        }
         loading={loading}
       />
       <StatCard
         label="Databases"
-        value={databases}
+        value={unavailable || databases === null || databases === undefined ? "—" : databases}
+        sublabel={unavailable || databases === null ? "numbers unavailable" : undefined}
         loading={loading}
       />
       <StatCard
         label="Domains"
-        value={domains}
+        value={unavailable || domains === null || domains === undefined ? "—" : domains}
+        sublabel={unavailable || domains === null ? "numbers unavailable" : undefined}
         loading={loading}
       />
     </section>

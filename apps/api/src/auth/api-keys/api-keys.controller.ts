@@ -15,6 +15,9 @@ import {
   IsNotEmpty,
   IsOptional,
   IsString,
+  Max,
+  MaxLength,
+  Min,
 } from 'class-validator';
 import { JwtAuthGuard } from '../guards/jwt-auth.guard';
 import { OrgRoleGuard, RequireRole } from '../guards/org-role.guard';
@@ -23,6 +26,7 @@ import { ApiKeysService } from './api-keys.service';
 class CreateApiKeyDto {
   @IsString()
   @IsNotEmpty()
+  @MaxLength(120)
   name: string;
 
   @IsArray()
@@ -32,6 +36,8 @@ class CreateApiKeyDto {
 
   @IsOptional()
   @IsInt()
+  @Min(1)
+  @Max(365)
   expiresInDays?: number | null;
 }
 
@@ -53,7 +59,7 @@ export class ApiKeysController {
   }
 
   @Get()
-  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  @RequireRole('OWNER', 'DEVELOPER')
   list(@Request() req: any) {
     return this.apiKeysService.listKeys(req.organizationId);
   }
@@ -61,6 +67,6 @@ export class ApiKeysController {
   @Delete(':id')
   @RequireRole('OWNER', 'DEVELOPER')
   revoke(@Request() req: any, @Param('id') id: string) {
-    return this.apiKeysService.revokeKey(req.organizationId, id);
+    return this.apiKeysService.revokeKey(req.organizationId, id, req.user.id);
   }
 }

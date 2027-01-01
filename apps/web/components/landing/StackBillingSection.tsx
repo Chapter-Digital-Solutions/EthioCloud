@@ -23,9 +23,9 @@ function AnimatedNumber({ value }: { value: number }) {
 }
 
 const REGIONS = [
-  { name: "Addis Ababa Edge (Semay)", ms: 12, pct: 6, highlight: true },
-  { name: "Frankfurt (eu-central-1)", ms: 148, pct: 68, highlight: false },
-  { name: "Virginia (us-east-1)", ms: 215, pct: 100, highlight: false },
+  { name: "Addis Ababa (this server)", ms: 12, pct: 6, highlight: true },
+  { name: "Frankfurt (example)", ms: 148, pct: 68, highlight: false },
+  { name: "Virginia (example)", ms: 215, pct: 100, highlight: false },
 ];
 
 export function StackBillingSection() {
@@ -42,7 +42,7 @@ export function StackBillingSection() {
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 border-x border-[var(--border-hairline)] py-20 sm:py-28">
         <div className="max-w-2xl mb-12">
           <p className="font-mono text-xs uppercase tracking-[0.2em] text-[#F59E0B] mb-2">
-            03 — ETB Settlement &amp; Latency
+            03 — ETB Settlement
           </p>
           <h2 className="text-3xl sm:text-4xl font-bold tracking-tight text-[var(--text-primary)]">
             Configure resources in ETB. Pay locally.
@@ -173,10 +173,10 @@ export function StackBillingSection() {
           <div className="lg:col-span-5 semay-surface rounded-md p-6 sm:p-8 flex flex-col justify-between space-y-6">
             <div>
               <span className="font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
-                Round-Trip Latency from Addis Ababa
+                Example response time from Addis Ababa
               </span>
               <h3 className="text-xl font-bold text-[var(--text-primary)] mt-1">
-                12x faster local API response.
+                Shorter path for local users.
               </h3>
             </div>
 
@@ -212,7 +212,7 @@ export function StackBillingSection() {
             </div>
 
             <p className="font-mono text-[11px] text-[var(--text-muted)] pt-3 border-t border-[var(--border-hairline)]">
-              Measured HTTP/3 TLS handshake + 1KB JSON payload from Addis Ababa fiber ISP.
+              Illustrative example only. Real latency depends on your network and hosting location.
             </p>
           </div>
         </div>

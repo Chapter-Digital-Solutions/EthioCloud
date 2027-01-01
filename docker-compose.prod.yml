@@ -1,63 +1,125 @@
-version: '3.8'
+# Semay production stack.
+#
+# Public surface: ONLY Caddy on 80/443. Postgres, Redis, MinIO, the API,
+# the web console and the Caddy admin API are never published; the API/web
+# are bound to loopback for operator debugging only.
+#
+# Required environment (compose fails fast if unset — no default secrets):
+#   POSTGRES_PASSWORD, REDIS_PASSWORD, MINIO_ROOT_USER,
+#   MINIO_ROOT_PASSWORD, BASE_DOMAIN, NEXT_PUBLIC_API_URL
+# Plus apps/api/.env (JWT secret, Chapa/Telebirr keys, ...).
+#
+# Image pinning: every image is pinned to a specific version tag. The
+# Chainguard MinIO image only publishes rolling tags, so pin it by digest
+# after the first pull on the server:
+#   docker pull cgr.dev/chainguard/minio:latest
+#   docker image inspect --format '{{index .RepoDigests 0}}' cgr.dev/chainguard/minio:latest
+# then replace the tag below with cgr.dev/chainguard/minio@sha256:<digest>.
+# (Digest intentionally not invented here; it must come from a real pull.)
+#
+# Backups: platform DB backups land in the MinIO bucket
+# semay-platform-backups on this same host. Copy that bucket OFF-HOST on a
+# schedule or a disk/host loss takes the backups with it.
 
 services:
   postgres:
-    image: postgres:15-alpine
+    image: postgres:15.8-alpine
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-ethiocloud}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-password}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
       POSTGRES_DB: ${POSTGRES_DB:-ethiocloud_db}
-      POSTGRES_HOST_AUTH_METHOD: md5
-      POSTGRES_INITDB_ARGS: "--auth-host=md5"
+      POSTGRES_HOST_AUTH_METHOD: scram-sha-256
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    networks: [backend]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ethiocloud} -d ${POSTGRES_DB:-ethiocloud_db}"]
       interval: 10s
       timeout: 5s
       retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 1G
     restart: unless-stopped
 
   redis:
-    image: redis:7-alpine
+    image: redis:7.4-alpine
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set}
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set}
+    command: ["sh", "-c", "exec redis-server --appendonly yes --requirepass \"$$REDIS_PASSWORD\""]
     volumes:
       - redis_data:/data
+    networks: [backend]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
       timeout: 5s
       retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 512M
     restart: unless-stopped
 
-  minio:
-    image: cgr.dev/chainguard/minio:latest
-    command: server /data --console-address ":9001"
-    environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-admin}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-password}
+  # Chainguard MinIO runs as UID 65532; a fresh named volume is root-owned
+  # and MinIO cannot write to it. Fix ownership before first start.
+  minio-init:
+    image: alpine:3.21
+    command: ["sh", "-c", "chown -R 65532:65532 /data"]
     volumes:
       - minio_data:/data
+    networks: [backend]
+
+  minio:
+    image: cgr.dev/chainguard/minio:latest # pin by digest after first pull (see header)
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?MINIO_ROOT_USER must be set}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD must be set}
+    volumes:
+      - minio_data:/data
+    networks: [backend]
+    depends_on:
+      minio-init:
+        condition: service_completed_successfully
+    deploy:
+      resources:
+        limits:
+          memory: 1G
     restart: unless-stopped
 
   caddy:
     build:
       context: ./infra/caddy
       dockerfile: Dockerfile
-    image: semay-caddy-cloudflare:latest
+    image: semay-caddy-cloudflare:2.8
     command: caddy run --resume
     ports:
       - "80:80"
       - "443:443"
-      - "2019:2019"
+      - "443:443/udp"
     environment:
+      # Admin API listens inside the container network only; it is NOT
+      # published to the host. Only the API container can reach it.
       CADDY_ADMIN: "0.0.0.0:2019"
       CLOUDFLARE_API_TOKEN: "${CLOUDFLARE_API_TOKEN:-}"
-      BASE_DOMAIN: "${BASE_DOMAIN:-localhost}"
+      BASE_DOMAIN: "${BASE_DOMAIN:?BASE_DOMAIN must be set}"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
       - caddy_data:/data
       - caddy_config:/config
+    networks: [frontend]
+    depends_on:
+      - web
+      - api
+    deploy:
+      resources:
+        limits:
+          memory: 512M
     restart: unless-stopped
 
   api:
@@ -68,26 +130,61 @@ services:
       - apps/api/.env
     environment:
       NODE_ENV: production
-      DATABASE_URL: postgresql://${POSTGRES_USER:-ethiocloud}:${POSTGRES_PASSWORD:-password}@postgres:5432/${POSTGRES_DB:-ethiocloud_db}?schema=public
+      # NOTE: POSTGRES_PASSWORD must be URL-safe (no @ : / ? # %) because
+      # it is interpolated into DATABASE_URL here.
+      DATABASE_URL: postgresql://${POSTGRES_USER:-ethiocloud}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:-ethiocloud_db}?schema=public
       REDIS_HOST: redis
       REDIS_PORT: 6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set}
       MINIO_ENDPOINT: minio
       MINIO_PORT: 9000
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:?MINIO_ROOT_USER must be set}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD must be set}
+      # Actual MinIO container name for `docker exec mc` credential
+      # provisioning; override if the compose project name differs
+      # (check `docker ps`). Default matches project dir "ethiocloud".
+      MINIO_CONTAINER_NAME: ${MINIO_CONTAINER_NAME:-ethiocloud-minio-1}
+      # Public host used in external database connection strings when a
+      # tenant enables public access (e.g. db.example.et). The host port
+      # must be reachable/firewalled accordingly.
+      DB_PUBLIC_HOST: ${DB_PUBLIC_HOST:-localhost}
+      # Browser/app-reachable S3 endpoint (e.g. https://storage.example.et)
+      # for endpointUrl/presigned/object URLs. Empty = internal endpoint
+      # only, which browsers outside the compose network cannot reach.
+      MINIO_PUBLIC_ENDPOINT: ${MINIO_PUBLIC_ENDPOINT:-}
       CADDY_ADMIN_URL: http://caddy:2019
-      BASE_DOMAIN: ${BASE_DOMAIN:-localhost}
+      CADDY_HTTPS_PORT: "443"
+      EDGE_IPV4: ${EDGE_IPV4:-}
+      BASE_DOMAIN: ${BASE_DOMAIN:?BASE_DOMAIN must be set}
       CLOUDFLARE_API_TOKEN: ${CLOUDFLARE_API_TOKEN:-}
       SIGNUP_MODE: ${SIGNUP_MODE:-invite}
       ALLOWED_SIGNUP_EMAILS: ${ALLOWED_SIGNUP_EMAILS:-}
+      # Builds/data are bind-mounted at the SAME absolute path on host and
+      # in this container: the host Docker daemon interprets bind-mount
+      # sources (static builds, tenant volumes) on the host filesystem.
+      SEMAY_BUILDS_DIR: /opt/semay/builds
+      SEMAY_DATA_DIR: /opt/semay/data
     ports:
-      - "3001:3001"
+      - "127.0.0.1:3001:3001"
     volumes:
+      # Docker socket = root-equivalent on the host. Required for tenant
+      # builds/containers; treat API compromise as host compromise and
+      # keep this host single-purpose.
       - /var/run/docker.sock:/var/run/docker.sock
-      - builds_data:/app/builds
+      - /opt/semay/builds:/opt/semay/builds
+      - /opt/semay/data:/opt/semay/data
+    networks: [frontend, backend]
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
+      minio:
+        condition: service_started
+    deploy:
+      resources:
+        limits:
+          memory: 2G
     restart: unless-stopped
 
   web:
@@ -95,15 +192,27 @@ services:
       context: .
       dockerfile: apps/web/Dockerfile
       args:
-        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:3001/api/v1}
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:?NEXT_PUBLIC_API_URL must be set e.g. https://api.example.et/api/v1}
     environment:
       NODE_ENV: production
-      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:3001/api/v1}
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:?NEXT_PUBLIC_API_URL must be set}
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
+    networks: [frontend]
     depends_on:
       - api
+    deploy:
+      resources:
+        limits:
+          memory: 1G
     restart: unless-stopped
+
+networks:
+  # Caddy + web + API. The web console cannot reach Postgres/Redis/MinIO.
+  frontend:
+  # API + data services. Nothing here is published to the host.
+  backend:
+    internal: true
 
 volumes:
   postgres_data:
@@ -111,4 +220,3 @@ volumes:
   minio_data:
   caddy_data:
   caddy_config:
-  builds_data:

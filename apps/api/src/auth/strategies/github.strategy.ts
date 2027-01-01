@@ -10,6 +10,8 @@ export class GithubStrategy extends PassportStrategy(Strategy, 'github') {
       clientSecret:
         process.env.GITHUB_CLIENT_SECRET || 'placeholder-github-client-secret',
       callbackURL: `${process.env.API_URL || 'http://localhost:3001'}/api/v1/auth/github/callback`,
+      // 'repo' is required to clone private repositories for deploys; the token
+      // is stored encrypted and only used against api.github.com / git clone.
       scope: ['user:email', 'repo'],
     });
   }
@@ -21,11 +23,25 @@ export class GithubStrategy extends PassportStrategy(Strategy, 'github') {
     done: any,
   ): Promise<any> {
     const { displayName, username, emails, photos, id } = profile;
-    const email = emails?.[0]?.value || `${username}@github.com`; // Fallback if email is private
+    // Never fabricate an email: a made-up address can collide with a real
+    // account. Prefer a verified primary email from the provider payload.
+    const emailEntry =
+      (emails || []).find((e: any) => e.primary && e.verified) ||
+      (emails || []).find((e: any) => e.verified) ||
+      (emails || [])[0];
+    const email = emailEntry?.value;
+    if (!email) {
+      return done(
+        new Error(
+          'GitHub account has no accessible email. Make an email public or add a verified email on GitHub, then retry.',
+        ),
+      );
+    }
     const nameParts = (displayName || username || '').split(' ');
 
     const user = {
       email,
+      emailVerified: emailEntry?.verified !== false,
       username: username || '',
       firstName: nameParts[0] || '',
       lastName: nameParts.slice(1).join(' ') || '',

@@ -91,7 +91,13 @@ describe('Platform Choice B Integrations (Gemini, CVE Scanner, Docker -v Volumes
     function buildPlatformService(overrides: Record<string, any> = {}) {
       const prisma: any = {
         deployment: { findFirst: jest.fn() },
+        subscription: {
+          findFirst: jest
+            .fn()
+            .mockResolvedValue({ planId: 'free', status: 'ACTIVE' }),
+        },
         modelRouterLog: {
+          count: jest.fn().mockResolvedValue(0),
           create: jest.fn().mockImplementation(async ({ data }) => ({
             id: 'log-1',
             ...data,
@@ -358,9 +364,16 @@ describe('Platform Choice B Integrations (Gemini, CVE Scanner, Docker -v Volumes
     });
 
     it('mounts volume via -v when creating a pod and detaches when pod is deleted', async () => {
-      const tmpVolHost = fs.mkdtempSync(
-        path.join(os.tmpdir(), 'semay-vol-test-'),
+      // Volume host paths are confined to <computeRoot>/volumes/<id>;
+      // a hostPath outside that tree is rejected, so the fixture lives
+      // under the service's real compute root.
+      const probe = new PlatformService({} as any, {} as QualityCheckService);
+      const tmpVolHost = path.join(
+        (probe as any).computeRoot,
+        'volumes',
+        'vol-1',
       );
+      fs.mkdirSync(tmpVolHost, { recursive: true });
       const prisma: any = {
         persistentVolume: {
           findUnique: jest.fn().mockResolvedValue({
@@ -375,6 +388,8 @@ describe('Platform Choice B Integrations (Gemini, CVE Scanner, Docker -v Volumes
           updateMany: jest.fn().mockResolvedValue({ count: 1 }),
         },
         cloudPod: {
+          // assertComputeQuota counts running pods before creating one.
+          count: jest.fn().mockResolvedValue(0),
           create: jest.fn().mockResolvedValue({
             id: 'pod-1',
             organizationId: 'org-1',

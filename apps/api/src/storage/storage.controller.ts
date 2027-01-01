@@ -61,7 +61,9 @@ export class StorageController {
 
   @Post('buckets/:id/upload')
   @RequireRole('OWNER', 'DEVELOPER')
-  @UseInterceptors(FileInterceptor('file'))
+  @UseInterceptors(
+    FileInterceptor('file', { limits: { fileSize: 100 * 1024 * 1024 } }),
+  )
   uploadFile(
     @Request() req: any,
     @Param('id') id: string,

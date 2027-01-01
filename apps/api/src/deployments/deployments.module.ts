@@ -9,6 +9,7 @@ import { DeploymentsProcessor } from './deployments.processor';
 import { DeploymentsGateway } from './deployments.gateway';
 import { resolveJwtSecret } from '../common/config/secrets';
 import { DatabasesModule } from '../databases/databases.module';
+import { DeploymentProtectionService } from './deployment-protection.service';
 
 @Module({
   imports: [
@@ -29,7 +30,13 @@ import { DatabasesModule } from '../databases/databases.module';
     ArchiveService,
     DeploymentsProcessor,
     DeploymentsGateway,
+    DeploymentProtectionService,
   ],
-  exports: [DeploymentsService, AppRunnerService, ArchiveService],
+  exports: [
+    DeploymentsService,
+    AppRunnerService,
+    ArchiveService,
+    DeploymentProtectionService,
+  ],
 })
 export class DeploymentsModule {}

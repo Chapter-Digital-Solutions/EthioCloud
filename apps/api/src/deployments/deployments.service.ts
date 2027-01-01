@@ -1,9 +1,11 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
   ForbiddenException,
   Logger,
+  OnModuleDestroy,
   OnModuleInit,
   Optional,
 } from '@nestjs/common';
@@ -20,6 +22,22 @@ import { DatabasesService } from '../databases/databases.service';
 import { workspaceWhere } from '../common/workspace/workspace-scope';
 import { ActivityService } from '../activity/activity.service';
 import { redactSecrets } from '../common/util/redact.util';
+import {
+  validateBranchName,
+  validateCommitHash,
+  validateUserImageReference,
+} from './deploy-input.validation';
+import { DeploymentProtectionService } from './deployment-protection.service';
+import { scanDeployAbuse } from '../common/abuse/abuse.util';
+import { EmailService } from '../common/email/email.service';
+import {
+  consoleDeploymentUrl,
+  parseRepoFullNameFromUrl,
+  reportDeploymentToGithub,
+} from './github-linkback';
+
+const MAX_BUILD_LOG_CHARS = 2 * 1024 * 1024;
+const ALLOWED_ENVIRONMENTS = new Set(['PRODUCTION', 'PREVIEW']);
 
 export class TriggerDeployDto {
   @IsOptional()
@@ -48,7 +66,9 @@ export class TriggerDeployDto {
 }
 
 @Injectable()
-export class DeploymentsService implements OnModuleInit {
+export class DeploymentsService implements OnModuleInit, OnModuleDestroy {
+  private reaperTimer: NodeJS.Timeout | null = null;
+  private previewExpiryTimer: NodeJS.Timeout | null = null;
   private readonly logger = new Logger(DeploymentsService.name);
   private readonly archive: ArchiveService;
 
@@ -61,8 +81,41 @@ export class DeploymentsService implements OnModuleInit {
     @Optional() private readonly databasesService?: DatabasesService,
     @Optional() private readonly activity?: ActivityService,
     @Optional() archiveService?: ArchiveService,
+    @Optional() protectionService?: DeploymentProtectionService,
+    @Optional() private readonly email?: EmailService,
   ) {
     this.archive = archiveService || new ArchiveService();
+    this.protection =
+      protectionService || new DeploymentProtectionService(prisma);
+  }
+
+  private readonly protection: DeploymentProtectionService;
+
+  getDeploymentProtection(
+    userId: string,
+    projectId: string,
+    organizationId?: string,
+  ) {
+    return this.protection.getStatus(userId, projectId, organizationId);
+  }
+
+  setDeploymentProtection(
+    userId: string,
+    projectId: string,
+    input: {
+      enabled: boolean;
+      username?: string;
+      password?: string;
+      includeProduction?: boolean;
+    },
+    organizationId?: string,
+  ) {
+    return this.protection.setProtection(
+      userId,
+      projectId,
+      input,
+      organizationId,
+    );
   }
 
   async onModuleInit() {
@@ -71,14 +124,114 @@ export class DeploymentsService implements OnModuleInit {
     } catch (err: any) {
       this.logger.warn(`Stale build recovery sweep failed: ${err.message}`);
     }
+    // Periodic reaper: a build whose worker died mid-flight must not sit
+    // in BUILDING forever just because the API process stayed up.
+    if (process.env.NODE_ENV !== 'test' && !process.env.JEST_WORKER_ID) {
+      this.reaperTimer = setInterval(() => {
+        this.recoverStaleBuilds().catch((err) =>
+          this.logger.warn(`Stale build reaper failed: ${err?.message || err}`),
+        );
+      }, 60_000);
+      this.reaperTimer.unref?.();
+      // Preview TTL reaper: hourly sweep; first run shortly after boot so
+      // previews that expired while the API was down are still collected.
+      const sweep = () =>
+        this.expireStalePreviews().catch((err) =>
+          this.logger.warn(
+            `Preview expiry sweep failed: ${err?.message || err}`,
+          ),
+        );
+      this.previewExpiryTimer = setInterval(sweep, 60 * 60_000);
+      this.previewExpiryTimer.unref?.();
+      const bootSweep = setTimeout(sweep, 30_000);
+      bootSweep.unref?.();
+    }
+  }
+
+  onModuleDestroy() {
+    if (this.reaperTimer) clearInterval(this.reaperTimer);
+    this.reaperTimer = null;
+    if (this.previewExpiryTimer) clearInterval(this.previewExpiryTimer);
+    this.previewExpiryTimer = null;
+  }
+
+  /**
+   * Tear down READY previews older than the TTL (default 7 days,
+   * SEMAY_PREVIEW_TTL_DAYS; 0 disables). PR previews normally die on PR
+   * close, but branch-push previews and abandoned PRs would otherwise run
+   * (and bill) forever. Expiry is based on the deployment's last update,
+   * so an actively redeployed preview stays alive.
+   */
+  async expireStalePreviews(now = new Date()): Promise<number> {
+    const ttlDays = Number(process.env.SEMAY_PREVIEW_TTL_DAYS ?? 7);
+    if (!Number.isFinite(ttlDays) || ttlDays <= 0) return 0;
+    const cutoff = new Date(now.getTime() - ttlDays * 24 * 60 * 60_000);
+    const stale = await this.prisma.deployment.findMany({
+      where: {
+        environment: 'PREVIEW',
+        status: 'READY',
+        updatedAt: { lt: cutoff },
+      },
+      select: {
+        id: true,
+        projectId: true,
+        prNumber: true,
+        branch: true,
+        containerId: true,
+        url: true,
+        buildLogs: true,
+        project: { select: { name: true } },
+      },
+      take: 100,
+    });
+    let expired = 0;
+    for (const dep of stale as any[]) {
+      const tag = dep.prNumber
+        ? `pr-${dep.prNumber}`
+        : (dep.branch || 'preview').replace(/[^a-z0-9-]/gi, '-');
+      try {
+        await this.appRunner.teardownPreview(
+          dep.project.name,
+          tag,
+          [dep.containerId],
+          [dep.url],
+        );
+        await this.prisma.deployment.update({
+          where: { id: dep.id },
+          data: {
+            status: 'STOPPED',
+            containerId: null,
+            url: null,
+            buildLogs: `${dep.buildLogs || ''}\n[EXPIRY] Preview expired after ${ttlDays} day(s) without a redeploy; container and proxy route removed at ${now.toISOString()}. Push again or redeploy to recreate it.\n`,
+          },
+        });
+        this.gateway.emitStatus(dep.id, 'STOPPED');
+        expired++;
+      } catch (err: any) {
+        this.logger.warn(
+          `Could not expire preview deployment ${dep.id}: ${err?.message || err}`,
+        );
+      }
+    }
+    if (expired > 0) {
+      this.logger.log(`Expired ${expired} stale preview deployment(s).`);
+    }
+    return expired;
   }
 
   async recoverStaleBuilds() {
-    const cutoff = new Date(Date.now() - 10 * 60 * 1000);
+    // BUILDING has a 10-minute hard timeout; QUEUED may legitimately wait
+    // behind other builds, so it gets a longer grace period. Log flushing
+    // touches updatedAt during a live build, so a stale BUILDING row means
+    // the worker is gone.
+    const buildingCutoff = new Date(Date.now() - 12 * 60 * 1000);
+    const queuedCutoff = new Date(Date.now() - 30 * 60 * 1000);
     const stale = await this.prisma.deployment.findMany({
       where: {
-        status: { in: ['BUILDING', 'QUEUED'] },
-        updatedAt: { lt: cutoff },
+        OR: [
+          { status: 'BUILDING', updatedAt: { lt: buildingCutoff } },
+          { status: 'QUEUED', updatedAt: { lt: queuedCutoff } },
+        ],
       },
       select: { id: true, buildLogs: true },
     });
@@ -137,6 +290,7 @@ export class DeploymentsService implements OnModuleInit {
     projectId: string,
     dto?: TriggerDeployDto,
     organizationId?: string,
+    userId?: string,
   ) {
     const project = await this.prisma.project.findUnique({
       where: { id: projectId },
@@ -155,26 +309,227 @@ export class DeploymentsService implements OnModuleInit {
     if (organizationId && project.organizationId !== organizationId) {
       throw new ForbiddenException('Project does not belong to this workspace');
     }
+    // When a user identity is supplied (HTTP path) enforce ownership/org
+    // access here too, not only in the guard. Internal callers (webhooks,
+    // pipelines) omit userId and are trusted system paths.
+    if (userId && !this.hasProjectAccess(project, userId, organizationId)) {
+      throw new ForbiddenException('Not authorized to deploy this project');
+    }
     if (project.archivedAt || project.status === 'ARCHIVED') {
       throw new BadRequestException(
         'Project is archived. Unarchive it before triggering a deployment.',
       );
     }
+    // A stopped project must stay stopped until Start is pressed: a push
+    // webhook, redeploy, or rollback must not silently revive it (the
+    // container would run while the console still says STOPPED). The
+    // Start flow flips status to ACTIVE before calling this.
+    if (project.status === 'STOPPED') {
+      throw new BadRequestException(
+        'Project is stopped. Start it before triggering a deployment.',
+      );
+    }
 
-    const branch = dto?.branch || project.branch || 'main';
+    const branch = validateBranchName(dto?.branch || project.branch || 'main');
     // Never invent a commit hash: a random value would be used to pin the
     // checkout and the build would fail. Null means "use the branch head".
-    const commitHash = dto?.commitHash?.trim() || null;
-    const commitMessage = dto?.commitMessage || 'Manual deployment triggered';
-    const archiveKey = dto?.archiveKey?.trim() || project.archiveKey || null;
+    const commitHash = validateCommitHash(dto?.commitHash);
+    const commitMessage = String(
+      dto?.commitMessage || 'Manual deployment triggered',
+    )
+      .replace(/[\r\n]+/g, ' ')
+      .slice(0, 500);
+    // Only fall back to the stored archive when the project's source IS
+    // the archive. Otherwise a project that once deployed a ZIP and later
+    // switched back to Git would keep redeploying the stale ZIP.
+    const archiveKey =
+      dto?.archiveKey?.trim() ||
+      (project.sourceType === 'ARCHIVE' ? project.archiveKey : null) ||
+      null;
+    if (archiveKey) {
+      // Archive keys are "<projectId>/<uuid>.zip". Accepting an arbitrary
+      // key would let one tenant deploy (and read) another's uploaded source.
+      const keyProject = archiveKey.split('/')[0];
+      if (
+        keyProject !== String(project.id).replace(/[^a-zA-Z0-9_-]/g, '') ||
+        archiveKey.includes('..')
+      ) {
+        throw new BadRequestException(
+          'Archive does not belong to this project. Upload the ZIP to this project first.',
+        );
+      }
+    }
     const sourceType = archiveKey ? 'ARCHIVE' : project.sourceType || 'GIT';
     const replicas = Math.max(1, Math.min(10, Number(project.replicas || 1)));
+    const requestedEnv = dto?.environment
+      ? String(dto.environment).toUpperCase()
+      : null;
+    if (requestedEnv && !ALLOWED_ENVIRONMENTS.has(requestedEnv)) {
+      throw new BadRequestException(
+        'Environment must be PRODUCTION or PREVIEW.',
+      );
+    }
     const environment =
-      dto?.environment ||
+      requestedEnv ||
       (dto?.branch && project.branch && dto.branch !== project.branch
         ? 'PREVIEW'
         : 'PRODUCTION');
-    const prNumber = dto?.prNumber || null;
+    const prNumber =
+      dto?.prNumber === undefined || dto?.prNumber === null
+        ? null
+        : Number(dto.prNumber);
+    if (
+      prNumber !== null &&
+      (!Number.isInteger(prNumber) || prNumber < 1 || prNumber > 1_000_000)
+    ) {
+      throw new BadRequestException('prNumber must be a positive integer.');
+    }
+
+    // Abuse / race quota: one active build per project+environment (two
+    // concurrent production deploys race on route and container swap),
+    // and a bounded number of concurrent builds per workspace.
+    const deploymentCount = (this.prisma.deployment as any)?.count;
+    if (typeof deploymentCount === 'function') {
+      const activeForProject = await deploymentCount.call(
+        this.prisma.deployment,
+        {
+          where: {
+            projectId: project.id,
+            environment,
+            status: { in: ['QUEUED', 'BUILDING'] },
+          },
+        },
+      );
+      if (activeForProject >= 1) {
+        throw new ConflictException(
+          `A ${environment.toLowerCase()} deployment for '${project.name}' is already queued or building. Wait for it to finish or cancel it before deploying again.`,
+        );
+      }
+      const orgId = organizationId || project.organizationId;
+      if (orgId) {
+        const maxConcurrent = Number(
+          process.env.SEMAY_MAX_CONCURRENT_BUILDS_PER_ORG || 5,
+        );
+        const activeForOrg = await deploymentCount.call(
+          this.prisma.deployment,
+          {
+            where: {
+              status: { in: ['QUEUED', 'BUILDING'] },
+              project: { organizationId: orgId },
+            },
+          },
+        );
+        if (
+          Number.isFinite(maxConcurrent) &&
+          maxConcurrent > 0 &&
+          activeForOrg >= maxConcurrent
+        ) {
+          throw new ConflictException(
+            `Workspace build quota reached (${maxConcurrent} concurrent builds). Wait for a running build to finish, then deploy again.`,
+          );
+        }
+      }
+    }
+
+    // Workspace suspension + abuse heuristics + hourly deploy rate limit.
+    if (project.organizationId) {
+      const org = await (this.prisma.organization as any)
+        ?.findUnique?.({
+          where: { id: project.organizationId },
+          select: { suspendedAt: true, suspendReason: true },
+        })
+        ?.catch?.(() => null);
+      if (org?.suspendedAt) {
+        throw new ForbiddenException(
+          `This workspace is suspended${org.suspendReason ? `: ${org.suspendReason}` : ''}. Contact support to appeal.`,
+        );
+      }
+      const hourlyLimit = Number(
+        process.env.SEMAY_MAX_DEPLOYS_PER_ORG_HOUR || 60,
+      );
+      if (
+        hourlyLimit > 0 &&
+        typeof (this.prisma.deployment as any)?.count === 'function'
+      ) {
+        const recent = await this.prisma.deployment
+          .count({
+            where: {
+              createdAt: { gte: new Date(Date.now() - 3600000) },
+              project: { organizationId: project.organizationId },
+            },
+          })
+          .catch(() => 0);
+        if (recent >= hourlyLimit) {
+          throw new ForbiddenException(
+            `Deploy rate limit reached (${hourlyLimit}/hour for this workspace). Try again later.`,
+          );
+        }
+      }
+    }
+    const abuseSignals = scanDeployAbuse({
+      projectName: project.name,
+      displayName: (project as any).displayName,
+      repoUrl: (project as any).repoUrl || (project as any).repositoryUrl,
+      image: (project as any).dockerImage || (project as any).imageName,
+      startCommand: (project as any).startCommand,
+      buildCommand: (project as any).buildCommand,
+    });
+    for (const signal of abuseSignals) {
+      await (this.prisma as any).abuseFlag
+        ?.create?.({
+          data: {
+            organizationId: project.organizationId || null,
+            projectId: project.id,
+            userId: userId || project.ownerId || null,
+            kind: signal.kind,
+            severity: signal.severity,
+            detail: signal.detail,
+          },
+        })
+        .catch(() => undefined);
+      if (signal.block) {
+        throw new ForbiddenException(
+          'This deployment was blocked by abuse protection (crypto-mining pattern). Contact support if this is a mistake.',
+        );
+      }
+    }
+
+    // Preview compute guard: previews are real containers. Without a cap,
+    // pushing to N branches (or opening N PRs) runs N always-on containers
+    // forever — branch previews previously never expired at all. Cap the
+    // number of distinct live preview tags per project; redeploying an
+    // existing preview is always allowed. Stale previews are reaped by
+    // expireStalePreviews (SEMAY_PREVIEW_TTL_DAYS, default 7).
+    if (
+      environment === 'PREVIEW' &&
+      typeof (this.prisma.deployment as any)?.findMany === 'function'
+    ) {
+      const maxLive = Number(
+        process.env.SEMAY_MAX_LIVE_PREVIEWS_PER_PROJECT || 5,
+      );
+      if (Number.isFinite(maxLive) && maxLive > 0) {
+        const live = await this.prisma.deployment.findMany({
+          where: {
+            projectId: project.id,
+            environment: 'PREVIEW',
+            status: { in: ['QUEUED', 'BUILDING', 'READY'] },
+          },
+          select: { prNumber: true, branch: true },
+          take: 200,
+        });
+        const tags = new Set(
+          live.map((d: any) =>
+            d.prNumber ? `pr-${d.prNumber}` : `branch-${d.branch || ''}`,
+          ),
+        );
+        const newTag = prNumber ? `pr-${prNumber}` : `branch-${branch}`;
+        if (!tags.has(newTag) && tags.size >= maxLive) {
+          throw new ConflictException(
+            `Preview limit reached for '${project.name}' (${maxLive} live previews). Close a pull request, stop an old preview, or wait for previews to expire before creating another.`,
+          );
+        }
+      }
+    }
 
     const initialLog = `[INFO] Enqueued ${environment} build job for '${project.name}' (source: ${sourceType}${archiveKey ? '' : `, branch: ${branch}`}${commitHash ? ` @ ${commitHash}` : ''})...\n`;
 
@@ -194,40 +549,65 @@ export class DeploymentsService implements OnModuleInit {
       },
     });
 
-    const githubAccount = (project.owner as any)?.accounts?.find(
-      (a: any) => a.provider?.toUpperCase() === 'GITHUB',
-    );
-    const gitToken = githubAccount?.accessToken
-      ? this.encryption.decrypt(githubAccount.accessToken)
-      : null;
-
-    await this.buildsQueue.add(
-      'build',
-      {
-        projectId: project.id,
-        deploymentId: deployment.id,
-        branch,
-        gitToken,
-        environment,
-        prNumber: prNumber || undefined,
-        archiveKey,
-      },
-      {
-        jobId: deployment.id,
-        attempts: 3,
-        backoff: {
-          type: 'exponential',
-          delay: 5000,
-        },
-        removeOnComplete: 50,
-        removeOnFail: 50,
-      },
-    );
+    // The Git token is deliberately NOT placed in the BullMQ job payload:
+    // job data sits in Redis in plaintext. The worker re-reads the
+    // encrypted token from the database at build time.
+    try {
+      // ioredis queues commands while disconnected, so a dead Redis would
+      // hang this request (and project creation) indefinitely instead of
+      // failing. Bound the enqueue; the catch below records the failure.
+      await Promise.race([
+        this.buildsQueue.add(
+          'build',
+          {
+            projectId: project.id,
+            deploymentId: deployment.id,
+            branch,
+            gitToken: null,
+            environment,
+            prNumber: prNumber || undefined,
+            archiveKey,
+          },
+          {
+            jobId: deployment.id,
+            attempts: 3,
+            backoff: {
+              type: 'exponential',
+              delay: 5000,
+            },
+            removeOnComplete: 50,
+            removeOnFail: 50,
+          },
+        ),
+        new Promise((_, reject) =>
+          setTimeout(
+            () => reject(new Error('Build queue enqueue timed out')),
+            5000,
+          ).unref?.(),
+        ),
+      ]);
+    } catch (err: any) {
+      await this.prisma.deployment
+        .update({
+          where: { id: deployment.id },
+          data: {
+            status: 'FAILED',
+            failureReason: 'Could not enqueue the build job.',
+            buildLogs: `${initialLog}[ERROR] Could not enqueue build job: ${redactSecrets(err?.message || err)}\n`,
+          },
+        })
+        .catch(() => {});
+      throw new Error(
+        'Could not enqueue the deployment. The build queue is unavailable; try again shortly.',
+      );
+    }
 
     this.gateway.emitStatus(deployment.id, 'QUEUED');
     void this.activity?.recordAudit({
       organizationId: project.organizationId,
-      actorUserId: project.ownerId,
+      // The actor is whoever triggered it; ownerId is only the fallback
+      // for system paths (webhooks) that carry no user identity.
+      actorUserId: userId || project.ownerId,
       category: 'deploy',
       action: 'DEPLOYMENT_TRIGGERED',
       title: `Triggered deployment for ${project.name}`,
@@ -250,11 +630,17 @@ export class DeploymentsService implements OnModuleInit {
       throw new ForbiddenException('Not authorized to cancel this deployment');
     }
 
-    if (['READY', 'ERROR', 'CANCELLED'].includes(deployment.status)) {
-      return {
-        success: false,
-        message: `Deployment is already ${deployment.status.toLowerCase()}`,
-      };
+    if (
+      ['READY', 'ERROR', 'FAILED', 'CANCELLED', 'STOPPED'].includes(
+        deployment.status,
+      )
+    ) {
+      // Not a 200 with success:false — clients that only check the HTTP
+      // status would report "cancellation requested" for a deployment
+      // that already finished.
+      throw new ConflictException(
+        `Deployment is already ${deployment.status.toLowerCase()} and cannot be cancelled.`,
+      );
     }
 
     // Try to remove from BullMQ queue if pending
@@ -298,6 +684,43 @@ export class DeploymentsService implements OnModuleInit {
       message: 'Deployment cancelled successfully',
       deployment: updated,
     };
+  }
+
+  /**
+   * Cancel every QUEUED/BUILDING deployment of a project. Stop/archive
+   * must call this: otherwise a queued build picked up afterwards (or a
+   * running build finishing) revives a project the user just stopped.
+   * The build worker polls deployment status and aborts on CANCELLED.
+   */
+  async cancelActiveDeployments(
+    projectId: string,
+    reason: string,
+  ): Promise<number> {
+    const active = await this.prisma.deployment.findMany({
+      where: { projectId, status: { in: ['QUEUED', 'BUILDING'] } },
+      select: { id: true, buildLogs: true },
+    });
+    for (const dep of active) {
+      try {
+        const job = await this.buildsQueue.getJob(dep.id);
+        if (job) await job.remove();
+      } catch (err: any) {
+        this.logger.warn(
+          `Could not remove queued job for deployment ${dep.id}: ${err.message}`,
+        );
+      }
+      await this.prisma.deployment
+        .update({
+          where: { id: dep.id },
+          data: {
+            status: 'CANCELLED',
+            buildLogs: `${dep.buildLogs || ''}\n[CANCELLED] ${reason}\n`,
+          },
+        })
+        .catch(() => {});
+      this.gateway.emitStatus(dep.id, 'CANCELLED');
+    }
+    return active.length;
   }
 
   /**
@@ -463,6 +886,28 @@ export class DeploymentsService implements OnModuleInit {
     for (const tag of Array.from(previewTags).slice(1)) {
       await this.appRunner.teardownPreview(projectName, tag, [], []);
     }
+    // Rows must stop claiming READY + a live URL once their containers
+    // and routes are gone (stop/archive/delete all funnel through here).
+    for (const dep of activePreviews) {
+      if (['QUEUED', 'BUILDING', 'READY'].includes(dep.status)) {
+        await this.prisma.deployment
+          .update({
+            where: { id: dep.id },
+            data: {
+              status: dep.status === 'READY' ? 'STOPPED' : 'CANCELLED',
+              containerId: null,
+              containerIds: [],
+              url: null,
+            },
+          })
+          .catch(() => {});
+        this.gateway.emitStatus(
+          dep.id,
+          dep.status === 'READY' ? 'STOPPED' : 'CANCELLED',
+        );
+      }
+    }
+    return activePreviews.length;
   }
 
   async deployFromArchive(
@@ -493,18 +938,17 @@ export class DeploymentsService implements OnModuleInit {
         'Project is archived. Unarchive it before deploying an archive.',
       );
     }
+    if (project.status === 'STOPPED') {
+      throw new BadRequestException(
+        'Project is stopped. Start it before deploying an archive.',
+      );
+    }
 
     const { archiveKey } = this.archive.saveValidatedArchive(projectId, file);
-    await this.prisma.project.update({
-      where: { id: projectId },
-      data: {
-        sourceType: 'ARCHIVE',
-        archiveKey,
-        status: 'ACTIVE',
-      },
-    });
-
-    return this.triggerDeployment(
+    // Trigger first: mutating the project (source/status) before the
+    // deployment is accepted left a stopped/failed project marked ACTIVE
+    // with a new source when the trigger was rejected (quota/conflict).
+    const deployment = await this.triggerDeployment(
       projectId,
       {
         branch: project.branch || 'archive',
@@ -515,7 +959,19 @@ export class DeploymentsService implements OnModuleInit {
         environment: 'PRODUCTION',
       },
       organizationId,
+      userId,
     );
+    await this.prisma.project
+      .update({
+        where: { id: projectId },
+        data: { sourceType: 'ARCHIVE', archiveKey },
+      })
+      .catch((err: any) =>
+        this.logger.warn(
+          `Archive deployment ${deployment.id} queued but project source update failed: ${err?.message || err}`,
+        ),
+      );
+    return deployment;
   }
 
   async redeploy(
@@ -549,6 +1005,7 @@ export class DeploymentsService implements OnModuleInit {
         prNumber: deployment.prNumber || undefined,
       },
       organizationId,
+      userId,
     );
   }
 
@@ -620,6 +1077,28 @@ export class DeploymentsService implements OnModuleInit {
         'This project is archived and cannot receive deployments or rollbacks. Unarchive it first.',
       );
     }
+    if (targetDeployment.project.status === 'STOPPED') {
+      throw new BadRequestException(
+        'This project is stopped. Start it before rolling back.',
+      );
+    }
+    // Rollback is a production operation on a version that actually ran.
+    // The console only offers it for older READY production deployments;
+    // enforce the same here so the API cannot "roll back" to a preview
+    // or a failed build.
+    if (
+      (targetDeployment.environment || 'PRODUCTION').toUpperCase() !==
+      'PRODUCTION'
+    ) {
+      throw new BadRequestException(
+        'Only production deployments can be rolled back to. Redeploy the preview instead.',
+      );
+    }
+    if (targetDeployment.status !== 'READY') {
+      throw new BadRequestException(
+        `Cannot roll back to a deployment that is ${String(targetDeployment.status).toLowerCase()}; only a deployment that reached READY can be restored.`,
+      );
+    }
 
     if (targetDeployment.imageName) {
       const targetEnv = (
@@ -634,6 +1113,22 @@ export class DeploymentsService implements OnModuleInit {
       )
         ? decryptedProject.secretValues
         : [];
+      // The image-swap path bypasses triggerDeployment's one-active-build
+      // guard; a rollback racing a production build would fight over the
+      // same route/containers.
+      const activeBuilds = await this.prisma.deployment.count({
+        where: {
+          projectId: targetDeployment.projectId,
+          environment: 'PRODUCTION',
+          status: { in: ['QUEUED', 'BUILDING'] },
+        },
+      });
+      if (activeBuilds >= 1) {
+        throw new ConflictException(
+          'A production deployment is already queued or building. Wait for it to finish or cancel it before rolling back.',
+        );
+      }
+      const rollbackStartedAt = Date.now();
       let logs = `[ROLLBACK] Rolling back '${targetDeployment.project.name}' to immutable image '${targetDeployment.imageName}'...\n`;
       const rbDeployment = await this.prisma.deployment.create({
         data: {
@@ -678,6 +1173,10 @@ export class DeploymentsService implements OnModuleInit {
           where: { id: rbDeployment.id },
           data: {
             status: 'READY',
+            duration: Math.max(
+              1,
+              Math.round((Date.now() - rollbackStartedAt) / 1000),
+            ),
             url: result.url,
             containerId: result.containerId,
             containerIds: finalContainerIds,
@@ -705,7 +1204,10 @@ export class DeploymentsService implements OnModuleInit {
         });
         return updated;
       } catch (err: any) {
-        const safeErr = redactSecrets(err?.message || String(err), projectSecrets);
+        const safeErr = redactSecrets(
+          err?.message || String(err),
+          projectSecrets,
+        );
         logs += `[ERROR] Rollback failed: ${safeErr}\n`;
         const failureReason = this.extractFailureReason(logs, safeErr);
         await this.prisma.deployment.update({
@@ -717,12 +1219,134 @@ export class DeploymentsService implements OnModuleInit {
       }
     }
 
-    return this.triggerDeployment(targetDeployment.projectId, {
-      branch: targetDeployment.branch || 'main',
-      commitHash: targetDeployment.commitHash || undefined,
-      commitMessage: `Rollback to deployment ${targetDeployment.commitHash || targetDeployment.id.substring(0, 8)}`,
-      environment: (targetDeployment.environment as any) || 'PRODUCTION',
+    return this.triggerDeployment(
+      targetDeployment.projectId,
+      {
+        branch: targetDeployment.branch || 'main',
+        commitHash: targetDeployment.commitHash || undefined,
+        archiveKey: targetDeployment.archiveKey || undefined,
+        commitMessage: `Rollback to deployment ${targetDeployment.commitHash || targetDeployment.id.substring(0, 8)}`,
+        environment: (targetDeployment.environment as any) || 'PRODUCTION',
+      },
+      organizationId,
+      userId,
+    );
+  }
+
+  async deployImageTag(
+    userId: string,
+    projectId: string,
+    imageTag: string,
+    organizationId?: string,
+  ) {
+    const project = await this.prisma.project.findUnique({
+      where: { id: projectId },
+      include: {
+        envVars: true,
+        domains: { where: { verified: true } },
+      },
     });
+    if (!project) {
+      throw new NotFoundException('Project not found');
+    }
+    if (!this.hasProjectAccess(project, userId, organizationId)) {
+      throw new ForbiddenException('Not authorized to deploy this project');
+    }
+    if (project.archivedAt || project.status === 'ARCHIVED') {
+      throw new BadRequestException(
+        'This project is archived and cannot receive deployments. Unarchive it first.',
+      );
+    }
+    if (project.status === 'STOPPED') {
+      throw new BadRequestException(
+        'This project is stopped. Start it before deploying an image.',
+      );
+    }
+    const tag = validateUserImageReference(imageTag).reference;
+
+    let logs = `[IMAGE] Deploying prebuilt image '${tag}'...\n`;
+    const deployment = await this.prisma.deployment.create({
+      data: {
+        projectId: project.id,
+        status: 'BUILDING',
+        branch: project.branch || 'main',
+        commitMessage: `Deploy image ${tag}`,
+        environment: 'PRODUCTION',
+        imageName: tag,
+        buildLogs: logs,
+      },
+    });
+    const append = (msg: string) => {
+      const clean = redactSecrets(msg);
+      logs += `${clean}\n`;
+      if (logs.length > MAX_BUILD_LOG_CHARS) {
+        logs = logs.slice(-MAX_BUILD_LOG_CHARS);
+      }
+      this.gateway.emitLog(deployment.id, clean);
+    };
+
+    try {
+      await this.appRunner.pullImage(tag, append);
+      const decryptedProject = this.resolveProjectWithDecryptedEnv(
+        project,
+        'PRODUCTION',
+      );
+      await this.databasesService?.ensureAttachedDatabasesReadyAndConnected(
+        project.id,
+        decryptedProject.envVars,
+        append,
+      );
+      const result = await this.appRunner.rollbackToImage(
+        decryptedProject,
+        tag,
+        append,
+      );
+      const finalContainerIds =
+        Array.isArray(result.containerIds) && result.containerIds.length > 0
+          ? result.containerIds
+          : result.containerId
+            ? [result.containerId]
+            : [];
+      const updated = await this.prisma.deployment.update({
+        where: { id: deployment.id },
+        data: {
+          status: 'READY',
+          url: result.url,
+          containerId: result.containerId,
+          containerIds: finalContainerIds,
+          replicas: Math.max(1, finalContainerIds.length),
+          imageName: tag,
+          buildLogs: logs,
+        },
+      });
+      await this.prisma.project.update({
+        where: { id: project.id },
+        data: {
+          containerId: result.containerId,
+          containerIds: finalContainerIds,
+        },
+      });
+      this.gateway.emitStatus(deployment.id, 'READY', result.url);
+      void this.activity?.recordAudit({
+        organizationId: project.organizationId,
+        actorUserId: userId,
+        category: 'deploy',
+        action: 'DEPLOYMENT_IMAGE_READY',
+        title: `Deployed image ${tag} to ${project.name}`,
+        subtitle: `Image ${tag} is live`,
+      });
+      return updated;
+    } catch (err: any) {
+      const errMessage = err?.message || String(err);
+      logs += `[ERROR] Image deploy failed: ${errMessage}\n`;
+      const failureReason = this.extractFailureReason(logs, errMessage);
+      await this.prisma.deployment.update({
+        where: { id: deployment.id },
+        data: { status: 'ERROR', buildLogs: logs, failureReason },
+      });
+      this.gateway.emitStatus(deployment.id, 'ERROR');
+      throw new Error(failureReason);
+    }
   }
 
   async restart(userId: string, deploymentId: string, organizationId?: string) {
@@ -739,12 +1363,19 @@ export class DeploymentsService implements OnModuleInit {
       throw new ForbiddenException('Not authorized to restart this deployment');
     }
 
-    return this.triggerDeployment(deployment.projectId, {
-      branch: deployment.branch || 'main',
-      commitHash: deployment.commitHash || undefined,
-      commitMessage: `Restart deployment (${deployment.commitHash || deployment.id.substring(0, 8)})`,
-      environment: (deployment.environment as any) || 'PRODUCTION',
-    });
+    return this.triggerDeployment(
+      deployment.projectId,
+      {
+        branch: deployment.branch || 'main',
+        commitHash: deployment.commitHash || undefined,
+        archiveKey: deployment.archiveKey || undefined,
+        commitMessage: `Restart deployment (${deployment.commitHash || deployment.id.substring(0, 8)})`,
+        environment: (deployment.environment as any) || 'PRODUCTION',
+        prNumber: deployment.prNumber || undefined,
+      },
+      organizationId,
+      userId,
+    );
   }
 
   async listAll(
@@ -902,17 +1533,25 @@ export class DeploymentsService implements OnModuleInit {
     branch: string,
     gitToken?: string | null,
     externalSignal?: AbortSignal,
+    attemptInfo?: { attempt: number; maxAttempts: number },
   ) {
     const initialCheck = await this.prisma.deployment.findUnique({
       where: { id: deploymentId },
     });
 
-    if (!initialCheck || initialCheck.status === 'CANCELLED') {
+    if (
+      !initialCheck ||
+      ['CANCELLED', 'FAILED', 'READY', 'STOPPED'].includes(initialCheck.status)
+    ) {
+      // FAILED = reaper/timeout terminal state; a queued job that fires
+      // late must not resurrect it. ERROR is retryable (BullMQ attempts).
       this.logger.log(
-        `Deployment ${deploymentId} was cancelled or deleted before execution.`,
+        `Deployment ${deploymentId} is ${initialCheck?.status || 'deleted'}; not executing.`,
       );
       return;
     }
+    const attempt = attemptInfo?.attempt ?? 1;
+    const maxAttempts = attemptInfo?.maxAttempts ?? 1;
 
     const project = await this.prisma.project.findUnique({
       where: { id: projectId },
@@ -925,11 +1564,67 @@ export class DeploymentsService implements OnModuleInit {
       },
     });
 
-    if (!project) {
+    if (!project || initialCheck.projectId !== projectId) {
       this.logger.warn(
         `Project ${projectId} deleted before build ${deploymentId} ran`,
       );
+      await this.prisma.deployment
+        .update({
+          where: { id: deploymentId },
+          data: {
+            status: 'FAILED',
+            failureReason: 'Project was deleted before the build ran.',
+          },
+        })
+        .catch(() => {});
       return;
+    }
+    // Stop/archive cancel active deployments, but a job can still be
+    // picked up in the gap (or queued by a path that raced the stop).
+    // Never revive a stopped/archived project from the queue.
+    if (
+      project.archivedAt ||
+      project.status === 'ARCHIVED' ||
+      project.status === 'STOPPED'
+    ) {
+      const reason =
+        project.status === 'STOPPED'
+          ? 'Project was stopped before the build ran.'
+          : 'Project was archived before the build ran.';
+      await this.prisma.deployment
+        .update({
+          where: { id: deploymentId },
+          data: {
+            status: 'CANCELLED',
+            failureReason: reason,
+            buildLogs: `${initialCheck.buildLogs || ''}[CANCELLED] ${reason}\n`,
+          },
+        })
+        .catch(() => {});
+      this.gateway.emitStatus(deploymentId, 'CANCELLED');
+      return;
+    }
+    if (!gitToken) {
+      const owner = await this.prisma.project
+        .findUnique({
+          where: { id: projectId },
+          select: {
+            owner: {
+              select: {
+                accounts: {
+                  select: { provider: true, accessToken: true },
+                },
+              },
+            },
+          },
+        })
+        .catch(() => null);
+      const githubAccount = (owner as any)?.owner?.accounts?.find(
+        (a: any) => a.provider?.toUpperCase() === 'GITHUB',
+      );
+      if (githubAccount?.accessToken) {
+        gitToken = this.encryption.decrypt(githubAccount.accessToken);
+      }
     }
 
     // Filter environment variables by deployment environment (PRODUCTION or PREVIEW)
@@ -954,10 +1649,30 @@ export class DeploymentsService implements OnModuleInit {
       `[INFO] Resource limits: ${project.cpuLimit} vCPU / ${project.memoryLimitMb} MB RAM\n` +
       `[INFO] Environment variables loaded: ${decryptedProject.envVars.length} (scoped for ${targetEnv})\n`;
 
+    // Exact-value redaction: a build step echoing one of the project's own
+    // secrets (printenv, a failing migration printing DATABASE_URL, ...)
+    // must not persist it in build logs. Pattern redaction alone misses
+    // arbitrary secret formats.
+    const secretValues = (decryptedProject.envVars || [])
+      .map((v: any) => String(v.value || ''))
+      .filter((v: string) => v.length >= 8);
+    if (gitToken && gitToken.length >= 8) secretValues.push(gitToken);
+    const scrub = (text: string) => {
+      let out = redactSecrets(text);
+      for (const secret of secretValues) {
+        if (out.includes(secret)) out = out.split(secret).join('***');
+      }
+      return out;
+    };
     const appendLog = (msg: string) => {
       const timestamp = new Date().toISOString().substring(11, 19);
-      const formatted = `[${timestamp}] ${redactSecrets(msg, projectSecrets)}`;
+      const formatted = `[${timestamp}] ${redactSecrets(scrub(msg), projectSecrets)}`;
       accumulatedLogs += formatted + '\n';
+      if (accumulatedLogs.length > MAX_BUILD_LOG_CHARS) {
+        accumulatedLogs =
+          '[... earlier build output truncated ...]\n' +
+          accumulatedLogs.slice(-MAX_BUILD_LOG_CHARS);
+      }
       this.gateway.emitLog(deploymentId, formatted);
     };
 
@@ -1018,6 +1733,18 @@ export class DeploymentsService implements OnModuleInit {
         },
         10 * 60 * 1000,
       );
+      // Cancellation must interrupt a running build, not just be noticed
+      // after it finishes and has already swapped traffic.
+      const cancelPoll = setInterval(async () => {
+        try {
+          const row = await this.prisma.deployment.findUnique({
+            where: { id: deploymentId },
+            select: { status: true },
+          });
+          if (row?.status === 'CANCELLED') buildAbortController.abort();
+        } catch {}
+      }, 2000);
+      cancelPoll.unref?.();
 
       let result;
       try {
@@ -1047,6 +1774,7 @@ export class DeploymentsService implements OnModuleInit {
         );
       } finally {
         clearTimeout(buildTimeout);
+        clearInterval(cancelPoll);
         externalSignal?.removeEventListener('abort', onExternalAbort);
       }
 
@@ -1056,6 +1784,11 @@ export class DeploymentsService implements OnModuleInit {
         select: { status: true },
       });
       if (finalCheck?.status === 'CANCELLED') {
+        // The new containers are up but the user cancelled: remove them
+        // instead of leaving unrecorded containers serving traffic.
+        for (const cid of result.containerIds || [result.containerId]) {
+          if (cid) await this.appRunner.stopContainer(cid).catch(() => {});
+        }
         throw new Error('DEPLOYMENT_CANCELLED');
       }
 
@@ -1122,6 +1855,17 @@ export class DeploymentsService implements OnModuleInit {
       }
 
       this.gateway.emitStatus(deploymentId, 'READY', result.url);
+      void this.reportToGithub({
+        project,
+        deploymentId,
+        commitHash: initialCheck.commitHash,
+        prNumber: initialCheck.prNumber,
+        environment: targetEnv,
+        token: gitToken,
+        state: 'success',
+        description: `${targetEnv === 'PREVIEW' ? 'Preview' : 'Production'} deployment ready`,
+        previewUrl: result.url,
+      });
       void this.activity?.notifyWebhook(
         project.organizationId,
         'deployment.ready',
@@ -1136,7 +1880,13 @@ export class DeploymentsService implements OnModuleInit {
     } catch (err: any) {
       const duration = Math.max(1, Math.round((Date.now() - startTime) / 1000));
 
-      if (err.message === 'DEPLOYMENT_CANCELLED') {
+      const statusRow = await this.prisma.deployment
+        .findUnique({ where: { id: deploymentId }, select: { status: true } })
+        .catch(() => null);
+      if (
+        err.message === 'DEPLOYMENT_CANCELLED' ||
+        statusRow?.status === 'CANCELLED'
+      ) {
         appendLog(`[CANCELLED] Deployment aborted by user request.`);
         await this.prisma.deployment.update({
           where: { id: deploymentId },
@@ -1152,22 +1902,56 @@ export class DeploymentsService implements OnModuleInit {
 
       const safeErr = redactSecrets(err?.message || err, projectSecrets);
       appendLog(`[ERROR] Deployment failed: ${safeErr}`);
-      const failureReason = this.extractFailureReason(
-        accumulatedLogs,
-        safeErr,
-      );
+      const failureReason = this.extractFailureReason(accumulatedLogs, safeErr);
 
+      const willRetry = attempt < maxAttempts;
+      if (willRetry) {
+        appendLog(
+          `[RETRY] Attempt ${attempt}/${maxAttempts} failed; BullMQ will retry with backoff.`,
+        );
+      }
       await this.prisma.deployment.update({
         where: { id: deploymentId },
         data: {
-          status: 'ERROR',
+          status: willRetry ? 'QUEUED' : 'ERROR',
           duration,
           buildLogs: accumulatedLogs,
           failureReason,
         },
       });
 
-      this.gateway.emitStatus(deploymentId, 'ERROR');
+      this.gateway.emitStatus(deploymentId, willRetry ? 'QUEUED' : 'ERROR');
+      if (!willRetry) {
+        void this.reportToGithub({
+          project,
+          deploymentId,
+          commitHash: initialCheck.commitHash,
+          prNumber: initialCheck.prNumber,
+          environment: targetEnv,
+          token: gitToken,
+          state: 'failure',
+          description: `${targetEnv === 'PREVIEW' ? 'Preview' : 'Production'} deployment failed`,
+        });
+      }
+      if (!willRetry && this.email) {
+        // Deploy-failed email to the project owner; delivery failure is
+        // logged in email_deliveries and never masks the deploy error.
+        void (async () => {
+          const owner = await (this.prisma.user as any)
+            ?.findUnique?.({
+              where: { id: (project as any).ownerId },
+              select: { email: true },
+            })
+            ?.catch?.(() => null);
+          if (owner?.email) {
+            await this.email!.sendDeployFailedEmail(
+              owner.email,
+              project.name,
+              failureReason,
+            );
+          }
+        })().catch(() => undefined);
+      }
       void this.activity?.notifyWebhook(
         project.organizationId,
         'deployment.failed',
@@ -1183,8 +1967,68 @@ export class DeploymentsService implements OnModuleInit {
         `Deployment ${deploymentId} failed for project '${project.name}': ${err.message}`,
         err.stack,
       );
+      if (attempt < maxAttempts) {
+        // Rethrow so BullMQ's retry policy actually engages; swallowing
+        // the error here made `attempts: 3` dead configuration.
+        throw err;
+      }
     } finally {
       clearInterval(flushInterval);
+    }
+  }
+
+  /**
+   * Best-effort GitHub commit-status / PR-comment link-back using the
+   * project owner's OAuth token. Never throws and never blocks a deploy:
+   * no linked GitHub, a revoked token, or a GitHub outage simply means no
+   * link-back (the console remains the source of truth).
+   */
+  private async reportToGithub(input: {
+    project: { id: string; name: string; repositoryUrl?: string | null };
+    deploymentId: string;
+    commitHash?: string | null;
+    prNumber?: number | null;
+    environment: string;
+    token?: string | null;
+    state: 'pending' | 'success' | 'failure';
+    description: string;
+    previewUrl?: string | null;
+  }): Promise<void> {
+    try {
+      const repoFullName = parseRepoFullNameFromUrl(
+        input.project.repositoryUrl,
+      );
+      if (!repoFullName || !input.commitHash || !input.token) return;
+      const protection =
+        input.environment === 'PREVIEW'
+          ? await this.protection.getConfig(input.project.id).catch(() => null)
+          : null;
+      const result = await reportDeploymentToGithub({
+        token: input.token,
+        target: {
+          repoFullName,
+          commitSha: input.commitHash,
+          environment:
+            input.environment === 'PREVIEW' ? 'PREVIEW' : 'PRODUCTION',
+          prNumber: input.prNumber,
+          projectId: input.project.id,
+          projectName: input.project.name,
+        },
+        state: input.state,
+        description: input.description,
+        targetUrl: consoleDeploymentUrl(input.project.id, input.deploymentId),
+        previewUrl: input.previewUrl,
+        protectedPreview: Boolean(protection?.enabled),
+      });
+      if (!result.statusPosted && !result.commentPosted) {
+        this.logger.warn(
+          `GitHub link-back not posted for deployment ${input.deploymentId} (token missing/revoked or GitHub unreachable).`,
+        );
+      }
+    } catch (err: any) {
+      this.logger.warn(
+        `GitHub link-back failed for deployment ${input.deploymentId}: ${err?.message || err}`,
+      );
     }
   }
 

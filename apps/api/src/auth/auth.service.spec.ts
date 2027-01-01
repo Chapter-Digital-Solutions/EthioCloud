@@ -89,10 +89,21 @@ describe('AuthService', () => {
           return Promise.resolve(row);
         }),
         findFirst: jest.fn(({ where }) => {
+          const candidates = Array.isArray(where.token?.in)
+            ? where.token.in
+            : [where.token];
           const found = verificationTokens.find(
-            (t) => t.email === where.email && t.token === where.token,
+            (t) =>
+              (!where.email || t.email === where.email) &&
+              candidates.includes(t.token),
           );
           return Promise.resolve(found || null);
+        }),
+        delete: jest.fn(({ where }) => {
+          verificationTokens = verificationTokens.filter(
+            (t) => t.id !== where.id && t.token !== where.token,
+          );
+          return Promise.resolve({ id: where.id });
         }),
       },
       user: {
@@ -108,6 +119,15 @@ describe('AuthService', () => {
             : usersByEmail[where.email];
           if (u) Object.assign(u, data);
           return Promise.resolve(u);
+        }),
+        updateMany: jest.fn(({ where, data }) => {
+          const u = Object.values(usersByEmail).find((x) => x.id === where.id);
+          const needed = where.twoFactorBackupCodes?.has;
+          if (!u || (needed && !u.twoFactorBackupCodes?.includes(needed))) {
+            return Promise.resolve({ count: 0 });
+          }
+          Object.assign(u, data);
+          return Promise.resolve({ count: 1 });
         }),
         delete: jest.fn(({ where }) => {
           const entry = Object.entries(usersByEmail).find(
@@ -178,12 +198,18 @@ describe('AuthService', () => {
           return Promise.resolve(row);
         }),
         updateMany: jest.fn(({ where, data }) => {
+          let count = 0;
           Object.values(refreshTokensByHash).forEach((r) => {
-            if (r.tokenHash === where.tokenHash || r.userId === where.userId) {
+            const matches =
+              (where.id && r.id === where.id && !r.revokedAt) ||
+              (where.tokenHash && r.tokenHash === where.tokenHash) ||
+              (where.userId && r.userId === where.userId);
+            if (matches) {
               Object.assign(r, data);
+              count += 1;
             }
           });
-          return Promise.resolve({ count: 1 });
+          return Promise.resolve({ count });
         }),
         deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
@@ -232,14 +258,16 @@ describe('AuthService', () => {
       email: 'abebe@semay.et',
       password: 'StrongPassword123!',
     });
-    const otp = verificationTokens[0].token;
+    // OTP is hashed at rest; the plaintext only exists in the sent email.
+    expect(verificationTokens[0].token).toMatch(/^[0-9a-f]{64}$/);
+    const otp = emailServiceMock.sendVerificationEmail.mock.calls[0][1];
 
-    const session = await service.verifyOtp('abebe@semay.et', otp);
+    const session: any = await service.verifyOtp('abebe@semay.et', otp);
     expect(session.access_token).toBe('jwt-user-1');
     expect(session.refresh_token).toBeTruthy();
 
     // Login with valid credentials
-    const loginSession = await service.login({
+    const loginSession: any = await service.login({
       email: 'abebe@semay.et',
       password: 'StrongPassword123!',
     });
@@ -343,7 +371,12 @@ describe('AuthService', () => {
         ],
       },
     ]);
-    await expect(service.deleteAccount(user.id)).rejects.toThrow(
+    await expect(
+      service.deleteAccount(user.id, {
+        confirm: 'DELETE',
+        password: 'StrongPassword123!',
+      }),
+    ).rejects.toThrow(
       BadRequestException,
     );
     expect(prismaMock.user.delete).not.toHaveBeenCalled();
@@ -367,7 +400,10 @@ describe('AuthService', () => {
       },
     ]);
 
-    const res = await service.deleteAccount(user.id);
+    const res = await service.deleteAccount(user.id, {
+      confirm: 'DELETE',
+      password: 'StrongPassword123!',
+    });
     expect(res).toEqual({ message: 'Account deleted successfully.' });
     expect(prismaMock.organization.update).toHaveBeenCalledWith({
       where: { id: 'org-coowned' },

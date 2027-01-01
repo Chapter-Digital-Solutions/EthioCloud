@@ -50,6 +50,13 @@ export class OrgRoleGuard implements CanActivate {
     }
 
     if (skipOrgContext && (!requiredRoles || requiredRoles.length === 0)) {
+      // Org-context-free routes (list/create org, accept invite) are
+      // interactive-session only; API keys must never reach them.
+      if (req.user?.apiKeyId) {
+        throw new ForbiddenException(
+          'API keys are not permitted to access this endpoint.',
+        );
+      }
       return true;
     }
 
@@ -139,6 +146,9 @@ export class OrgRoleGuard implements CanActivate {
       }
     }
 
+    if (!['OWNER', 'DEVELOPER', 'VIEWER'].includes(membership.role)) {
+      throw new ForbiddenException('Invalid organization role.');
+    }
     req.organizationId = membership.organizationId;
     req.orgRole = membership.role as OrgRole;
 
@@ -152,8 +162,14 @@ export class OrgRoleGuard implements CanActivate {
     if (!req.user?.apiKeyId && !isLeaveOrgRoute) {
       const orgPolicy = await this.prisma.organization?.findUnique({
         where: { id: membership.organizationId },
-        select: { require2fa: true },
+        select: { require2fa: true, suspendedAt: true, suspendReason: true },
       });
+      const method = String(req.method || 'GET').toUpperCase();
+      if ((orgPolicy as any)?.suspendedAt && method !== 'GET' && method !== 'HEAD') {
+        throw new ForbiddenException(
+          `This workspace is suspended by the platform administrator${(orgPolicy as any).suspendReason ? `: ${(orgPolicy as any).suspendReason}` : ''}. Contact support to appeal.`,
+        );
+      }
       if (orgPolicy?.require2fa) {
         const memberUser = await this.prisma.user?.findUnique({
           where: { id: userId },

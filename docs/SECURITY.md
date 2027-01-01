@@ -25,3 +25,31 @@ Every user application container is launched with:
 ### 2.3 Off-Server Backups
 - `PlatformBackupService` runs daily `pg_dump` snapshots into MinIO (`semay-platform-backups`).
 - **Recommendation:** Configure a weekly `rclone sync` or S3 replication cron job to copy `semay-platform-backups` off the VPS to external object storage (e.g., Cloudflare R2 / Backblaze B2) so a host disk failure does not destroy backups.
+
+## 3. Product-level hardening (2026-12-31 sprint)
+
+- **Execution:** argv-only process spawning in deploy/platform paths (no
+  `shell:true` with user input); branch/repo-URL/image allowlists; https-only
+  repos, no embedded credentials; archive zip-slip/symlink/size guards;
+  escaping-symlink scan of cloned workspaces.
+- **Tenant isolation:** ownership checks on every endpoint and log stream;
+  cross-tenant IDs return 404; VIEWER cannot read secrets, DB credentials,
+  logs, audit logs, or API keys; member removal revokes their API keys.
+- **Auth:** 2FA enforced at password/OAuth/OTP login, TOTP step replay
+  protection, hashed single-use backup codes, hashed OTP/reset/invite
+  tokens, refresh rotation/revocation, no account enumeration, production
+  boot fails on weak/missing JWT/encryption secrets or email provider.
+- **Billing:** sandbox/test keys can never unlock paid plans in production;
+  webhooks verify signature + amount + currency + provider and are
+  idempotent; Birr Spend Guard hard cap (see README).
+- **Containers:** per-project networks, build network + CPU/mem/ulimit caps,
+  non-root, cap-drop, read-only rootfs where feasible, tenant ports bound to
+  the project-network gateway (not 0.0.0.0), crash-loop cap, log rotation.
+  Pods: official-image allowlist, no outbound network by default.
+- **Prod compose:** only 80/443 public; required secrets (no defaults);
+  pinned images; Chainguard MinIO digest must be pinned after first pull.
+- **Backups:** sha256-verified platform DB backups, pre-restore safety
+  snapshot, single-transaction restore. Still copy backups off-host.
+- Residual risks: docker.sock in API container (see 2.1), bridge-to-bridge
+  traffic needs host firewall rules (2.2), DNS-rebinding TOCTOU mitigated
+  but not IP-pinned, volume size is a declared quota not a hard disk cap.

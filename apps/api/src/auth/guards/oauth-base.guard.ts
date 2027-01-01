@@ -9,7 +9,13 @@ export function sanitizeNextPath(
   fallback = '/settings',
 ): string {
   const val = Array.isArray(raw) ? raw[0] : raw;
-  if (typeof val === 'string' && val.startsWith('/') && !val.startsWith('//')) {
+  if (
+    typeof val === 'string' &&
+    val.startsWith('/') &&
+    !val.startsWith('//') &&
+    !val.includes('\\') &&
+    !/[\u0000-\u001f\u007f]/.test(val)
+  ) {
     return val;
   }
   return fallback;
@@ -59,7 +65,10 @@ export function createOAuthGuard(strategy: 'github' | 'google') {
 
           try {
             const payload = this.jwtService.verify(accessToken);
-            if (!payload?.sub) {
+            if (
+              !payload?.sub ||
+              (payload.purpose && payload.purpose !== 'access')
+            ) {
               res.redirect(
                 `${frontendUrl}/login?next=${encodeURIComponent(safeNext)}`,
               );

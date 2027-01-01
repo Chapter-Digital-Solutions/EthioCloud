@@ -1,14 +1,16 @@
-version: '3.8'
+# Semay local development stack. Everything binds to loopback only.
+# Dev credentials below are for local use only — production uses
+# docker-compose.prod.yml, which requires real secrets from the env.
 
 services:
   postgres:
-    image: postgres:15-alpine
+    image: postgres:15.8-alpine
     environment:
       POSTGRES_USER: ethiocloud
       POSTGRES_PASSWORD: password
       POSTGRES_DB: ethiocloud_db
-      POSTGRES_HOST_AUTH_METHOD: md5
-      POSTGRES_INITDB_ARGS: "--auth-host=md5"
+      POSTGRES_HOST_AUTH_METHOD: scram-sha-256
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
     ports:
       - "127.0.0.1:5433:5432"
     volumes:
@@ -16,35 +18,46 @@ services:
     restart: unless-stopped
 
   redis:
-    image: redis:7-alpine
+    image: redis:7.4-alpine
     ports:
       - "127.0.0.1:6381:6379"
     volumes:
       - redis_data:/data
     restart: unless-stopped
 
+  # Chainguard MinIO runs as UID 65532; fix fresh-volume ownership first.
+  # (The old minio/minio image was removed from Docker Hub in Sep 2026.)
+  minio-init:
+    image: alpine:3.21
+    command: ["sh", "-c", "chown -R 65532:65532 /data"]
+    volumes:
+      - minio_data:/data
+
   minio:
-    image: minio/minio:latest
+    image: cgr.dev/chainguard/minio:latest
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: admin
       MINIO_ROOT_PASSWORD: password
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
     volumes:
       - minio_data:/data
+    depends_on:
+      minio-init:
+        condition: service_completed_successfully
     restart: unless-stopped
 
   caddy:
     build:
       context: ./infra/caddy
       dockerfile: Dockerfile
-    image: semay-caddy-cloudflare:latest
+    image: semay-caddy-cloudflare:2.8
     command: caddy run --resume
     ports:
-      - "8080:80"
-      - "8443:443"
+      - "127.0.0.1:8080:80"
+      - "127.0.0.1:8443:443"
       - "127.0.0.1:2019:2019"
     environment:
       CADDY_ADMIN: "0.0.0.0:2019"

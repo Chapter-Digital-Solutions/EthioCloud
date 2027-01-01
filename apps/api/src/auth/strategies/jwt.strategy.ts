@@ -23,6 +23,14 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
   }
 
   async validate(payload: any) {
+    // Purpose-scoped JWTs (2FA login challenge, OAuth link intent) are signed
+    // with the same secret but must NEVER authenticate API requests.
+    if (payload?.purpose && payload.purpose !== 'access') {
+      throw new UnauthorizedException('Invalid token purpose.');
+    }
+    if (!payload?.sub) {
+      throw new UnauthorizedException();
+    }
     const user = await this.usersService.user({ id: payload.sub });
     if (!user || user.status !== 'ACTIVE') {
       throw new UnauthorizedException();
@@ -41,7 +49,12 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
         throw new UnauthorizedException('Session has been revoked.');
       }
     }
-    const { passwordHash, ...safeUser } = user;
-    return safeUser;
+    const {
+      passwordHash,
+      twoFactorSecret: _twoFactorSecret,
+      twoFactorBackupCodes: _twoFactorBackupCodes,
+      ...safeUser
+    } = user as any;
+    return { ...safeUser, sid: payload?.sid ? String(payload.sid) : undefined };
   }
 }

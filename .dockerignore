@@ -1,0 +1,11 @@
+**/node_modules
+**/.next
+**/.next-dev
+**/dist
+.git
+**/.env
+**/.env.*
+!**/.env.example
+builds
+data
+*.log

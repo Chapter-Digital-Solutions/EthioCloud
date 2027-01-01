@@ -2,6 +2,7 @@ import {
   Controller,
   Post,
   Get,
+  Put,
   Param,
   Body,
   Query,
@@ -10,6 +11,33 @@ import {
   UploadedFile,
   Request,
 } from '@nestjs/common';
+import {
+  IsBoolean,
+  IsOptional,
+  IsString,
+  MaxLength,
+  MinLength,
+} from 'class-validator';
+
+class DeploymentProtectionDto {
+  @IsBoolean()
+  enabled: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  username?: string;
+
+  @IsOptional()
+  @IsString()
+  @MinLength(8)
+  @MaxLength(256)
+  password?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  includeProduction?: boolean;
+}
 import { FileInterceptor } from '@nestjs/platform-express';
 import { DeploymentsService, TriggerDeployDto } from './deployments.service';
 import { MAX_ARCHIVE_UPLOAD_BYTES } from './archive.service';
@@ -51,6 +79,7 @@ export class DeploymentsController {
       projectId,
       dto,
       req.organizationId,
+      req.user.id,
     );
   }
 
@@ -106,9 +135,35 @@ export class DeploymentsController {
   }
 
   @Post(':id/restart')
+  @UseGuards(DeployRateLimitGuard)
   @RequireRole('OWNER', 'DEVELOPER')
   restart(@Request() req: any, @Param('id') id: string) {
     return this.deploymentsService.restart(req.user.id, id, req.organizationId);
+  }
+
+  @Get('project/:projectId/protection')
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  getProtection(@Request() req: any, @Param('projectId') projectId: string) {
+    return this.deploymentsService.getDeploymentProtection(
+      req.user.id,
+      projectId,
+      req.organizationId,
+    );
+  }
+
+  @Put('project/:projectId/protection')
+  @RequireRole('OWNER', 'DEVELOPER')
+  setProtection(
+    @Request() req: any,
+    @Param('projectId') projectId: string,
+    @Body() dto: DeploymentProtectionDto,
+  ) {
+    return this.deploymentsService.setDeploymentProtection(
+      req.user.id,
+      projectId,
+      dto,
+      req.organizationId,
+    );
   }
 
   @Get(':id')

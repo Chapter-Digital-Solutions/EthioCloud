@@ -96,6 +96,8 @@ describe('PlatformService (Workspace Isolation & Hardened Compute)', () => {
         }),
       },
       backgroundWorker: {
+        // assertComputeQuota counts running workers before creating one.
+        count: jest.fn().mockResolvedValue(0),
         create: jest.fn().mockResolvedValue({
           id: 'wrk-123',
           organizationId: 'org-1',

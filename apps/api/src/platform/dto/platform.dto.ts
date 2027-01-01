@@ -1,6 +1,9 @@
 import {
+  ArrayMaxSize,
+  ArrayMinSize,
   IsArray,
   IsBoolean,
+  IsEmail,
   IsIn,
   IsInt,
   IsNotEmpty,
@@ -69,7 +72,9 @@ export class CreateToggleDto {
   rolloutPercent?: number;
 
   @IsArray()
+  @ArrayMaxSize(200)
   @IsString({ each: true })
+  @MaxLength(254, { each: true })
   @IsOptional()
   targetEmails?: string[];
 }
@@ -91,7 +96,9 @@ export class UpdateToggleDto {
   rolloutPercent?: number;
 
   @IsArray()
+  @ArrayMaxSize(200)
   @IsString({ each: true })
+  @MaxLength(254, { each: true })
   @IsOptional()
   targetEmails?: string[];
 }
@@ -100,6 +107,23 @@ export class DiagnoseDeploymentDto {
   @IsString()
   @IsNotEmpty()
   deploymentId: string;
+}
+
+export class CopilotChatDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(2000)
+  message: string;
+
+  @IsString()
+  @IsOptional()
+  @IsIn(['diagnose'])
+  action?: string;
+
+  @IsString()
+  @IsOptional()
+  @MaxLength(100)
+  deploymentId?: string;
 }
 
 export class RunSecurityScanDto {
@@ -111,6 +135,11 @@ export class RunSecurityScanDto {
 export class TestModelRouterDto {
   @IsString()
   @IsOptional()
+  @MaxLength(4000)
+  prompt?: string;
+
+  @IsString()
+  @IsOptional()
   @MaxLength(80)
   provider?: string;
 
@@ -119,14 +148,13 @@ export class TestModelRouterDto {
   @MaxLength(120)
   model?: string;
 
-  @IsString()
-  @IsOptional()
-  @MaxLength(2000)
-  prompt?: string;
-
   @IsBoolean()
   @IsOptional()
   simulateFallback?: boolean;
+
+  @IsBoolean()
+  @IsOptional()
+  forceFailPrimary?: boolean;
 }
 
 export class CreatePodDto {
@@ -227,15 +255,97 @@ export class AttachVolumeDto {
   mountPath?: string;
 }
 
-export class CreatePipelineDto {
+export class ExecPodDto {
   @IsString()
   @IsNotEmpty()
-  @MaxLength(150)
-  name: string;
+  @MaxLength(500)
+  command: string;
+}
+
+export class ExtendPodDto {
+  @IsInt()
+  @Min(1)
+  @Max(1440)
+  minutes: number;
+}
+
+export class CreatePipelineDto {
+  @IsString()
+  @IsOptional()
+  @IsIn(['db_backup', 'app_deploy', 'report_export', 'webhook_dispatch'])
+  jobType?: string;
+
+  @IsString()
+  @IsOptional()
+  @MaxLength(100)
+  databaseId?: string;
+
+  @IsString()
+  @IsOptional()
+  @MaxLength(100)
+  appId?: string;
+
+  @IsString()
+  @IsOptional()
+  @MaxLength(200)
+  imageTag?: string;
+
+  @IsString()
+  @IsOptional()
+  @MaxLength(60)
+  source?: string;
+
+  @IsString()
+  @IsOptional()
+  @IsIn(['csv', 'json', 'pdf'])
+  format?: string;
+
+  @IsString()
+  @IsOptional()
+  @MaxLength(40)
+  dateFrom?: string;
+
+  @IsString()
+  @IsOptional()
+  @MaxLength(40)
+  dateTo?: string;
+
+  @IsString()
+  @IsOptional()
+  @MaxLength(2000)
+  targetUrl?: string;
+
+  @IsString()
+  @IsOptional()
+  @MaxLength(50000)
+  payloadJson?: string;
 
   @IsBoolean()
   @IsOptional()
-  simulateFailStep3?: boolean;
+  notifyByEmail?: boolean;
+
+  @IsEmail()
+  @IsOptional()
+  recipientEmail?: string;
+
+  @IsString()
+  @IsOptional()
+  @MaxLength(500)
+  webhookUrl?: string;
+
+  /** 5-field cron in Africa/Addis_Ababa time, e.g. "0 2 * * *". */
+  @IsString()
+  @IsOptional()
+  @MaxLength(120)
+  scheduleCron?: string;
+}
+
+export class UpdatePipelineScheduleDto {
+  /** Cron expression to set, or null/empty to clear the schedule. */
+  @IsString()
+  @IsOptional()
+  @MaxLength(120)
+  scheduleCron?: string | null;
 }
 
 export class UpsertPrivateLinkDto {
@@ -243,10 +353,11 @@ export class UpsertPrivateLinkDto {
   @IsNotEmpty()
   projectId: string;
 
+  /** Omit to leave unchanged; send "" or null to clear the webhook. */
   @IsString()
   @IsOptional()
-  @MaxLength(120)
-  vpcPeerId?: string;
+  @MaxLength(500)
+  webhookUrl?: string | null;
 }
 
 export class AddMediaDomainDto {
@@ -260,6 +371,18 @@ export class AddMediaDomainDto {
   @Max(8192)
   @IsOptional()
   maxWidth?: number;
+}
+
+export class OptimizeMediaDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(2000)
+  imageUrl: string;
+
+  @IsString()
+  @IsOptional()
+  @MaxLength(10)
+  format?: string;
 }
 
 export class CreateSupportTicketDto {

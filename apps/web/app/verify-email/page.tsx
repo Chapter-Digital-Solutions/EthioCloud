@@ -6,18 +6,9 @@ import axios from "axios";
 import Link from "next/link";
 import { ArrowRight, CheckCircle2, AlertCircle } from "lucide-react";
 import { AuthShell } from "../../components/auth/AuthShell";
-import { OtpCodeInput } from "../../components/auth/AuthPrimitives";
+import { OtpCodeInput, getAuthErrorMessage } from "../../components/auth/AuthPrimitives";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001/api/v1";
-
-function getErrorMessage(err: unknown, fallback: string): string {
-  if (axios.isAxiosError(err)) {
-    const msg = err.response?.data?.message;
-    if (Array.isArray(msg)) return msg.join(", ");
-    if (typeof msg === "string") return msg;
-  }
-  return fallback;
-}
+const API_URL = process.env.NEXT_PUBLIC_API_URL || "/api/v1";
 
 function VerifyEmailContent() {
   const searchParams = useSearchParams();
@@ -33,6 +24,37 @@ function VerifyEmailContent() {
     token || (oauth === "true" && code) ? "loading" : "otp"
   );
   const [errorMsg, setErrorMsg] = useState("");
+  const [resending, setResending] = useState(false);
+  const [cooldown, setCooldown] = useState(0);
+  const [resendMsg, setResendMsg] = useState("");
+
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const t = setTimeout(() => setCooldown((c) => c - 1), 1000);
+    return () => clearTimeout(t);
+  }, [cooldown]);
+
+  const handleResend = async () => {
+    if (cooldown > 0) return;
+    if (!emailInput.trim()) {
+      setErrorMsg("Enter your email above first, then resend the code.");
+      return;
+    }
+    setErrorMsg("");
+    setResendMsg("");
+    setResending(true);
+    try {
+      await axios.post(`${API_URL}/auth/resend-verification`, {
+        email: emailInput.trim(),
+      });
+      setResendMsg("A new 6-digit code has been sent. Check your inbox.");
+      setCooldown(60);
+    } catch (err: unknown) {
+      setErrorMsg(getAuthErrorMessage(err, "Could not resend the code. Please try again."));
+    } finally {
+      setResending(false);
+    }
+  };
   const ranRef = useRef(false);
 
   useEffect(() => {
@@ -81,7 +103,9 @@ function VerifyEmailContent() {
             window.location.href = targetUrl;
           }, 900);
         } else {
-          await axios.get(`${API_URL}/auth/verify?token=${token}`);
+          const verifyParams = new URLSearchParams({ token: token ?? "" });
+          if (initialEmail) verifyParams.set("email", initialEmail);
+          await axios.get(`${API_URL}/auth/verify?${verifyParams.toString()}`);
           setStatus("success");
           setTimeout(() => {
             window.location.href = "/login?verified=true";
@@ -89,7 +113,7 @@ function VerifyEmailContent() {
         }
       } catch (err: unknown) {
         setStatus("error");
-        setErrorMsg(getErrorMessage(err, "Failed to verify. The code or link may have expired."));
+        setErrorMsg(getAuthErrorMessage(err, "Failed to verify. The code or link may have expired."));
       }
     };
     verify();
@@ -109,7 +133,7 @@ function VerifyEmailContent() {
         window.location.href = "/login?verified=true";
       }, 900);
     } catch (err: unknown) {
-      setErrorMsg(getErrorMessage(err, "Invalid or expired OTP code."));
+      setErrorMsg(getAuthErrorMessage(err, "That code is wrong or has expired. Request a new one."));
     } finally {
       setSubmitting(false);
     }
@@ -120,37 +144,37 @@ function VerifyEmailContent() {
       <div className="space-y-6">
         {status === "loading" && (
           <div className="space-y-4 py-8 font-mono text-xs">
-            <div className="inline-flex items-center gap-2.5 text-[#10B981]">
+            <div className="inline-flex items-center gap-2.5 semay-accent-text">
               <span className="w-2 h-2 rounded-full bg-[#10B981] animate-ping" />
               <span>AUTHENTICATING SESSION...</span>
             </div>
             <h1 className="font-display text-2xl font-bold text-[var(--text-primary)]">
-              Exchanging secure credentials.
+              Checking your sign-in…
             </h1>
             <p className="text-[var(--text-muted)]">
-              Redirecting to your Semay workspace shortly.
+              Taking you to your Semay workspace…
             </p>
           </div>
         )}
 
         {status === "success" && (
           <div className="space-y-4 py-8">
-            <div className="inline-flex items-center gap-2 font-mono text-xs text-[#10B981]">
+            <div className="inline-flex items-center gap-2 font-mono text-xs semay-accent-text">
               <CheckCircle2 className="w-4 h-4" />
               <span>VERIFIED</span>
             </div>
             <h1 className="font-display text-2xl font-bold text-[var(--text-primary)]">
-              Identity confirmed.
+              Email confirmed.
             </h1>
             <p className="text-sm text-[var(--text-muted)] font-mono">
-              Redirecting to your workspace...
+              Taking you to your workspace…
             </p>
           </div>
         )}
 
         {status === "error" && (
           <div className="space-y-5 py-6">
-            <div className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-400 flex items-start gap-2.5">
+            <div role="alert" className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs semay-error-text flex items-start gap-2.5">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{errorMsg}</span>
             </div>
@@ -158,11 +182,11 @@ function VerifyEmailContent() {
               <button
                 type="button"
                 onClick={() => setStatus("otp")}
-                className="h-10 px-5 rounded-md semay-btn-primary cursor-pointer"
+                className="h-11 px-5 rounded-md semay-btn-primary cursor-pointer"
               >
-                Enter OTP manually
+                Enter code manually
               </button>
-              <Link href="/login" className="text-[var(--text-muted)] hover:text-[var(--text-primary)]">
+              <Link href="/login" className="inline-flex min-h-10 items-center px-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] semay-focusable">
                 Back to Sign in
               </Link>
             </div>
@@ -172,7 +196,7 @@ function VerifyEmailContent() {
         {status === "otp" && (
           <>
             <div className="space-y-2">
-              <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-[#10B981]">
+              <p className="font-mono text-[12px] uppercase tracking-[0.2em] semay-accent-text">
                 Email Verification
               </p>
               <h1
@@ -180,15 +204,15 @@ function VerifyEmailContent() {
                 style={{ fontSize: "clamp(1.85rem, 3.2vw, 2.4rem)", letterSpacing: "-0.03em" }}
               >
                 Verify your{" "}
-                <span className="font-serif italic font-normal text-[#10B981]">email</span>.
+                <span className="font-serif italic font-normal semay-accent-text">email</span>.
               </h1>
               <p className="text-sm text-[var(--text-muted)]">
-                Enter your work email and the 6-digit OTP sent to your inbox.
+                Enter your work email and the 6-digit code sent to your inbox.
               </p>
             </div>
 
             {errorMsg && (
-              <div className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-400 flex items-start gap-2.5">
+              <div role="alert" className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs semay-error-text flex items-start gap-2.5">
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                 <span>{errorMsg}</span>
               </div>
@@ -196,11 +220,14 @@ function VerifyEmailContent() {
 
             <form onSubmit={handleOtpSubmit} className="space-y-5">
               <div className="space-y-1.5">
-                <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                <label htmlFor="verify-email" className="block font-mono text-[12px] uppercase tracking-wider text-[var(--text-muted)]">
                   Work Email
                 </label>
                 <input
+                  id="verify-email"
                   type="email"
+                  autoComplete="email"
+                  inputMode="email"
                   placeholder="abebe@company.et"
                   value={emailInput}
                   onChange={(e) => setEmailInput(e.target.value)}
@@ -210,8 +237,8 @@ function VerifyEmailContent() {
               </div>
 
               <div className="space-y-1.5">
-                <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
-                  6-Digit OTP Code
+                <label className="block font-mono text-[12px] uppercase tracking-wider text-[var(--text-muted)]">
+                  6-digit code from your email
                 </label>
                 <OtpCodeInput value={otpInput} onChange={setOtpInput} />
               </div>
@@ -226,9 +253,27 @@ function VerifyEmailContent() {
               </button>
             </form>
 
+            {resendMsg && (
+              <div role="status" className="rounded-md border border-[#10B981]/35 bg-[#10B981]/10 px-4 py-3 text-xs font-mono semay-accent-text">
+                {resendMsg}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-2 font-mono text-xs">
+              <button
+                type="button"
+                onClick={handleResend}
+                disabled={resending || cooldown > 0}
+                className="inline-flex min-h-10 items-center px-1 text-[var(--text-muted)] semay-accent-hover cursor-pointer disabled:opacity-50 semay-focusable"
+              >
+                {resending ? "Sending..." : cooldown > 0 ? `Resend code (${cooldown}s)` : "Resend code"}
+              </button>
+              <span className="text-[var(--text-muted)]">Code expired? Send a fresh one.</span>
+            </div>
+
             <p className="text-xs text-[var(--text-muted)] font-mono">
               Already verified?{" "}
-              <Link href="/login" className="text-[var(--text-primary)] hover:text-[#10B981] underline underline-offset-4">
+              <Link href="/login" className="text-[var(--text-primary)] semay-accent-hover underline underline-offset-4">
                 Sign in
               </Link>
             </p>

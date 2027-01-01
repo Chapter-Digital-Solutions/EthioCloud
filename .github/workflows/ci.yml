@@ -6,9 +6,47 @@ on:
   pull_request:
     branches: [main, master]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   lint-test-build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: ethiocloud
+          POSTGRES_PASSWORD: password
+          POSTGRES_DB: ethiocloud_db
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ethiocloud -d ethiocloud_db"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://ethiocloud:password@localhost:5432/ethiocloud_db?schema=public
+      REDIS_HOST: localhost
+      REDIS_PORT: 6379
+      JWT_SECRET: ci-test-secret
+      API_PROXY_TARGET: http://localhost:3001
+      NEXT_PUBLIC_API_URL: http://localhost:3001/api/v1
 
     steps:
       - name: Checkout repository
@@ -26,12 +64,15 @@ jobs:
       - name: Generate Prisma client
         run: npm --workspace=@ethiocloud/database run generate
 
+      - name: Push database schema
+        run: npm --workspace=@ethiocloud/database run push
+
       - name: Lint API & Web
         run: |
-          npm --workspace=apps/api run lint -- --max-warnings=3000
+          npm --workspace=apps/api run lint
           npm --workspace=apps/web run lint
 
-      - name: Run API unit & RBAC/billing/reliability tests
+      - name: Run API unit tests
         run: npm --workspace=apps/api test
 
       - name: Build API & Web

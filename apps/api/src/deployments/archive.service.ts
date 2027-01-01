@@ -237,6 +237,7 @@ export class ArchiveService {
     }
 
     const entries: ZipEntry[] = [];
+    const seenNames = new Set<string>();
     let offset = cdOffset;
 
     for (let i = 0; i < totalEntries; i++) {
@@ -295,6 +296,16 @@ export class ArchiveService {
 
       const sanitized = this.sanitizeEntryPath(rawName);
       if (sanitized) {
+        // Duplicate entries (incl. case variants that collide on
+        // case-insensitive filesystems) let a later entry silently
+        // overwrite an earlier validated one.
+        const dupKey = sanitized.toLowerCase();
+        if (seenNames.has(dupKey)) {
+          throw new BadRequestException(
+            `ZIP archive contains duplicate entry '${sanitized}'.`,
+          );
+        }
+        seenNames.add(dupKey);
         if (uncompressedSize > MAX_ARCHIVE_ENTRY_BYTES) {
           throw new BadRequestException(
             `Archive entry '${sanitized}' exceeds ${Math.round(MAX_ARCHIVE_ENTRY_BYTES / (1024 * 1024))} MB limit.`,
@@ -418,11 +429,24 @@ export class ArchiveService {
       );
     }
 
+    // Reject on declared sizes before decompressing anything.
+    let declaredTotal = 0;
+    for (const entry of entries) {
+      declaredTotal += entry.uncompressedSize;
+      if (declaredTotal > MAX_ARCHIVE_UNCOMPRESSED_BYTES) {
+        throw new BadRequestException(
+          `Extracted archive exceeds the ${Math.round(MAX_ARCHIVE_UNCOMPRESSED_BYTES / (1024 * 1024))} MB workspace limit.`,
+        );
+      }
+    }
+
     const resolvedRoot = path.resolve(destDir);
     fs.mkdirSync(resolvedRoot, { recursive: true });
 
     let totalBytes = 0;
     let fileCount = 0;
+    const createdFiles: string[] = [];
+    try {
 
     for (const entry of entries) {
       let relPath = entry.fileName;
@@ -460,6 +484,23 @@ export class ArchiveService {
 
       const parentDir = path.dirname(targetPath);
       fs.mkdirSync(parentDir, { recursive: true });
+      // Refuse to write through a symlinked parent directory that may
+      // pre-exist in the destination.
+      let cursor = resolvedRoot;
+      for (const segment of path
+        .relative(resolvedRoot, parentDir)
+        .split(path.sep)
+        .filter(Boolean)) {
+        cursor = path.join(cursor, segment);
+        if (
+          fs.existsSync(cursor) &&
+          fs.lstatSync(cursor).isSymbolicLink()
+        ) {
+          throw new BadRequestException(
+            `Refusing to extract through symlinked directory '${cleanRel}'.`,
+          );
+        }
+      }
 
       // Never overwrite or follow symlinks inside destination
       if (fs.existsSync(targetPath)) {
@@ -472,7 +513,17 @@ export class ArchiveService {
       }
 
       fs.writeFileSync(targetPath, data);
+      createdFiles.push(targetPath);
       fileCount++;
+    }
+    } catch (err) {
+      // Never leave a half-extracted workspace behind.
+      for (const created of createdFiles) {
+        try {
+          fs.unlinkSync(created);
+        } catch {}
+      }
+      throw err;
     }
 
     if (onLog) {
@@ -513,6 +564,23 @@ export class ArchiveService {
     }
 
     const safeProjectId = projectId.replace(/[^a-zA-Z0-9_-]/g, '');
+    if (!safeProjectId) {
+      throw new BadRequestException('Invalid project identifier.');
+    }
+    const minFreeMb = Number(process.env.SEMAY_MIN_FREE_DISK_MB || 1024);
+    try {
+      const stats = (fs as any).statfsSync?.(this.archivesRoot);
+      if (stats && Number.isFinite(minFreeMb) && minFreeMb > 0) {
+        const freeMb = (stats.bavail * stats.bsize) / (1024 * 1024);
+        if (freeMb < minFreeMb) {
+          throw new BadRequestException(
+            'Platform disk is nearly full; archive upload refused. Contact the operator.',
+          );
+        }
+      }
+    } catch (err: any) {
+      if (/nearly full/.test(err?.message || '')) throw err;
+    }
     const projDir = path.resolve(this.archivesRoot, safeProjectId);
     fs.mkdirSync(projDir, { recursive: true });
 
@@ -520,7 +588,7 @@ export class ArchiveService {
     const archiveKey = `${safeProjectId}/${fileId}.zip`;
     const archivePath = path.resolve(this.archivesRoot, archiveKey);
 
-    fs.writeFileSync(archivePath, buffer);
+    fs.writeFileSync(archivePath, buffer, { mode: 0o600 });
     this.logger.log(
       `Persisted validated archive ${archiveKey} (${buffer.length} bytes).`,
     );
@@ -541,7 +609,12 @@ export class ArchiveService {
         `Stored deployment archive '${archiveKey}' is missing on disk.`,
       );
     }
-    return resolved;
+    const realRoot = fs.realpathSync(this.archivesRoot);
+    const realResolved = fs.realpathSync(resolved);
+    if (!realResolved.startsWith(`${realRoot}${path.sep}`)) {
+      throw new BadRequestException('Invalid archive key path.');
+    }
+    return realResolved;
   }
 
   extractSavedArchive(

@@ -54,11 +54,13 @@ Copy `.env.example` to `apps/api/.env` (and configure `apps/web/.env.local` if n
 cp .env.example apps/api/.env
 ```
 
-### 4. Push database schema & generate Prisma client
+### 4. Apply database migrations & generate Prisma client
 ```bash
-npm --workspace=@ethiocloud/database run push
-npm --workspace=@ethiocloud/database run generate
+npx prisma migrate deploy --schema packages/database/prisma/schema.prisma
+npx prisma generate --schema packages/database/prisma/schema.prisma
 ```
+Production never auto-syncs schema at boot; migrations are committed under
+`packages/database/prisma/migrations/`.
 
 ### 5. Start development servers
 ```bash
@@ -68,3 +70,28 @@ npm run dev
 - **Frontend**: http://localhost:3000
 - **Backend API**: http://localhost:3001/api/v1
 - **MinIO Console**: http://localhost:9001
+
+## What makes Semay different
+
+Git-push deploys and Birr payments are table stakes in Ethiopia now. Semay's
+edge is control and verifiable trust:
+
+- **Birr Spend Guard** — the workspace OWNER sets a hard monthly ETB cap.
+  At 80% the console warns; at the cap, paid checkout and new paid resources
+  pause automatically (existing apps keep running). No wallet drain, no
+  surprise bill, no USD card. `GET/PUT /api/v1/billing/spend-guard`.
+- **Security users can verify** — masked secrets by role, readable audit
+  logs, tenant-isolated containers/networks, 2FA with replay protection,
+  hashed API keys with scopes/expiry, fail-closed billing webhooks.
+- **English console**, low-bandwidth-friendly landing.
+
+## Status — read before inviting users
+
+Semay is a single-server platform in active development. It makes **no
+uptime or latency promise** yet. Before inviting real users, complete the
+real-server proof in [docs/DEPLOYMENT-RUNBOOK.md](docs/DEPLOYMENT-RUNBOOK.md)
+(Docker deploy, managed DB, MinIO, domain+TLS, live Chapa payment, off-host
+backup restore). Pricing: Free 0 / Starter 450 / Pro 1,800 ETB per month.
+
+> Naming: the product brand is **Semay**. "EthioCloud" is only this repo's
+> name; an unrelated Ethiopian company already operates at ethiocloud.et.

@@ -1,8 +1,10 @@
 import {
   Injectable,
   NotFoundException,
+  BadRequestException,
   ConflictException,
   ForbiddenException,
+  ServiceUnavailableException,
   Optional,
   Logger,
 } from '@nestjs/common';
@@ -19,8 +21,10 @@ import {
   CreateBucketCommand,
   DeleteBucketCommand,
   ListObjectsV2Command,
+  ListBucketsCommand,
   PutObjectCommand,
   DeleteObjectCommand,
+  HeadObjectCommand,
   PutBucketPolicyCommand,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
@@ -29,11 +33,40 @@ import * as crypto from 'crypto';
 
 const execFileAsync = promisify(execFile);
 
+/**
+ * Bucket names owned by the platform itself. `semay-db-backups` holds every
+ * tenant's database backups and `semay-platform-backups` holds platform
+ * backups; if a tenant could claim either name (or any `semay-*` name) as
+ * their own bucket they would get S3 credentials scoped to it and could
+ * read/delete other tenants' backups. The whole prefix is reserved.
+ */
+export const RESERVED_BUCKET_NAMES = [
+  'semay-db-backups',
+  'semay-platform-backups',
+] as const;
+
+export function isReservedBucketName(name: string): boolean {
+  const normalized = (name || '').trim().toLowerCase();
+  return (
+    normalized.startsWith('semay-') ||
+    (RESERVED_BUCKET_NAMES as readonly string[]).includes(normalized)
+  );
+}
+
 @Injectable()
 export class StorageService {
   private readonly logger = new Logger(StorageService.name);
   private s3: S3Client;
+  /** Client pointed at the public endpoint, used only to sign URLs. */
+  private publicS3: S3Client;
   private readonly endpoint: string;
+  /**
+   * Browser/app-reachable S3 endpoint (MINIO_PUBLIC_ENDPOINT). The internal
+   * endpoint (e.g. http://minio:9000) is unreachable outside the compose
+   * network, so endpointUrl, object URLs and presigned URLs must use this
+   * when set; API calls to MinIO keep using the internal endpoint.
+   */
+  private readonly publicEndpoint: string;
   private readonly accessKey: string;
   private readonly secretKey: string;
   private readonly minioPort: string;
@@ -57,6 +90,14 @@ export class StorageService {
     this.endpoint = rawEndpoint.startsWith('http')
       ? rawEndpoint
       : `${protocol}://${rawEndpoint}:${port}`;
+    const rawPublic = (process.env.MINIO_PUBLIC_ENDPOINT || '')
+      .trim()
+      .replace(/\/+$/, '');
+    this.publicEndpoint = rawPublic
+      ? rawPublic.startsWith('http')
+        ? rawPublic
+        : `https://${rawPublic}`
+      : this.endpoint;
     this.accessKey =
       process.env.MINIO_ACCESS_KEY || process.env.MINIO_ROOT_USER || 'admin';
     this.secretKey =
@@ -73,6 +114,67 @@ export class StorageService {
       },
       forcePathStyle: true,
     });
+    this.publicS3 =
+      this.publicEndpoint === this.endpoint
+        ? this.s3
+        : new S3Client({
+            endpoint: this.publicEndpoint,
+            region: 'us-east-1',
+            credentials: {
+              accessKeyId: this.accessKey,
+              secretAccessKey: this.secretKey,
+            },
+            forcePathStyle: true,
+          });
+  }
+
+  /** Endpoint safe to hand to browsers/apps (public when configured). */
+  getPublicEndpoint(): string {
+    return this.publicEndpoint;
+  }
+
+  /** Fail closed in production on default/placeholder MinIO root credentials. */
+  private assertStorageConfigured(): void {
+    if (process.env.NODE_ENV !== 'production') return;
+    if (
+      !this.accessKey ||
+      !this.secretKey ||
+      this.accessKey === 'admin' ||
+      this.secretKey === 'password' ||
+      this.secretKey.toLowerCase().startsWith('change-me')
+    ) {
+      throw new ServiceUnavailableException(
+        'Object storage is not configured with production credentials on this server.',
+      );
+    }
+  }
+
+  /**
+   * Object keys are bucket-scoped in S3, but they also flow into public
+   * URLs where '../' segments could traverse into another bucket when a
+   * browser/CDN normalizes the path. Reject traversal/control segments.
+   */
+  private assertValidObjectKey(objectKey: string): string {
+    const key = objectKey || '';
+    if (
+      !key ||
+      key.length > 1024 ||
+      key.startsWith('/') ||
+      key.includes('\\') ||
+      /[\u0000-\u001f\u007f]/.test(key) ||
+      key.split('/').some((seg) => seg === '..' || seg === '.' || seg === '')
+    ) {
+      throw new BadRequestException(`Invalid object key '${objectKey}'.`);
+    }
+    return key;
+  }
+
+  private objectUrl(bucketName: string, objectKey: string): string {
+    const encoded = objectKey
+      .split('/')
+      .map((seg) => encodeURIComponent(seg))
+      .join('/');
+    return `${this.publicEndpoint}/${bucketName}/${encoded}`;
   }
 
   private getMcHostEnv(): string {
@@ -274,6 +376,54 @@ export class StorageService {
     }
   }
 
+  /**
+   * Best-effort MinIO bucket quota so the tier size is a real cap for
+   * tenant S3 credentials too, not only for console uploads. Failure is
+   * reported (quotaSync: 'unconfirmed'), never silently claimed.
+   */
+  private async applyBucketQuota(
+    bucketName: string,
+    sizeMb: number,
+  ): Promise<boolean> {
+    try {
+      await this.runMinioMc([
+        'mc',
+        '--config-dir',
+        '/tmp/semay-mc',
+        'quota',
+        'set',
+        `semay/${bucketName}`,
+        '--size',
+        `${Math.max(1, Math.round(sizeMb / 1024))}GB`,
+      ]);
+      return true;
+    } catch (err: any) {
+      this.logger.warn(
+        `Could not set MinIO quota for bucket ${bucketName}: ${err.message}. Tier size is enforced for console uploads only until this succeeds.`,
+      );
+      return false;
+    }
+  }
+
+  /** Is MinIO reachable right now? Bounded so list views never hang. */
+  private async probeStorageAvailable(): Promise<boolean> {
+    try {
+      await Promise.race([
+        this.s3.send(new ListBucketsCommand({})),
+        new Promise((_, reject) => {
+          const timer = setTimeout(
+            () => reject(new Error('probe timeout')),
+            2500,
+          );
+          timer.unref?.();
+        }),
+      ]);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   private async cleanupBucketCredentials(
     bucketName: string,
     accessKey: string,
@@ -374,6 +524,22 @@ export class StorageService {
     dto: CreateBucketDto,
     organizationId?: string,
   ) {
+    this.assertStorageConfigured();
+    if (isReservedBucketName(dto.name || '')) {
+      throw new BadRequestException(
+        `Bucket name '${dto.name}' is reserved for Semay platform storage. Choose a name that does not start with 'semay-'.`,
+      );
+    }
+    if (
+      !/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(dto.name || '') ||
+      dto.name.includes('..') ||
+      dto.name.startsWith('xn--') ||
+      /^\d+\.\d+\.\d+\.\d+$/.test(dto.name)
+    ) {
+      throw new BadRequestException(
+        'Bucket name must be 3-63 characters, lowercase letters, numbers, hyphens or single dots, and not an IP address.',
+      );
+    }
     const existing = await (this.prisma as any).storageBucket.findFirst({
       where: { name: dto.name },
     });
@@ -381,7 +547,8 @@ export class StorageService {
       throw new ConflictException(`Bucket '${dto.name}' already exists.`);
     }
 
-    const isPublic = dto.visibility !== 'private';
+    // Private by default: a bucket is public only when explicitly requested.
+    const isPublic = dto.visibility === 'public';
     const sizeMb = this.getTierSizeMb(dto.tier);
     await this.billingService.assertCanAllocateStorage(
       userId,
@@ -436,21 +603,34 @@ export class StorageService {
       );
     }
 
-    // Record in database
-    const created = await (this.prisma as any).storageBucket.create({
-      data: {
-        ownerId: userId,
-        ...(organizationId ? { organizationId } : {}),
-        name: dto.name,
-        tier: dto.tier,
-        sizeMb,
-        usedMb: 0.0,
-        accessKey: generatedAccessKey,
-        secretKey: this.encryption.encrypt(generatedSecretKey),
-        endpointUrl: this.endpoint,
-        isPublic,
-      },
-    });
+    // Record in database; on failure remove the MinIO bucket + tenant user
+    // so no orphaned, untracked bucket/credentials remain.
+    let created: any;
+    try {
+      created = await (this.prisma as any).storageBucket.create({
+        data: {
+          ownerId: userId,
+          ...(organizationId ? { organizationId } : {}),
+          name: dto.name,
+          tier: dto.tier,
+          sizeMb,
+          usedMb: 0.0,
+          accessKey: generatedAccessKey,
+          secretKey: this.encryption.encrypt(generatedSecretKey),
+          endpointUrl: this.publicEndpoint,
+          isPublic,
+        },
+      });
+    } catch (dbErr: any) {
+      await this.cleanupBucketCredentials(dto.name, generatedAccessKey).catch(
+        () => {},
+      );
+      await this.s3
+        .send(new DeleteBucketCommand({ Bucket: dto.name }))
+        .catch(() => {});
+      throw dbErr;
+    }
+    const quotaApplied = await this.applyBucketQuota(dto.name, sizeMb);
     void this.activity?.recordAudit({
       organizationId: created.organizationId,
       actorUserId: userId,
@@ -462,6 +642,7 @@ export class StorageService {
     return {
       ...created,
       secretKey: generatedSecretKey,
+      quotaSync: quotaApplied ? 'applied' : 'unconfirmed',
     };
   }
 
@@ -476,9 +657,16 @@ export class StorageService {
       where,
       orderBy: { createdAt: 'desc' },
     });
+    // usedMb here is the last recorded value (refreshed when a bucket is
+    // opened/uploaded to), not a live MinIO measurement; storageAvailable
+    // says whether MinIO answered at all, so an outage is never shown as
+    // "0 MB used / empty".
+    const storageAvailable = await this.probeStorageAvailable();
     return buckets.map(({ secretKey: _secretKey, ...rest }: any) => ({
       ...rest,
-      endpointUrl: this.normalizeEndpointUrl(rest.endpointUrl, rest.name),
+      endpointUrl: this.publicEndpointUrl(rest.endpointUrl, rest.name),
+      storageAvailable,
+      usageSource: 'recorded' as const,
     }));
   }
 
@@ -486,11 +674,21 @@ export class StorageService {
     endpointUrl: string,
     bucketName: string,
   ): string {
-    if (!endpointUrl) return this.endpoint;
+    if (!endpointUrl) return this.publicEndpoint;
     const suffix = `/${bucketName}`;
     return endpointUrl.endsWith(suffix)
       ? endpointUrl.slice(0, -suffix.length)
       : endpointUrl;
+  }
+
+  /**
+   * Stored endpointUrl may be the internal MinIO address from before
+   * MINIO_PUBLIC_ENDPOINT was configured; never hand that to clients when a
+   * public endpoint is set.
+   */
+  private publicEndpointUrl(endpointUrl: string, bucketName: string): string {
+    if (this.publicEndpoint !== this.endpoint) return this.publicEndpoint;
+    return this.normalizeEndpointUrl(endpointUrl, bucketName);
   }
 
   async findOne(
@@ -514,18 +712,24 @@ export class StorageService {
 
     // Fetch live files list from MinIO (paginated)
     let files: any[] = [];
+    let filesAvailable = true;
     try {
       const objects = await this.listAllObjects(bucket.name);
       files = objects.map((obj) => ({
         key: obj.Key,
         size: obj.Size || 0,
         lastModified: obj.LastModified,
-        url: `${this.endpoint}/${bucket.name}/${obj.Key}`,
+        // No unsigned direct URL for private buckets: it would 403 (or,
+        // worse, work if the bucket policy ever loosened). Clients must
+        // request a presigned URL via getDownloadUrl instead.
+        url: bucket.isPublic
+          ? this.objectUrl(bucket.name, obj.Key || '')
+          : null,
       }));
 
       // Update used size
       const totalBytes = files.reduce((acc, f) => acc + f.size, 0);
-      const usedMb = parseFloat((totalBytes / (1024 * 1024)).toFixed(2));
+      const usedMb = parseFloat((totalBytes / (1024 * 1024)).toFixed(4));
       if (usedMb !== bucket.usedMb) {
         await (this.prisma as any).storageBucket.update({
           where: { id: bucket.id },
@@ -534,6 +738,9 @@ export class StorageService {
         bucket.usedMb = usedMb;
       }
     } catch (err: any) {
+      // MinIO unreachable: files=[] would look like an empty bucket and
+      // usedMb is stale. Flag it so the UI says so instead.
+      filesAvailable = false;
       this.logger.warn(
         `Could not list files for bucket ${bucket.name}: ${err.message}`,
       );
@@ -544,11 +751,13 @@ export class StorageService {
 
     return {
       ...safeBucket,
-      endpointUrl: this.normalizeEndpointUrl(bucket.endpointUrl, bucket.name),
+      endpointUrl: this.publicEndpointUrl(bucket.endpointUrl, bucket.name),
       ...(canRevealCredentials
         ? { secretKey: this.encryption.decrypt(secretKey) }
         : {}),
       files,
+      filesAvailable,
+      usageLive: filesAvailable,
     };
   }
 
@@ -558,6 +767,7 @@ export class StorageService {
     file: Express.Multer.File,
     organizationId?: string,
   ) {
+    this.assertStorageConfigured();
     const bucket = await this.findOne(userId, bucketId, organizationId);
     const fileSizeMb = file.size / (1024 * 1024);
 
@@ -572,23 +782,39 @@ export class StorageService {
       );
     }
 
-    const safeName = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
+    const safeName =
+      file.originalname
+        .replace(/[^a-zA-Z0-9._-]/g, '_')
+        .replace(/\.{2,}/g, '_')
+        .replace(/^[._]+/, '')
+        .slice(0, 180) || 'file';
     const objectKey = `${Date.now()}_${safeName}`;
+    this.assertValidObjectKey(objectKey);
 
+    // Client-supplied MIME types must not turn the storage origin into an
+    // HTML/SVG script host.
+    const dangerousType = ['text/html', 'image/svg+xml'].includes(
+      (file.mimetype || '').toLowerCase(),
+    );
     await this.s3.send(
       new PutObjectCommand({
         Bucket: bucket.name,
         Key: objectKey,
         Body: file.buffer,
-        ContentType: file.mimetype,
+        ContentType: dangerousType
+          ? 'application/octet-stream'
+          : file.mimetype || 'application/octet-stream',
+        ...(dangerousType ? { ContentDisposition: 'attachment' } : {}),
       }),
     );
 
-    const fileUrl = `${this.endpoint}/${bucket.name}/${objectKey}`;
+    const fileUrl = bucket.isPublic
+      ? this.objectUrl(bucket.name, objectKey)
+      : null;
 
     // Recalculate usage
     const newUsedMb = parseFloat(
-      (bucket.usedMb + file.size / (1024 * 1024)).toFixed(2),
+      (bucket.usedMb + file.size / (1024 * 1024)).toFixed(4),
     );
     await (this.prisma as any).storageBucket.update({
       where: { id: bucket.id },
@@ -611,20 +837,33 @@ export class StorageService {
     objectKey: string,
     organizationId?: string,
   ) {
+    const key = this.assertValidObjectKey(objectKey);
     const bucket = await this.findOne(userId, bucketId, organizationId);
+    // Honest existence check: never hand out a URL for a missing object.
+    try {
+      await this.s3.send(
+        new HeadObjectCommand({ Bucket: bucket.name, Key: key }),
+      );
+    } catch {
+      throw new NotFoundException(
+        `File '${key}' not found in bucket '${bucket.name}'.`,
+      );
+    }
     if (bucket.isPublic) {
-      return { url: `${this.endpoint}/${bucket.name}/${objectKey}` };
+      return { url: this.objectUrl(bucket.name, key), expiresInSeconds: null };
     }
 
-    // Generate 1-hour pre-signed URL for private objects
+    // 1-hour pre-signed URL, scoped to exactly this bucket + key.
     const command = new GetObjectCommand({
       Bucket: bucket.name,
-      Key: objectKey,
+      Key: key,
     });
-    const presignedUrl = await getSignedUrl(this.s3, command, {
+    const signingClient =
+      this.publicEndpoint === this.endpoint ? this.s3 : this.publicS3;
+    const presignedUrl = await getSignedUrl(signingClient, command, {
       expiresIn: 3600,
     });
-    return { url: presignedUrl };
+    return { url: presignedUrl, expiresInSeconds: 3600 };
   }
 
   async deleteFile(
@@ -633,32 +872,42 @@ export class StorageService {
     objectKey: string,
     organizationId?: string,
   ) {
+    const key = this.assertValidObjectKey(objectKey);
     const bucket = await this.findOne(userId, bucketId, organizationId);
+    try {
+      await this.s3.send(
+        new HeadObjectCommand({ Bucket: bucket.name, Key: key }),
+      );
+    } catch {
+      throw new NotFoundException(
+        `File '${key}' not found in bucket '${bucket.name}'.`,
+      );
+    }
 
     await this.s3.send(
       new DeleteObjectCommand({
         Bucket: bucket.name,
-        Key: objectKey,
+        Key: key,
       }),
     );
 
     try {
       const objects = await this.listAllObjects(bucket.name);
       const totalBytes = objects.reduce((acc, o) => acc + (o.Size || 0), 0);
-      const usedMb = parseFloat((totalBytes / (1024 * 1024)).toFixed(2));
+      const usedMb = parseFloat((totalBytes / (1024 * 1024)).toFixed(4));
       await (this.prisma as any).storageBucket.update({
         where: { id: bucket.id },
         data: { usedMb },
       });
     } catch (err: any) {
       this.logger.warn(
-        `Failed to update bucket size after deleting ${objectKey}: ${err.message}`,
+        `Failed to update bucket size after deleting ${key}: ${err.message}`,
       );
     }
 
     return {
       success: true,
-      message: `File '${objectKey}' deleted successfully.`,
+      message: `File '${key}' deleted successfully.`,
     };
   }
 

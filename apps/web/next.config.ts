@@ -15,6 +15,9 @@ export default function nextConfig(phase: string): NextConfig {
   return {
     distDir: phase === PHASE_DEVELOPMENT_SERVER ? ".next-dev" : ".next",
     poweredByHeader: false,
+    // socket.io polling hits /socket.io/ — do not 308 it to /socket.io,
+    // which the API socket server does not intercept.
+    skipTrailingSlashRedirect: true,
     compress: true,
     experimental: {
       optimizePackageImports: ["lucide-react"],
@@ -24,6 +27,16 @@ export default function nextConfig(phase: string): NextConfig {
         {
           source: "/api/v1/:path*",
           destination: `${apiProxyTarget}/api/v1/:path*`,
+        },
+        // Live-logs socket (namespace /deployments on default /socket.io path)
+        // must reach the API in the bare two-process setup, not 404 on Next.
+        {
+          source: "/socket.io",
+          destination: `${apiProxyTarget}/socket.io/`,
+        },
+        {
+          source: "/socket.io/:path*",
+          destination: `${apiProxyTarget}/socket.io/:path*`,
         },
       ];
     },

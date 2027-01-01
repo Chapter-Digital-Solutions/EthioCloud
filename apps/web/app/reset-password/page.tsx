@@ -6,18 +6,9 @@ import Link from "next/link";
 import axios from "axios";
 import { ArrowRight, Eye, EyeOff, AlertCircle, CheckCircle2 } from "lucide-react";
 import { AuthShell } from "../../components/auth/AuthShell";
-import { OtpCodeInput, PasswordChecklist } from "../../components/auth/AuthPrimitives";
+import { OtpCodeInput, PasswordChecklist, getAuthErrorMessage } from "../../components/auth/AuthPrimitives";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001/api/v1";
-
-function getErrorMessage(err: unknown, fallback: string): string {
-  if (axios.isAxiosError(err)) {
-    const msg = err.response?.data?.message;
-    if (Array.isArray(msg)) return msg.join(", ");
-    if (typeof msg === "string") return msg;
-  }
-  return fallback;
-}
+const API_URL = process.env.NEXT_PUBLIC_API_URL || "/api/v1";
 
 function ResetPasswordContent() {
   const searchParams = useSearchParams();
@@ -57,6 +48,7 @@ function ResetPasswordContent() {
       if (token) {
         await axios.post(`${API_URL}/auth/reset-password`, {
           token,
+          ...(email.trim() ? { email: email.trim() } : {}),
           newPassword: password,
         });
       } else {
@@ -71,7 +63,7 @@ function ResetPasswordContent() {
         window.location.href = "/login";
       }, 1200);
     } catch (err: unknown) {
-      setError(getErrorMessage(err, "Failed to reset password. The code or link may have expired."));
+      setError(getAuthErrorMessage(err, "Failed to reset password. The code or link may have expired."));
     } finally {
       setLoading(false);
     }
@@ -81,7 +73,7 @@ function ResetPasswordContent() {
     <AuthShell>
       {success ? (
         <div className="space-y-5 py-6">
-          <div className="inline-flex items-center gap-2 font-mono text-xs text-[#10B981]">
+          <div className="inline-flex items-center gap-2 font-mono text-xs semay-accent-text">
             <CheckCircle2 className="w-4 h-4" />
             <span>PASSWORD UPDATED</span>
           </div>
@@ -99,7 +91,7 @@ function ResetPasswordContent() {
       ) : (
         <div className="space-y-6">
           <div className="space-y-2">
-            <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-[#10B981]">
+            <p className="font-mono text-[12px] uppercase tracking-[0.2em] semay-accent-text">
               Credential Recovery
             </p>
             <h1
@@ -107,7 +99,7 @@ function ResetPasswordContent() {
               style={{ fontSize: "clamp(1.85rem, 3.2vw, 2.4rem)", letterSpacing: "-0.03em" }}
             >
               Set new{" "}
-              <span className="font-serif italic font-normal text-[#10B981]">password</span>.
+              <span className="font-serif italic font-normal semay-accent-text">password</span>.
             </h1>
             <p className="text-sm text-[var(--text-muted)]">
               Choose a strong, unique password for your Semay developer account.
@@ -115,7 +107,7 @@ function ResetPasswordContent() {
           </div>
 
           {error && (
-            <div className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-400 flex items-start gap-2.5">
+            <div role="alert" className="rounded-md border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs semay-error-text flex items-start gap-2.5">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{error}</span>
             </div>
@@ -125,11 +117,14 @@ function ResetPasswordContent() {
             {!token && (
               <>
                 <div className="space-y-1.5">
-                  <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                  <label htmlFor="reset-email" className="block font-mono text-[12px] uppercase tracking-wider text-[var(--text-muted)]">
                     Work Email
                   </label>
                   <input
+                    id="reset-email"
                     type="email"
+                    autoComplete="email"
+                    inputMode="email"
                     placeholder="abebe@company.et"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
@@ -138,8 +133,8 @@ function ResetPasswordContent() {
                   />
                 </div>
                 <div className="space-y-1.5">
-                  <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
-                    6-Digit OTP
+                  <label className="block font-mono text-[12px] uppercase tracking-wider text-[var(--text-muted)]">
+                    6-digit code from your email
                   </label>
                   <OtpCodeInput value={otp} onChange={setOtp} />
                 </div>
@@ -147,12 +142,14 @@ function ResetPasswordContent() {
             )}
 
             <div className="space-y-1.5">
-              <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+              <label htmlFor="reset-new-password" className="block font-mono text-[12px] uppercase tracking-wider text-[var(--text-muted)]">
                 New Password
               </label>
               <div className="relative">
                 <input
+                  id="reset-new-password"
                   type={showPass ? "text" : "password"}
+                  autoComplete="new-password"
                   placeholder="Min. 8 characters"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
@@ -162,7 +159,9 @@ function ResetPasswordContent() {
                 <button
                   type="button"
                   onClick={() => setShowPass(!showPass)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                  aria-label={showPass ? "Hide password" : "Show password"}
+                  aria-pressed={showPass}
+                  className="absolute right-1 top-1/2 -translate-y-1/2 w-10 h-10 flex items-center justify-center rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer semay-focusable"
                 >
                   {showPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
@@ -171,11 +170,13 @@ function ResetPasswordContent() {
             </div>
 
             <div className="space-y-1.5">
-              <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+              <label htmlFor="reset-confirm-password" className="block font-mono text-[12px] uppercase tracking-wider text-[var(--text-muted)]">
                 Confirm Password
               </label>
               <input
+                id="reset-confirm-password"
                 type={showPass ? "text" : "password"}
+                autoComplete="new-password"
                 placeholder="Repeat new password"
                 value={confirm}
                 onChange={(e) => setConfirm(e.target.value)}
@@ -196,7 +197,7 @@ function ResetPasswordContent() {
 
           <p className="text-xs text-[var(--text-muted)] font-mono">
             <Link href="/forgot-password" className="hover:text-[var(--text-primary)] underline underline-offset-4">
-              Request a new OTP
+              Request a new code
             </Link>
           </p>
         </div>

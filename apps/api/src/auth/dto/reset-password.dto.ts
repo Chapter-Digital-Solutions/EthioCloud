@@ -5,6 +5,7 @@ import {
   IsString,
   Matches,
   MinLength,
+  MaxLength,
 } from 'class-validator';
 
 export class ResetPasswordDto {
@@ -22,6 +23,7 @@ export class ResetPasswordDto {
 
   @IsString()
   @MinLength(8)
+  @MaxLength(128)
   @Matches(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/, {
     message:
       'Password must be at least 8 characters and include uppercase, lowercase, number, and special character',

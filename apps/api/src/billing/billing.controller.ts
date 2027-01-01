@@ -6,6 +6,7 @@ import {
   HttpCode,
   Param,
   Post,
+  Put,
   Query,
   Req,
   Res,
@@ -17,6 +18,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { OrgRoleGuard, RequireRole } from '../auth/guards/org-role.guard';
 import { BillingService } from './billing.service';
 import { CreateCheckoutDto } from './dto/create-checkout.dto';
+import { UpdateSpendGuardDto } from './dto/update-spend-guard.dto';
 
 @Controller('billing')
 export class BillingController {
@@ -34,6 +36,7 @@ export class BillingController {
     return this.billingService.getSubscriptionSummary(
       req.user.id,
       req.organizationId,
+      req.orgRole,
     );
   }
 
@@ -49,6 +52,25 @@ export class BillingController {
   }
 
   @UseGuards(JwtAuthGuard, OrgRoleGuard)
+  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  @Get('spend-guard')
+  getSpendGuard(@Req() req: any) {
+    return this.billingService.getSpendGuard(req.user.id, req.organizationId);
+  }
+
+  @UseGuards(JwtAuthGuard, OrgRoleGuard)
+  @RequireRole('OWNER')
+  @Put('spend-guard')
+  updateSpendGuard(@Req() req: any, @Body() dto: UpdateSpendGuardDto) {
+    return this.billingService.updateSpendGuard(
+      req.user.id,
+      dto,
+      req.organizationId,
+      req.orgRole,
+    );
+  }
+
+  @UseGuards(JwtAuthGuard, OrgRoleGuard)
   @RequireRole('OWNER')
   @Post('cancel')
   cancel(@Req() req: any) {
@@ -59,14 +81,52 @@ export class BillingController {
   }
 
   @UseGuards(JwtAuthGuard, OrgRoleGuard)
-  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  @RequireRole('OWNER')
+  @Post('resume')
+  resume(@Req() req: any) {
+    return this.billingService.resumeSubscription(req.user.id, req.organizationId);
+  }
+
+  @UseGuards(JwtAuthGuard, OrgRoleGuard)
+  @RequireRole('OWNER')
+  @Get('plan-change-preview/:planId')
+  previewPlanChange(@Req() req: any, @Param('planId') planId: string) {
+    return this.billingService.previewPlanChange(req.user.id, planId, req.organizationId);
+  }
+
+  @UseGuards(JwtAuthGuard, OrgRoleGuard)
+  @RequireRole('OWNER')
+  @Post('refund-request')
+  refundRequest(@Req() req: any, @Body() body: { txRef?: string; reason?: string }) {
+    return this.billingService.requestRefund(
+      req.user.id,
+      req.organizationId,
+      (body?.txRef || '').trim(),
+      body?.reason,
+    );
+  }
+
+  // Declared before invoices/:id so "export.csv" is never read as an id.
+  @UseGuards(JwtAuthGuard, OrgRoleGuard)
+  @RequireRole('OWNER')
+  @Get('invoices/export.csv')
+  async exportInvoicesCsv(@Req() req: any, @Res() res: Response) {
+    const csv = await this.billingService.exportPaymentsCsv(req.user.id, req.organizationId);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="semay-payment-history.csv"');
+    res.send(csv);
+  }
+
+  // Invoices carry payer identity: OWNER-only, unlike plan/usage summary.
+  @UseGuards(JwtAuthGuard, OrgRoleGuard)
+  @RequireRole('OWNER')
   @Get('invoices')
   listInvoices(@Req() req: any) {
     return this.billingService.listInvoices(req.user.id, req.organizationId);
   }
 
   @UseGuards(JwtAuthGuard, OrgRoleGuard)
-  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  @RequireRole('OWNER')
   @Get('invoices/:id/download')
   async downloadInvoice(
     @Req() req: any,
@@ -104,8 +164,9 @@ export class BillingController {
     );
   }
 
+  // Verify can settle a payment and upgrade the workspace: OWNER-only.
   @UseGuards(JwtAuthGuard, OrgRoleGuard)
-  @RequireRole('OWNER', 'DEVELOPER', 'VIEWER')
+  @RequireRole('OWNER')
   @Get('verify/:txRef')
   verify(@Req() req: any, @Param('txRef') txRef: string) {
     return this.billingService.verifyTransaction(
