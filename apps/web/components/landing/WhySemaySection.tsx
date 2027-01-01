@@ -43,14 +43,14 @@ export function WhySemaySection() {
       <div className="max-w-7xl mx-auto w-full space-y-12">
         <div className="space-y-3 border-b border-[var(--border-hairline)] pb-8">
           <ScrambleLabel
-            text="WHY SEMAY · FOR ETHIOPIAN DEVELOPERS"
+            text="SECTION 07 · WHY SEMAY · FOR ETHIOPIAN DEVELOPERS"
             className="text-xs uppercase tracking-[0.22em] semay-accent-text block"
           />
           <h2
             className="text-[var(--text-primary)] leading-[0.98] max-w-3xl"
             style={{ fontSize: "clamp(2.2rem, 4.4vw, 3.8rem)", letterSpacing: "-0.04em" }}
           >
-            Deploying from Git and paying in Birr are just the start.{" "}
+            Git deploys and Birr billing are the starting point.{" "}
             <span className="font-serif italic font-normal semay-accent-text">Control</span> is
             the difference.
           </h2>

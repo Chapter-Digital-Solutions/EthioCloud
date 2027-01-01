@@ -63,12 +63,7 @@ const MAX_CAPTURE_BYTES = 5 * 1024 * 1024;
 const MAX_LOG_LINE_CHARS = 8192;
 const PIDS_LIMIT = 128;
 /** Env vars safe to expose to a static-site build (they end up in the bundle). */
-const PUBLIC_BUILD_ENV_PREFIXES = [
-  'NEXT_PUBLIC_',
-  'VITE_',
-  'PUBLIC_',
-  'REACT_APP_',
-];
+const PUBLIC_BUILD_ENV_PREFIXES = ['NEXT_PUBLIC_', 'VITE_', 'PUBLIC_', 'REACT_APP_'];
 const BLOCKED_MOUNT_PATHS = [
   '/',
   '/etc',
@@ -124,7 +119,9 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
     @Optional() private readonly prisma?: PrismaService,
   ) {
     this.archive = archiveService || new ArchiveService();
-    this.protection = prisma ? new DeploymentProtectionService(prisma) : null;
+    this.protection = prisma
+      ? new DeploymentProtectionService(prisma)
+      : null;
     const rootDir =
       fs.existsSync(path.resolve(process.cwd(), 'package.json')) &&
       (fs
@@ -169,10 +166,7 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
 
   private async ensureNetwork(netName: string): Promise<string> {
     try {
-      await this.execCapture(
-        ['docker', 'network', 'inspect', netName],
-        this.buildsDir,
-      );
+      await this.execCapture(['docker', 'network', 'inspect', netName], this.buildsDir);
     } catch {
       await this.execCapture(
         [
@@ -206,10 +200,7 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
       this.getBuildNetworkName(projectId),
     ]) {
       try {
-        await this.execCapture(
-          ['docker', 'network', 'rm', netName],
-          this.buildsDir,
-        );
+        await this.execCapture(['docker', 'network', 'rm', netName], this.buildsDir);
         this.logger.log(`Removed project Docker network '${netName}'.`);
       } catch {
         // ignore if already removed or still in use
@@ -404,9 +395,7 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
       let errOut = '';
       const timer = setTimeout(() => {
         child.kill('SIGKILL');
-        reject(
-          new Error(`Command '${args[0]}' timed out after ${timeoutMs}ms`),
-        );
+        reject(new Error(`Command '${args[0]}' timed out after ${timeoutMs}ms`));
       }, timeoutMs);
       timer.unref?.();
       child.stdout?.on('data', (d) => {
@@ -445,9 +434,7 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
   ): Promise<void> {
     return new Promise((resolve, reject) => {
       if (signal?.aborted) {
-        return reject(
-          new Error('Build aborted due to timeout or cancellation.'),
-        );
+        return reject(new Error('Build aborted due to timeout or cancellation.'));
       }
       const child = spawn(args[0], args.slice(1), {
         cwd,
@@ -479,9 +466,7 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
         }
         settle(() =>
           reject(
-            new Error(
-              'Build exceeded the time limit or was cancelled and was terminated.',
-            ),
+            new Error('Build exceeded the time limit or was cancelled and was terminated.'),
           ),
         );
       };
@@ -618,8 +603,7 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
       });
 
     const isPortFree = async (port: number) => {
-      if (usedDockerPorts.has(port) || this.reservedPorts.has(port))
-        return false;
+      if (usedDockerPorts.has(port) || this.reservedPorts.has(port)) return false;
       return canBind(port, '0.0.0.0');
     };
 
@@ -731,7 +715,9 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
     await this.proxy.removeRoute(host).catch(() => {});
     // Firewall routes are keyed by project name; leaving them would make
     // a future project reusing this name inherit the old IP blocks.
-    await this.proxy.removeProjectFirewall?.(projectName)?.catch?.(() => false);
+    await this.proxy.removeProjectFirewall?.(projectName)?.catch?.(
+      () => false,
+    );
     await this.protection?.removeForHost(host).catch(() => false);
   }
 
@@ -794,7 +780,11 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
     );
     await this.protection?.removeForHost(oldHost).catch(() => false);
     if (routed) {
-      await this.syncProtectionRoute({ id: projectId }, newHost, 'PRODUCTION');
+      await this.syncProtectionRoute(
+        { id: projectId },
+        newHost,
+        'PRODUCTION',
+      );
     }
     const existing = this.runningApps.get(projectId);
     if (existing) {
@@ -839,15 +829,10 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
       // Archive keys are minted as "<projectId>/<uuid>.zip"; never let one
       // project deploy (and thereby read) another project's archive.
       const keyProject = String(effectiveArchiveKey).split('/')[0];
-      if (
-        project.id &&
-        keyProject !== String(project.id).replace(/[^a-zA-Z0-9_-]/g, '')
-      ) {
+      if (project.id && keyProject !== String(project.id).replace(/[^a-zA-Z0-9_-]/g, '')) {
         throw new Error('Archive does not belong to this project.');
       }
-      onLog(
-        '[ARCHIVE] Extracting validated ZIP bundle into isolated workspace...',
-      );
+      onLog('[ARCHIVE] Extracting validated ZIP bundle into isolated workspace...');
       if (fs.existsSync(projectDir)) {
         fs.rmSync(projectDir, { recursive: true, force: true });
       }
@@ -899,25 +884,14 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
         await clone(true);
       } catch (err) {
         if (signal?.aborted) throw err;
-        onLog(
-          `[WARN] Branch '${safeBranch}' clone failed, cloning default branch...`,
-        );
+        onLog(`[WARN] Branch '${safeBranch}' clone failed, cloning default branch...`);
         await clone(false);
       }
     } else {
       onLog(`[GIT] Syncing latest commits on '${safeBranch}'...`);
       try {
         await runGit(
-          [
-            '-C',
-            projectDir,
-            'fetch',
-            '--depth',
-            '1',
-            '--no-tags',
-            'origin',
-            safeBranch,
-          ],
+          ['-C', projectDir, 'fetch', '--depth', '1', '--no-tags', 'origin', safeBranch],
           projectDir,
         );
         await runGit(
@@ -929,9 +903,7 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
         );
       } catch (err: any) {
         if (signal?.aborted) throw err;
-        onLog(
-          `[WARN] Git sync failed (${err.message}). Re-cloning workspace...`,
-        );
+        onLog(`[WARN] Git sync failed (${err.message}). Re-cloning workspace...`);
         await clone(true).catch(() => clone(false));
       }
     }
@@ -950,11 +922,8 @@ export class AppRunnerService implements OnModuleInit, OnModuleDestroy {
             projectDir,
           );
         } catch {
-          await runGit(
-            ['-C', projectDir, 'fetch', '--unshallow'],
-            projectDir,
-          ).catch(() =>
-            runGit(['-C', projectDir, 'fetch', 'origin'], projectDir),
+          await runGit(['-C', projectDir, 'fetch', '--unshallow'], projectDir).catch(
+            () => runGit(['-C', projectDir, 'fetch', 'origin'], projectDir),
           );
         }
         await runGit(
@@ -1358,7 +1327,11 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
       const attachedVolumes = await this.prisma.persistentVolume
         .findMany({ where: { attachedTo: `project:${project.id}` } })
         .catch(() => []);
-      const volumesRoot = path.resolve(this.dataDir, 'compute', 'volumes');
+      const volumesRoot = path.resolve(
+        this.dataDir,
+        'compute',
+        'volumes',
+      );
       for (const vol of attachedVolumes) {
         const mountPath = path.posix.normalize(
           String(vol.mountPath || '/data').trim(),
@@ -1402,9 +1375,7 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
     try {
       for (let idx = 0; idx < replicaCount; idx++) {
         if (signal?.aborted) {
-          throw new Error(
-            'Deployment cancelled or timed out before launch completed.',
-          );
+          throw new Error('Deployment cancelled or timed out before launch completed.');
         }
         const hostPort = await this.findFreePort(this.nextPort);
         const suffix = replicaCount > 1 ? `-r${idx + 1}` : '';
@@ -1698,23 +1669,23 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
       }
       try {
         await this.execCommand(
-          [
-            'docker',
-            'build',
-            '--network',
-            buildNetwork,
-            ...this.buildResourceArgs(project),
-            '--ulimit',
-            'nofile=4096:4096',
-            '--label',
-            'semay.managed=true',
-            '--label',
-            `semay.project=${String(project.id || '')}`,
-            ...(dockerfile ? ['-f', dockerfile] : []),
-            '-t',
-            imageName,
-            projectDir,
-          ],
+        [
+          'docker',
+          'build',
+          '--network',
+          buildNetwork,
+          ...this.buildResourceArgs(project),
+          '--ulimit',
+          'nofile=4096:4096',
+          '--label',
+          'semay.managed=true',
+          '--label',
+          `semay.project=${String(project.id || '')}`,
+          ...(dockerfile ? ['-f', dockerfile] : []),
+          '-t',
+          imageName,
+          projectDir,
+        ],
           projectDir,
           onLog,
           activeSignal,
@@ -1749,10 +1720,8 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
             project.installCommand || 'npm install --production=false',
             'Install command',
           );
-          const trimmedInstall = requestedInstall.trim();
           const installCmd =
-            trimmedInstall === 'npm install' ||
-            (trimmedInstall === 'npm ci' && !hasLockfile)
+            requestedInstall === 'npm ci' && !hasLockfile
               ? 'npm install --production=false'
               : requestedInstall;
           const buildCmd = validateSingleLineCommand(
@@ -1903,9 +1872,7 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
 
     if (activeSignal.aborted) {
       for (const cid of launched.containerIds) await this.stopContainer(cid);
-      throw new Error(
-        'Deployment cancelled or timed out after launch; new containers removed.',
-      );
+      throw new Error('Deployment cancelled or timed out after launch; new containers removed.');
     }
 
     const primaryContainerId = launched.containerIds[0];
@@ -2072,14 +2039,7 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
     const maxImageMb = Number(process.env.SEMAY_MAX_IMAGE_MB || 4096);
     try {
       const sizeOut = await this.execCapture(
-        [
-          'docker',
-          'image',
-          'inspect',
-          '--format',
-          '{{.Size}}',
-          parsed.reference,
-        ],
+        ['docker', 'image', 'inspect', '--format', '{{.Size}}', parsed.reference],
         this.buildsDir,
       );
       const sizeMb = Number(sizeOut.trim()) / (1024 * 1024);
@@ -2267,10 +2227,7 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
     ) {
       throw new Error('Invalid image reference for scaling.');
     }
-    const target = Math.max(
-      1,
-      Math.min(10, Math.floor(Number(targetReplicas) || 1)),
-    );
+    const target = Math.max(1, Math.min(10, Math.floor(Number(targetReplicas) || 1)));
     const envVars = validateEnvVars(project.envVars || []);
     const projectNetwork = await this.ensureProjectNetwork(project.id);
     const safeSlug = this.projectSlug(project);
@@ -2470,10 +2427,7 @@ server.listen(port, '0.0.0.0', () => console.log('Listening on 0.0.0.0:' + port)
         );
         return 'FAILED';
       }
-      await this.execCapture(
-        ['docker', 'restart', containerId],
-        this.buildsDir,
-      );
+      await this.execCapture(['docker', 'restart', containerId], this.buildsDir);
       this.logger.warn(
         `Auto-restarted stopped container ${containerId.slice(0, 12)}.`,
       );

@@ -70,7 +70,7 @@ export function HorizontalTourSection() {
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 z-30">
             <div className="space-y-2">
               <ScrambleLabel
-                text="HOW SEMAY WORKS, IN 3 PARTS"
+                text="SECTION 03 · HOW THE 3 CLOUD LAYERS WORK TOGETHER"
                 className="text-xs uppercase tracking-[0.22em] semay-accent-text block"
               />
               <h2

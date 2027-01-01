@@ -92,7 +92,7 @@ export default function Home() {
         >
           <div className="max-w-7xl mx-auto w-full space-y-8">
             <ScrambleLabel
-              text={"Built for Ethiopian developers · Pay in Birr, no USD card".toUpperCase()}
+              text={"Built for Ethiopian developers · Docker + Caddy + MinIO S3".toUpperCase()}
               className="text-xs uppercase tracking-[0.22em] semay-accent-text block"
             />
 
@@ -111,7 +111,7 @@ export default function Home() {
             </h1>
 
             <p className="text-base sm:text-xl text-[var(--text-muted)] max-w-2xl leading-relaxed">
-              {"Semay puts your website or app online. Connect your code and Semay builds and runs it, adds a database if you need one, and you pay in Birr — with a monthly cap you set, so a bill can never surprise you."}
+              {"Push Git. Semay builds your frontend, runs Docker containers, provisions PostgreSQL, and settles in ETB — with a hard Birr spend cap so a bill can never surprise you."}
             </p>
             <p className="font-mono text-xs text-[var(--text-muted)]">
               <span className="font-serif italic text-base semay-accent-text">ሰማይ</span>
@@ -124,7 +124,7 @@ export default function Home() {
                   href="/register"
                   className="h-12 px-7 rounded-md semay-btn-primary inline-flex items-center gap-2.5 text-sm font-semibold"
                 >
-                  <span>{"Create free account"}</span>
+                  <span>{"Deploy"}</span>
                   <ArrowRight className="w-4 h-4" />
                 </Link>
               </Magnetic>
@@ -153,7 +153,8 @@ export default function Home() {
               </Magnetic>
             </div>
             <p className="font-mono text-[12px] leading-relaxed text-[var(--text-muted)] max-w-xl">
-              First step: create a free account, then connect your GitHub code once — every push after that publishes a new version. No GitHub? Upload a ZIP file instead.
+              Connect a GitHub repo once — every push to main triggers a build.
+              No repo? Deploy a ZIP archive instead.
             </p>
 
             {/* Birr ledger strip: real plan prices, real rails, real cap. */}
@@ -172,14 +173,15 @@ export default function Home() {
                   <dd className="mt-1 text-sm text-[var(--text-primary)]">1,800 ETB<span className="text-[var(--text-muted)]">/mo</span></dd>
                 </div>
                 <div>
-                  <dt className="uppercase tracking-wider text-[var(--text-muted)]">Pay with</dt>
+                  <dt className="uppercase tracking-wider text-[var(--text-muted)]">Settle via</dt>
                   <dd className="mt-1 text-sm text-[var(--text-primary)]">Chapa · Telebirr</dd>
                 </div>
               </dl>
               <p className="mt-3 font-mono text-[12px] text-[var(--text-muted)]">
-                Birr Spend Guard: set the most you will pay each month — Semay can pause paid extras at your cap instead of charging past it.{" "}
+                Birr Spend Guard: set a hard monthly cap — paid resources can
+                auto-pause at the cap instead of billing past it.{" "}
                 <Link href="/#ch-pricing" className="underline underline-offset-4 text-[var(--text-primary)] semay-focusable">
-                  See prices
+                  See the pricing ledger
                 </Link>
               </p>
             </div>

@@ -20,12 +20,6 @@ export class UpdateUserStatusDto {
   status: 'ACTIVE' | 'SUSPENDED';
 }
 
-export class VerifyPlatformBackupDto {
-  @IsString()
-  @IsNotEmpty()
-  key: string;
-}
-
 export class RestorePlatformBackupDto {
   @IsString()
   @IsNotEmpty()
@@ -52,8 +46,7 @@ export class AdminUpsertPlanDto {
   @IsNotEmpty()
   @MaxLength(50)
   @Matches(/^[a-z0-9][a-z0-9_-]*$/, {
-    message:
-      'Plan id must be lowercase letters, numbers, hyphens or underscores',
+    message: 'Plan id must be lowercase letters, numbers, hyphens or underscores',
   })
   id: string;
 

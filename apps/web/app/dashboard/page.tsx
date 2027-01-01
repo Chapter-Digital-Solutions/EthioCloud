@@ -122,8 +122,18 @@ export default function DashboardPage() {
 
   const alerts = useMemo(() => {
     const items: Array<{ key: string; tone: "error" | "warn"; text: string; href: string; cta: string }> = [];
-    // Failed deployments are shown in the projects table below (status, reason, Inspect),
-    // so they are not repeated as top alerts.
+    for (const p of projects) {
+      const key = projectStatusKey(p);
+      if (key === "failed") {
+        items.push({
+          key: `failed-${p.id}`,
+          tone: "error",
+          text: `${p.name}: latest deployment failed${p.deployments?.[0]?.failureReason ? ` — ${p.deployments[0].failureReason}` : ""}`,
+          href: `/projects/${p.id}`,
+          cta: "Inspect",
+        });
+      }
+    }
     const inFlight = projects.filter((p) => ["queued", "building"].includes(projectStatusKey(p)));
     if (inFlight.length > 0) {
       items.push({

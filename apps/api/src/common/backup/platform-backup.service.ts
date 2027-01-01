@@ -1,5 +1,4 @@
 import {
-  BadRequestException,
   Injectable,
   Logger,
   OnModuleDestroy,
@@ -295,50 +294,28 @@ export class PlatformBackupService implements OnModuleInit, OnModuleDestroy {
     );
   }
 
-  private computeSha256(buf: Buffer): string {
-    return crypto.createHash('sha256').update(buf).digest('hex');
-  }
-
-  private validateSqlDump(buf: Buffer): { valid: boolean; reason?: string } {
-    if (!buf || buf.length === 0) {
-      return { valid: false, reason: 'Backup snapshot is empty (0 bytes).' };
+  private assertLooksLikePgDump(buf: Buffer): void {
+    if (buf.length === 0) {
+      throw new Error('Database dump is empty; refusing to store it as a backup.');
     }
-    const sample = buf.subarray(0, Math.min(buf.length, 4096));
-    if (sample.includes(0)) {
-      return {
-        valid: false,
-        reason:
-          'Backup snapshot appears binary or corrupted (unexpected NUL byte).',
-      };
-    }
-    const text = buf.toString('utf8', 0, Math.min(buf.length, 1024 * 1024));
-    const looksLikeSql =
-      /PostgreSQL database dump|CREATE TABLE|COPY .* FROM stdin|INSERT INTO/i.test(
-        text,
-      ) ||
-      /^\s*(?:--|SET\s+|CREATE\s+|DROP\s+|ALTER\s+|COPY\s+|INSERT\s+|BEGIN;|SELECT\s+)/im.test(
-        sample.toString('utf8'),
+    const head = buf.subarray(0, 8192).toString('utf8');
+    if (
+      !/PostgreSQL database dump|CREATE TABLE|COPY .* FROM stdin|INSERT INTO/i.test(
+        head,
+      ) &&
+      !/CREATE TABLE|COPY .* FROM stdin/i.test(buf.toString('utf8', 0, Math.min(buf.length, 1024 * 1024)))
+    ) {
+      throw new Error(
+        'Database dump does not look like pg_dump output; refusing to store or restore it.',
       );
-    if (!looksLikeSql) {
-      return {
-        valid: false,
-        reason:
-          'Backup snapshot does not contain valid PostgreSQL SQL statements (does not look like pg_dump output).',
-      };
     }
-    return { valid: true };
   }
 
   async backupNow() {
     await this.ensureBucket();
     const dumpBuffer = await this.dumpDatabase();
-    const sqlCheck = this.validateSqlDump(dumpBuffer);
-    if (!sqlCheck.valid) {
-      throw new BadRequestException(
-        sqlCheck.reason || 'Generated backup is invalid.',
-      );
-    }
-    const sha256 = this.computeSha256(dumpBuffer);
+    this.assertLooksLikePgDump(dumpBuffer);
+    const sha256 = crypto.createHash('sha256').update(dumpBuffer).digest('hex');
     const key = `platform-db-${new Date().toISOString().replace(/[:.]/g, '-')}.sql`;
     await this.getS3().send(
       new PutObjectCommand({
@@ -350,9 +327,7 @@ export class PlatformBackupService implements OnModuleInit, OnModuleDestroy {
       }),
     );
     const sizeMb = parseFloat((dumpBuffer.length / (1024 * 1024)).toFixed(4));
-    this.logger.log(
-      `Platform DB backup uploaded: ${key} (${sizeMb} MB, sha256=${sha256.slice(0, 12)}...)`,
-    );
+    this.logger.log(`Platform DB backup uploaded: ${key} (${sizeMb} MB)`);
     await this.pruneOldBackups().catch((err) =>
       this.logger.warn(
         `Backup retention prune failed: ${redactSecrets(err?.message || err)}`,
@@ -387,11 +362,8 @@ export class PlatformBackupService implements OnModuleInit, OnModuleDestroy {
 
   async listBackups() {
     await this.ensureBucket();
-    const items: Array<{
-      key: string;
-      sizeBytes: number;
-      lastModified: string;
-    }> = [];
+    const items: Array<{ key: string; sizeBytes: number; lastModified: string }> =
+      [];
     let continuationToken: string | undefined;
     do {
       const res = await this.getS3().send(
@@ -416,26 +388,20 @@ export class PlatformBackupService implements OnModuleInit, OnModuleDestroy {
     return items.sort((a, b) => (a.lastModified < b.lastModified ? 1 : -1));
   }
 
-  private async fetchAndVerifyBackup(key: string) {
+  async restoreBackup(key: string) {
     if (!BACKUP_KEY_PATTERN.test(key || '')) {
-      throw new BadRequestException(
+      throw new Error(
         'Invalid backup key. Choose a platform-db-*.sql backup from the list.',
       );
     }
     await this.ensureBucket();
 
-    const s3 = this.getS3();
-    let expectedSha256Header: string | undefined;
-    try {
-      const head = await s3.send(
-        new HeadObjectCommand({ Bucket: PLATFORM_BACKUP_BUCKET, Key: key }),
-      );
-      expectedSha256Header = head.Metadata?.sha256;
-    } catch {
-      // Fall through to GetObjectCommand metadata when HeadObject is unavailable
-    }
+    const head = await this.getS3().send(
+      new HeadObjectCommand({ Bucket: PLATFORM_BACKUP_BUCKET, Key: key }),
+    );
+    const expectedSha256 = head.Metadata?.sha256;
 
-    const res = await s3.send(
+    const res = await this.getS3().send(
       new GetObjectCommand({ Bucket: PLATFORM_BACKUP_BUCKET, Key: key }),
     );
     const chunks: Buffer[] = [];
@@ -446,60 +412,27 @@ export class PlatformBackupService implements OnModuleInit, OnModuleDestroy {
     for await (const chunk of res.Body as any) {
       total += chunk.length;
       if (total > maxBytes) {
-        throw new BadRequestException(
-          'Backup object exceeds the maximum restore size.',
-        );
+        throw new Error('Backup object exceeds the maximum restore size.');
       }
       chunks.push(Buffer.from(chunk));
     }
     const sqlBuffer = Buffer.concat(chunks);
-    const actualSha256 = this.computeSha256(sqlBuffer);
+    this.assertLooksLikePgDump(sqlBuffer);
 
-    const metadata = (res as any).Metadata as
-      Record<string, string> | undefined;
-    const rawExpected = metadata?.sha256 || expectedSha256Header;
-    const expectedSha256 =
-      typeof rawExpected === 'string' && rawExpected.trim()
-        ? rawExpected.trim().toLowerCase()
-        : null;
-    const sqlCheck = this.validateSqlDump(sqlBuffer);
-
-    let valid = true;
-    let reason = expectedSha256
-      ? 'SHA-256 checksum and SQL structure verified.'
-      : 'SQL structure verified (legacy backup without SHA-256 metadata).';
-
-    if (expectedSha256 && expectedSha256 !== actualSha256) {
-      valid = false;
-      reason = `Backup integrity check failed: SHA-256 mismatch (expected ${expectedSha256.slice(0, 12)}..., got ${actualSha256.slice(0, 12)}...).`;
-    } else if (!sqlCheck.valid) {
-      valid = false;
-      reason = sqlCheck.reason || 'Backup SQL validation failed.';
-    }
-
-    return {
-      sqlBuffer,
-      verification: {
-        valid,
-        key,
-        bytes: sqlBuffer.length,
-        sha256: actualSha256,
-        expectedSha256,
-        hasChecksumMetadata: Boolean(expectedSha256),
-        reason,
-      },
-    };
-  }
-
-  async verifyBackup(key: string) {
-    const { verification } = await this.fetchAndVerifyBackup(key);
-    return verification;
-  }
-
-  async restoreBackup(key: string) {
-    const { sqlBuffer, verification } = await this.fetchAndVerifyBackup(key);
-    if (!verification.valid) {
-      throw new BadRequestException(verification.reason);
+    if (expectedSha256) {
+      const actual = crypto
+        .createHash('sha256')
+        .update(sqlBuffer)
+        .digest('hex');
+      if (actual !== expectedSha256) {
+        throw new Error(
+          'Backup integrity check failed (sha256 mismatch). The stored backup is corrupt; restore refused.',
+        );
+      }
+    } else {
+      this.logger.warn(
+        `Backup ${key} has no stored checksum (created before integrity checks); restoring without verification.`,
+      );
     }
 
     // Safety net: snapshot the current database first. If that fails, do
@@ -510,17 +443,13 @@ export class PlatformBackupService implements OnModuleInit, OnModuleDestroy {
     );
 
     await this.applyRestore(sqlBuffer);
-    this.logger.log(
-      `Platform DB restored from MinIO backup: ${key} (sha256=${verification.sha256.slice(0, 12)}...)`,
-    );
+    this.logger.log(`Platform DB restored from MinIO backup: ${key}`);
     return {
       restored: true,
       key,
       bytes: sqlBuffer.length,
-      sha256: verification.sha256,
-      verified: true,
       safetyBackupKey: safety.key,
-      checksumVerified: verification.hasChecksumMetadata,
+      checksumVerified: Boolean(expectedSha256),
     };
   }
 }
