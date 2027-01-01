@@ -7,8 +7,8 @@ import type { OverviewMetrics } from "./types";
 interface Props {
   metrics: OverviewMetrics | null;
   loading: boolean;
-  /** Label of the active range window, e.g. "7d" or "Dec 1 – Dec 14". */
-  windowLabel?: string;
+  range?: "1h" | "24h" | "7d";
+  onRangeChange?: (range: "1h" | "24h" | "7d") => void;
 }
 
 const TICK_COUNT = 24;
@@ -59,7 +59,19 @@ function TickMatrixMeter({
   );
 }
 
-export function ResourceMetricsPanel({ metrics, loading, windowLabel }: Props) {
+export function ResourceMetricsPanel({
+  metrics,
+  loading,
+  range = "7d",
+  onRangeChange,
+}: Props) {
+  const [internalRange, setInternalRange] = useState<"1h" | "24h" | "7d">(range);
+  const windowRange = onRangeChange ? range : internalRange;
+
+  const handleRangeSelect = (nextRange: "1h" | "24h" | "7d") => {
+    setInternalRange(nextRange);
+    onRangeChange?.(nextRange);
+  };
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
   const cpu = metrics?.resources.cpuPercent ?? 0;
@@ -75,7 +87,6 @@ export function ResourceMetricsPanel({ metrics, loading, windowLabel }: Props) {
 
   const activity = metrics?.deploymentActivity ?? [];
   const maxCount = Math.max(1, ...activity.map((a) => a.count ?? 0));
-  const anyDeployments = activity.some((a) => (a.count ?? 0) > 0);
 
   const svgWidth = 280;
   const svgHeight = 76;
@@ -104,10 +115,6 @@ export function ResourceMetricsPanel({ metrics, loading, windowLabel }: Props) {
 
   const hovered = hoverIdx !== null ? coords[hoverIdx] : null;
 
-  // Keep the x-axis readable for hourly buckets: show at most ~8 labels.
-  const labelStep = Math.max(1, Math.ceil(activity.length / 8));
-  const visibleLabels = activity.filter((_, idx) => idx % labelStep === 0);
-
   return (
     <section className="space-y-4">
       <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] pb-2.5">
@@ -117,11 +124,24 @@ export function ResourceMetricsPanel({ metrics, loading, windowLabel }: Props) {
             How much you are using
           </h2>
         </div>
-        {windowLabel && (
-          <span className="font-mono text-xs text-[var(--text-muted)]">
-            {windowLabel}
-          </span>
-        )}
+
+        <div className="inline-flex items-center gap-3 font-mono text-xs">
+          {(["1h", "24h", "7d"] as const).map((rangeOption) => (
+            <button
+              key={rangeOption}
+              type="button"
+              onClick={() => handleRangeSelect(rangeOption)}
+              aria-pressed={windowRange === rangeOption}
+              className={`pb-1 px-2 min-h-10 border-b-2 transition-colors cursor-pointer ${
+                windowRange === rangeOption
+                  ? "border-[#10B981] text-[var(--text-primary)] font-semibold"
+                  : "border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              {rangeOption}
+            </button>
+          ))}
+        </div>
       </div>
 
       {loading ? (
@@ -152,7 +172,7 @@ export function ResourceMetricsPanel({ metrics, loading, windowLabel }: Props) {
               </>
             ) : (
               <p className="text-xs text-[var(--text-muted)] py-1">
-                No CPU/memory samples in this window. Apps running is live right now; usage samples only exist while an app runs inside the selected dates.
+                No running containers in this range, so there are no CPU/memory samples to report — deploy or start an app to see live usage.
               </p>
             )}
 
@@ -181,18 +201,11 @@ export function ResourceMetricsPanel({ metrics, loading, windowLabel }: Props) {
 
           <div className="pt-3 border-t border-[var(--border-hairline)] space-y-2">
             <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
-              <span>
-                Deployment activity{windowLabel ? ` (${windowLabel})` : ""}
-              </span>
-              <span
-                className="font-mono text-xs text-[var(--text-primary)]"
-                title="Running apps is a live count right now. It is not limited to the selected dates."
-              >
+              <span>Deployment activity ({windowRange})</span>
+              <span className="font-mono text-xs text-[var(--text-primary)]">
                 {hovered
-                  ? hovered.count === null
-                    ? `${hovered.day} · deployments unavailable`
-                    : `${hovered.day} · ${hovered.count} deploy${hovered.count === 1 ? "" : "s"}`
-                  : `${activeContainers} running now (live)`}
+                  ? hovered.count === null ? `${hovered.day} · deployments unavailable` : `${hovered.day} · ${hovered.count} deploy${hovered.count === 1 ? "" : "s"}`
+                  : `${activeContainers} active`}
               </span>
             </div>
 
@@ -273,12 +286,12 @@ export function ResourceMetricsPanel({ metrics, loading, windowLabel }: Props) {
                       />
                     )}
 
-                    {/* 3px point markers on non-zero buckets */}
+                    {/* 3px point markers on non-zero days */}
                     {coords.map(
                       (c, idx) =>
                         (c.count ?? 0) > 0 && (
                           <circle
-                            key={`pt-${idx}-${c.day}`}
+                            key={c.day}
                             cx={c.x}
                             cy={c.y}
                             r={hoverIdx === idx ? 4 : 3}
@@ -292,7 +305,7 @@ export function ResourceMetricsPanel({ metrics, loading, windowLabel }: Props) {
                       const colW = plotW / Math.max(1, coords.length);
                       return (
                         <rect
-                          key={`hit-${idx}-${c.day}`}
+                          key={`hit-${c.day}`}
                           x={c.x - colW / 2}
                           y={0}
                           width={colW}
@@ -306,22 +319,18 @@ export function ResourceMetricsPanel({ metrics, loading, windowLabel }: Props) {
                   </svg>
                 </div>
 
-                <div className="flex items-center justify-between gap-2 font-mono text-xs text-[var(--text-muted)] px-1 overflow-x-auto">
-                  {visibleLabels.map((pt, idx) => (
-                    <span key={`${idx}-${pt.day}`} className="shrink-0">
+                <div className="flex items-center justify-between font-mono text-xs text-[var(--text-muted)] px-1 overflow-x-auto">
+                  {activity.map((pt, idx) => (
+                    <span
+                      key={pt.day}
+                      className={
+                        hoverIdx === idx ? "text-[var(--text-primary)] font-semibold" : ""
+                      }
+                    >
                       {pt.day}
                     </span>
                   ))}
                 </div>
-
-                {!anyDeployments && (
-                  <p className="text-xs text-[var(--text-muted)] pt-1">
-                    No deployments in this window, so the chart has no points.
-                    {activeContainers > 0
-                      ? ` ${activeContainers} app${activeContainers === 1 ? " is" : "s are"} running now — that is a live count, not tied to the dates.`
-                      : ""}
-                  </p>
-                )}
               </div>
             )}
           </div>

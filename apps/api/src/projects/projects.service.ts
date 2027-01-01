@@ -2342,50 +2342,25 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
     userId: string,
     range = '7d',
     organizationId?: string,
-    from?: string,
-    to?: string,
   ) {
     const validRanges = ['1h', '24h', '7d', '30d', 'today', 'yesterday'];
-    const isCustom = Boolean(from || to);
-    if (!isCustom && !validRanges.includes(range)) {
+    if (!validRanges.includes(range)) {
       throw new BadRequestException(
         `Invalid metrics range '${range}'. Use one of: ${validRanges.join(', ')}.`,
       );
     }
+    // Build cache key that includes workspace scope and range
+    const scopeKey = organizationId || userId;
+    const cacheKey = `${scopeKey}__${range}`;
+    const cached = this.overviewCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.data;
+    }
 
-    // Compute the window for recentActivity / deploymentActivity filtering.
-    // Custom ranges use explicit ISO from/to values; the span is clamped to 90 days.
+    // Compute the "since" date for recentActivity / deploymentActivity filtering
     const now = new Date();
-    const DAY_MS = 24 * 60 * 60 * 1000;
-    const MAX_CUSTOM_SPAN_MS = 90 * DAY_MS;
     let since: Date;
-    let until: Date = now;
-
-    if (isCustom) {
-      const parsedFrom = from ? new Date(from) : null;
-      const parsedTo = to ? new Date(to) : null;
-      if (
-        !parsedFrom ||
-        !parsedTo ||
-        Number.isNaN(parsedFrom.getTime()) ||
-        Number.isNaN(parsedTo.getTime())
-      ) {
-        throw new BadRequestException(
-          "Custom range needs valid 'from' and 'to' ISO dates.",
-        );
-      }
-      if (parsedFrom >= parsedTo) {
-        throw new BadRequestException("'from' must be earlier than 'to'.");
-      }
-      if (parsedTo.getTime() - parsedFrom.getTime() > MAX_CUSTOM_SPAN_MS) {
-        throw new BadRequestException(
-          'Custom range cannot be longer than 90 days. Pick a shorter span.',
-        );
-      }
-      since = parsedFrom;
-      // Do not query the future: clamp the end to now.
-      until = parsedTo > now ? now : parsedTo;
-    } else if (range === '1h') {
+    if (range === '1h') {
       since = new Date(Date.now() - 60 * 60 * 1000);
     } else if (range === '24h') {
       since = new Date(Date.now() - 24 * 60 * 60 * 1000);
@@ -2396,8 +2371,6 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
       since = new Date(now);
       since.setDate(since.getDate() - 1);
       since.setHours(0, 0, 0, 0);
-      until = new Date(now);
-      until.setHours(0, 0, 0, 0);
     } else if (range === '30d') {
       since = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
     } else {
@@ -2405,15 +2378,15 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
       since = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
     }
 
-    // Build cache key that includes workspace scope and range window
-    const scopeKey = organizationId || userId;
-    const cacheKey = isCustom
-      ? `${scopeKey}__${since.toISOString()}__${until.toISOString()}`
-      : `${scopeKey}__${range}`;
-    const cached = this.overviewCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) {
-      return cached.data;
-    }
+    // 'until' is end-of-yesterday for 'yesterday', otherwise now
+    const until: Date =
+      range === 'yesterday'
+        ? (() => {
+            const d = new Date(now);
+            d.setHours(0, 0, 0, 0);
+            return d;
+          })()
+        : now;
 
     const scopeFilter = workspaceWhere(userId, organizationId);
 
@@ -2479,10 +2452,7 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
           orderBy: { createdAt: 'desc' },
         }),
         this.prisma.deployment.findMany({
-          where: {
-            project: scopeFilter,
-            createdAt: { gte: since, lte: until },
-          },
+          where: { project: scopeFilter, createdAt: { gte: since } },
           select: {
             id: true,
             status: true,
@@ -2490,7 +2460,7 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
             project: { select: { name: true } },
           },
           orderBy: { createdAt: 'desc' },
-          take: 500,
+          take: 250,
         }),
       ]);
     const sectionNames = [
@@ -2597,56 +2567,27 @@ export class ProjectsService implements OnModuleInit, OnModuleDestroy {
           )
         : 0;
 
-    // Build deployment activity buckets from the window span:
-    // hourly for 2 days or less, daily for 3-30 days, weekly for longer spans.
+    // Build deployment activity buckets based on range
     const deploymentActivity: Array<{ day: string; count: number | null }> = [];
-    const spanMs = Math.max(1, until.getTime() - since.getTime());
-    const granularity: 'hour' | 'day' | 'week' =
-      spanMs <= 2 * DAY_MS ? 'hour' : spanMs <= 30 * DAY_MS ? 'day' : 'week';
-
-    const cursor = new Date(since);
-    cursor.setMinutes(0, 0, 0);
-    if (granularity !== 'hour') cursor.setHours(0, 0, 0, 0);
-    if (granularity === 'week') {
-      // Weeks start on Monday.
-      const dow = (cursor.getDay() + 6) % 7;
-      cursor.setDate(cursor.getDate() - dow);
-    }
-
-    const bucketLabel = (d: Date): string => {
-      if (granularity === 'hour' && d.getHours() !== 0) {
-        return d.toLocaleTimeString('en-US', {
-          hour: '2-digit',
-          minute: '2-digit',
-          hour12: false,
-        });
+    const daysBack =
+      range === 'today' || range === 'yesterday' ? 1 : range === '30d' ? 30 : 7;
+    for (let i = daysBack - 1; i >= 0; i--) {
+      const d = new Date(now);
+      d.setHours(0, 0, 0, 0);
+      d.setDate(d.getDate() - i);
+      if (range === 'yesterday') {
+        // shift the whole window back one day
+        d.setDate(d.getDate() - 1);
       }
-      return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-    };
-
-    // Safety cap: a 90-day hourly request can never produce more than ~2160 points,
-    // and the span guard keeps real requests far below this.
-    const MAX_BUCKETS = 400;
-    while (cursor < until && deploymentActivity.length < MAX_BUCKETS) {
-      const bucketStart = new Date(cursor);
-      const bucketEnd = new Date(bucketStart);
-      if (granularity === 'hour') bucketEnd.setHours(bucketEnd.getHours() + 1);
-      else if (granularity === 'day') bucketEnd.setDate(bucketEnd.getDate() + 1);
-      else bucketEnd.setDate(bucketEnd.getDate() + 7);
+      const next = new Date(d);
+      next.setDate(next.getDate() + 1);
       const count = deployments.filter((dep) => {
         const dt = new Date(dep.createdAt);
-        return dt >= bucketStart && dt < bucketEnd && dt <= until;
+        return dt >= d && dt < next;
       }).length;
       deploymentActivity.push({
-        day: bucketLabel(bucketStart),
+        day: d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
         count: failed('deployments') ? null : count,
-      });
-      cursor.setTime(bucketEnd.getTime());
-    }
-    if (deploymentActivity.length === 0) {
-      deploymentActivity.push({
-        day: bucketLabel(new Date(until)),
-        count: failed('deployments') ? null : 0,
       });
     }
 

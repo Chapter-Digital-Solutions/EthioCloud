@@ -526,32 +526,12 @@ export class GithubService {
     if (!/^[A-Za-z0-9._/-]{1,100}$/.test(ref) || ref.includes('..')) {
       throw new BadRequestException('Invalid branch name.');
     }
-    const treeUrl = `https://api.github.com/repos/${cleanRepo}/git/trees/${encodeURIComponent(ref)}?recursive=1`;
-    const publicHeaders = {
-      'User-Agent': 'Semay-App',
-      Accept: 'application/vnd.github+json',
-    };
-    const fetchTree = (withAuth: boolean) =>
-      fetch(treeUrl, {
-        headers: withAuth ? headers : publicHeaders,
-      });
-
     let response: Response;
     try {
-      response = await fetchTree(Boolean(token));
-      // A saved GitHub token that was revoked or expired makes GitHub return
-      // 401 even for public repos. Retry once without auth so public repos work,
-      // and only fail when GitHub rejects the anonymous request too.
-      if (
-        !response.ok &&
-        token &&
-        (response.status === 401 || response.status === 403)
-      ) {
-        this.logger.warn(
-          `GitHub token for user ${userId} was rejected (HTTP ${response.status}) while listing ${cleanRepo}; retrying without auth.`,
-        );
-        response = await fetchTree(false);
-      }
+      response = await fetch(
+        `https://api.github.com/repos/${cleanRepo}/git/trees/${encodeURIComponent(ref)}?recursive=1`,
+        { headers },
+      );
     } catch (err: any) {
       throw new BadRequestException(
         `Could not reach GitHub to inspect ${cleanRepo}: ${err.message}`,
@@ -561,9 +541,7 @@ export class GithubService {
       throw new BadRequestException(
         response.status === 404
           ? `Repository ${cleanRepo} not found (or it is private and GitHub is not linked with access to it).`
-          : response.status === 401 || response.status === 403
-            ? `GitHub rejected the request for ${cleanRepo} (HTTP ${response.status}). Reconnect GitHub in Settings, or check that the repository is public and the branch exists.`
-            : `GitHub could not list ${cleanRepo} (HTTP ${response.status}).`,
+          : `GitHub could not list ${cleanRepo} (HTTP ${response.status}).`,
       );
     }
     const tree = await response.json();
