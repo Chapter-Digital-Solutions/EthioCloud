@@ -118,7 +118,17 @@ export function KineticHeadline({
   className?: string;
   immediate?: boolean;
 }) {
-  const reduceMotion = useReducedMotion();
+  const prefersReducedMotion = useReducedMotion();
+  const [hydrated, setHydrated] = useState(false);
+
+  useEffect(() => {
+    setHydrated(true);
+  }, []);
+
+  // Wait until after hydration to honor OS reduced-motion so SSR and initial
+  // client render emit matching inline styles.
+  const reduceMotion = hydrated ? Boolean(prefersReducedMotion) : false;
+
   return (
     <span className={`inline-flex flex-wrap gap-x-[0.26em] gap-y-1 ${className}`}>
       {words.map((word, idx) => {
@@ -127,14 +137,18 @@ export function KineticHeadline({
           <span key={`${word}-${idx}`} className="inline-block overflow-hidden align-bottom py-0.5">
             <motion.span
               initial={reduceMotion ? false : { y: "110%", rotateX: 38, opacity: 0 }}
-              animate={immediate ? { y: "0%", rotateX: 0, opacity: 1 } : undefined}
-              whileInView={!immediate ? { y: "0%", rotateX: 0, opacity: 1 } : undefined}
+              animate={immediate || reduceMotion ? { y: "0%", rotateX: 0, opacity: 1 } : undefined}
+              whileInView={!immediate && !reduceMotion ? { y: "0%", rotateX: 0, opacity: 1 } : undefined}
               viewport={{ once: true, amount: 0.4 }}
-              transition={{
-                duration: 0.72,
-                delay: idx * 0.065,
-                ease: [0.22, 1, 0.36, 1],
-              }}
+              transition={
+                reduceMotion
+                  ? { duration: 0 }
+                  : {
+                      duration: 0.72,
+                      delay: idx * 0.065,
+                      ease: [0.22, 1, 0.36, 1],
+                    }
+              }
               className={`inline-block origin-bottom ${
                 isItalic ? "font-serif italic font-normal semay-accent-text pr-1" : "font-display font-bold"
               }`}

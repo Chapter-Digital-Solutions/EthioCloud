@@ -4,10 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import dynamic from "next/dynamic";
 import { ArrowRight, Check, Terminal } from "lucide-react";
-import {
-  LightweightBackdrop,
-  heavyMotionAllowed,
-} from "../components/landing/LightweightBackdrop";
+// Animations and the 3D stage are always on for this build.
 
 // Three.js stage is code-split and only fetched when heavy motion is
 // allowed (fast connection, desktop, no reduced-motion/data-saver).
@@ -29,14 +26,8 @@ import { WhySemaySection } from "../components/landing/WhySemaySection";
 
 export default function Home() {
   const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
-  const [heavyMotionOk, setHeavyMotionOk] = useState(false);
 
   useEffect(() => {
-    // Slow connection / data-saver / phone / reduced-motion: skip the
-    // Three.js stage and smooth-scroll hijacking entirely; the CSS
-    // backdrop carries the hero and content is fully readable without them.
-    if (!heavyMotionAllowed()) return;
-    setHeavyMotionOk(true);
     let cleanup: (() => void) | undefined;
     let cancelled = false;
     // Lenis + GSAP are lazy-loaded too, so light visitors never download them.
@@ -82,7 +73,7 @@ export default function Home() {
     <div id="semay-scroll-root" className="relative min-h-screen overflow-x-clip">
       {/* Persistent background: Three.js stage when allowed, otherwise the
           lightweight CSS ledger backdrop (identical fixed layer, no CLS). */}
-      {heavyMotionOk ? <Semay3DStage /> : <LightweightBackdrop />}
+      <Semay3DStage />
 
       <div className="relative z-10">
         {/* ── SECTION 1: HERO ──────────────────────────────────── */}

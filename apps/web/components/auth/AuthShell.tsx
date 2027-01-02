@@ -1,18 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Sun, Moon } from "lucide-react";
 import { useTheme } from "../ThemeProvider";
 import { SemayLogo } from "../SemayLogo";
 import { SUPPORT_EMAIL, SUPPORT_MAILTO } from "../../lib/site";
 import dynamic from "next/dynamic";
-import {
-  LightweightBackdrop,
-  heavyMotionAllowed,
-} from "../landing/LightweightBackdrop";
 
-// Code-split: three.js is only fetched on fast, desktop, motion-ok visits.
 const Auth3DBackdrop = dynamic(
   () => import("./Auth3DBackdrop").then((m) => m.Auth3DBackdrop),
   { ssr: false },
@@ -24,17 +18,10 @@ export function AuthShell({
   children: React.ReactNode;
 }) {
   const { theme, toggleTheme } = useTheme();
-  // The Three.js backdrop is decoration. On slow connections, phones,
-  // data-saver, or reduced-motion it costs bandwidth and battery for
-  // nothing, so those visits get the static CSS ledger backdrop instead.
-  const [backdropOk, setBackdropOk] = useState(false);
-  useEffect(() => {
-    if (heavyMotionAllowed()) setBackdropOk(true);
-  }, []);
 
   return (
     <div className="relative min-h-screen flex flex-col justify-between bg-[var(--bg-canvas)] text-[var(--text-primary)] overflow-x-clip px-4 sm:px-14 lg:px-16 py-6 sm:py-10">
-      {/* Architectural grid + optional 3D backdrop */}
+      {/* Architectural grid + 3D backdrop */}
       <div
         aria-hidden="true"
         className="pointer-events-none fixed inset-0 z-0 opacity-[0.04]"
@@ -44,13 +31,9 @@ export function AuthShell({
           backgroundSize: "48px 48px",
         }}
       />
-      {backdropOk ? (
-        <div className="pointer-events-none fixed inset-0 z-0 opacity-75" aria-hidden="true">
-          <Auth3DBackdrop />
-        </div>
-      ) : (
-        <LightweightBackdrop />
-      )}
+      <div className="pointer-events-none fixed inset-0 z-0 opacity-75" aria-hidden="true">
+        <Auth3DBackdrop />
+      </div>
 
       {/* Top bar: Semay emblem + language + theme */}
       <header className="relative z-10 flex items-center justify-between gap-3">
