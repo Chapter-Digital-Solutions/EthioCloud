@@ -1,50 +1,23 @@
 "use client";
 
+import Image from "next/image";
+
 export function SemayLogo({ collapsed = false }: { collapsed?: boolean }) {
   return (
     <span className="inline-flex items-center gap-2.5">
-      <svg
-        width="28"
-        height="28"
-        viewBox="0 0 28 28"
-        fill="none"
-        xmlns="http://www.w3.org/2000/svg"
-        className="shrink-0"
-        aria-hidden="true"
-      >
-        <rect
-          x="1"
-          y="1"
-          width="26"
-          height="26"
-          rx="6"
-          fill="#10B981"
-          fillOpacity="0.12"
-          stroke="#10B981"
-          strokeOpacity="0.45"
-          strokeWidth="1.2"
+      <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-white/95 p-0.5 shadow-sm ring-1 ring-black/10 dark:ring-white/15">
+        <Image
+          src="/semay-mark.png"
+          alt="Semay"
+          width={28}
+          height={28}
+          unoptimized
+          priority
+          className="h-full w-full object-contain"
         />
-        <path
-          d="M6.5 16.5C8.5 11.5 19.5 11.5 21.5 16.5"
-          stroke="#10B981"
-          strokeWidth="2"
-          strokeLinecap="round"
-        />
-        <path
-          d="M9 19.5C11 16.5 17 16.5 19 19.5"
-          stroke="#34D399"
-          strokeWidth="1.75"
-          strokeLinecap="round"
-        />
-        <path
-          d="M11 10.5C12.5 8.8 15.5 8.8 17 10.5"
-          stroke="#6EE7B7"
-          strokeWidth="1.5"
-          strokeLinecap="round"
-        />
-      </svg>
+      </span>
       {!collapsed && (
-        <span className="font-display font-semibold text-base tracking-tight text-[var(--text-primary)]">
+        <span className="font-display text-base font-semibold tracking-tight text-[var(--text-primary)]">
           Semay
         </span>
       )}

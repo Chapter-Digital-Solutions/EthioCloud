@@ -143,39 +143,6 @@ export default function Home() {
                 </button>
               </Magnetic>
             </div>
-            <p className="font-mono text-[12px] leading-relaxed text-[var(--text-muted)] max-w-xl">
-              Connect a GitHub repo once — every push to main triggers a build.
-              No repo? Deploy a ZIP archive instead.
-            </p>
-
-            {/* Birr ledger strip: real plan prices, real rails, real cap. */}
-            <div className="border-y border-[var(--border-hairline)] py-4 max-w-3xl">
-              <dl className="grid grid-cols-2 gap-x-6 gap-y-3 font-mono text-xs sm:grid-cols-4">
-                <div>
-                  <dt className="uppercase tracking-wider text-[var(--text-muted)]">Free</dt>
-                  <dd className="mt-1 text-sm text-[var(--text-primary)]">0 ETB<span className="text-[var(--text-muted)]">/mo</span></dd>
-                </div>
-                <div>
-                  <dt className="uppercase tracking-wider text-[var(--text-muted)]">Starter</dt>
-                  <dd className="mt-1 text-sm text-[var(--text-primary)]">450 ETB<span className="text-[var(--text-muted)]">/mo</span></dd>
-                </div>
-                <div>
-                  <dt className="uppercase tracking-wider text-[var(--text-muted)]">Pro</dt>
-                  <dd className="mt-1 text-sm text-[var(--text-primary)]">1,800 ETB<span className="text-[var(--text-muted)]">/mo</span></dd>
-                </div>
-                <div>
-                  <dt className="uppercase tracking-wider text-[var(--text-muted)]">Settle via</dt>
-                  <dd className="mt-1 text-sm text-[var(--text-primary)]">Chapa · Telebirr</dd>
-                </div>
-              </dl>
-              <p className="mt-3 font-mono text-[12px] text-[var(--text-muted)]">
-                Birr Spend Guard: set a hard monthly cap — paid resources can
-                auto-pause at the cap instead of billing past it.{" "}
-                <Link href="/#ch-pricing" className="underline underline-offset-4 text-[var(--text-primary)] semay-focusable">
-                  See the pricing ledger
-                </Link>
-              </p>
-            </div>
           </div>
         </section>
 

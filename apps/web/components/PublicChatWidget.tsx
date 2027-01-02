@@ -11,8 +11,8 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Send, X } from "lucide-react";
+import Image from "next/image";
 import { SUPPORT_EMAIL, SUPPORT_MAILTO } from "../lib/site";
-import { SemayBotMark } from "./SemayBotMark";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "/api/v1";
 
@@ -39,7 +39,7 @@ interface ChatMessage {
 
 const GREETING: ChatMessage = {
   role: "assistant",
-  text: "ሰላም! እኔ **ሰማይ ቦት (Semay Bot)** ነኝ — from Addis Ababa, for Ethiopian builders.\nAsk me in English or አማርኛ about Semay: pricing in Birr (ETB), deploying frontend and backend, databases, domains, or creating an account. No login needed.",
+  text: "ሰላም! እኔ **ሰማይ ቦት (Semay Bot)** ነኝ\nAsk me in English or አማርኛ about the Semay platform and I will help you.",
   links: [{ label: "Create free account", href: "/register" }],
 };
 
@@ -157,28 +157,30 @@ export function PublicChatWidget() {
       {open && (
         <section
           role="dialog"
-          aria-label="Chat with ሰማይ ቦት (Semay Bot)"
-          className="flex h-[min(560px,calc(100dvh-7rem))] w-[min(384px,calc(100vw-2rem))] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] shadow-[0_28px_70px_-24px_rgba(0,0,0,0.65)]"
+          aria-label="Chat with Semay Bot"
+          className="flex h-[min(560px,calc(100dvh-7rem))] w-[min(384px,calc(100vw-2rem))] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--glass-nav)] backdrop-blur-xl shadow-[inset_0_1px_0_0_var(--specular-top),0_28px_70px_-24px_rgba(0,0,0,0.65)]"
         >
-          {/* Ethiopian tricolor accent: green, yellow, red. */}
-          <div aria-hidden className="flex h-1 w-full shrink-0">
-            <span className="h-full flex-1 bg-[#078930]" />
-            <span className="h-full flex-1 bg-[#FCDD09]" />
-            <span className="h-full flex-1 bg-[#DA121A]" />
-          </div>
           <header className="flex items-center gap-3 border-b border-[var(--border-hairline)] px-4 py-3">
             <span
               aria-hidden
-              className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[#0B0B0D] ring-2 ring-[#FCDD09]/70"
+              className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white/95 p-1 shadow-sm ring-1 ring-black/10 dark:ring-white/15"
             >
-              <SemayBotMark size={30} />
+              <Image
+                src="/semay-mark.png"
+                alt="Semay"
+                width={28}
+                height={28}
+                unoptimized
+                className="h-full w-full object-contain"
+              />
             </span>
             <div className="min-w-0 flex-1">
-              <p className="font-display text-base font-semibold leading-tight text-[var(--text-primary)]">
-                ሰማይ ቦት <span className="text-[var(--text-muted)]">· Semay Bot</span>
+              <p className="font-display text-sm font-semibold leading-tight text-[var(--text-primary)]">
+                Semay Bot
               </p>
-              <p className="text-xs leading-tight text-[var(--text-muted)]">
-                የኢትዮጵያ ገንቢዎች ዋና መርጃ · Ethiopian cloud helper, no login needed
+              <p className="mt-0.5 flex items-center gap-1.5 text-xs leading-tight text-[var(--text-muted)]">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#10B981]" aria-hidden />
+                Semay platform assistant
               </p>
             </div>
             <button
@@ -188,9 +190,9 @@ export function PublicChatWidget() {
                 toggleRef.current?.focus();
               }}
               aria-label="Close chat"
-              className="semay-focusable flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              className="semay-focusable flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
             >
-              <X size={20} aria-hidden />
+              <X size={18} aria-hidden />
             </button>
           </header>
 
@@ -219,13 +221,13 @@ export function PublicChatWidget() {
                 >
                   {renderText(m.text)}
                   {m.links && m.links.length > 0 && (
-                    <span className="mt-2 flex flex-wrap gap-2">
+                    <span className="mt-2.5 flex flex-wrap gap-2">
                       {m.links.map((l) => (
                         <Link
                           key={`${l.href}-${l.label}`}
                           href={l.href}
                           onClick={() => setOpen(false)}
-                          className="semay-focusable inline-flex min-h-10 items-center rounded-full border border-[#10B981]/50 px-3 text-xs font-semibold text-[var(--accent-text)] hover:bg-[#10B981]/10"
+                          className="semay-focusable inline-flex items-center rounded-lg border border-[#10B981]/40 bg-[#10B981]/10 px-3 py-1.5 text-xs font-medium text-[var(--accent-text)] transition hover:bg-[#10B981]/20"
                         >
                           {l.label}
                         </Link>
@@ -242,15 +244,15 @@ export function PublicChatWidget() {
             ))}
             {sending && (
               <p className="text-xs text-[var(--text-muted)]" role="status">
-                ሰማይ ቦት is typing…
+                Semay Bot is typing…
               </p>
             )}
           </div>
 
-          <div className="border-t border-[var(--border-hairline)] px-4 pb-3 pt-2">
+          <div className="border-t border-[var(--border-hairline)] px-4 pb-3 pt-2.5">
             <div
               data-lenis-prevent
-              className="semay-scroll mb-2 flex gap-2 overflow-x-auto overscroll-contain pb-1"
+              className="semay-scroll mb-2.5 flex gap-1.5 overflow-x-auto overscroll-contain pb-1"
             >
               {CHIPS.map((chip) => (
                 <button
@@ -258,7 +260,7 @@ export function PublicChatWidget() {
                   type="button"
                   disabled={sending}
                   onClick={() => send(chip)}
-                  className="semay-focusable min-h-10 shrink-0 rounded-full border border-[var(--border-strong)] px-3 text-xs font-medium text-[var(--text-secondary)] hover:border-[#10B981]/60 hover:text-[var(--text-primary)] disabled:opacity-50"
+                  className="semay-focusable shrink-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50"
                 >
                   {chip}
                 </button>
@@ -282,15 +284,15 @@ export function PublicChatWidget() {
                 placeholder="Ask about Semay…"
                 maxLength={1000}
                 autoComplete="off"
-                className="min-h-11 min-w-0 flex-1 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-4 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+                className="semay-focusable h-10 min-w-0 flex-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)]"
               />
               <button
                 type="submit"
                 disabled={sending || !input.trim()}
                 aria-label="Send message"
-                className="semay-focusable flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#10B981] text-[#070709] transition hover:bg-[#34D399] disabled:opacity-40"
+                className="semay-focusable flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#10B981] text-[#070709] transition hover:bg-[#34D399] disabled:opacity-40"
               >
-                <Send size={18} aria-hidden />
+                <Send size={16} aria-hidden />
               </button>
             </form>
             <p className="mt-2 text-center text-[11px] leading-snug text-[var(--text-muted)]">
@@ -308,17 +310,27 @@ export function PublicChatWidget() {
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
-        aria-label={open ? "Close Semay Bot chat" : "Chat with us — open ሰማይ ቦት (Semay Bot)"}
-        className="semay-focusable flex min-h-12 items-center gap-2 rounded-full bg-[#10B981] py-3 pl-4 pr-5 font-display text-sm font-semibold text-[#070709] shadow-[0_16px_40px_-12px_rgba(16,185,129,0.55)] ring-2 ring-[#FCDD09]/70 transition hover:bg-[#34D399]"
+        aria-label={open ? "Close Semay Bot chat" : "Chat with us — open Semay Bot"}
+        className="semay-focusable flex h-12 items-center gap-2.5 rounded-full border border-[var(--border-strong)] bg-[var(--glass-nav)] py-2 pl-2.5 pr-4 font-display text-sm font-medium text-[var(--text-primary)] backdrop-blur-xl shadow-[inset_0_1px_0_0_var(--specular-top),0_16px_40px_-12px_rgba(0,0,0,0.45)] transition hover:border-[#10B981]/60"
       >
         {open ? (
-          <X size={20} aria-hidden />
+          <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[var(--bg-elevated)] text-[var(--text-primary)]">
+            <X size={16} aria-hidden />
+          </span>
         ) : (
-          <span className="flex h-7 w-7 items-center justify-center overflow-hidden rounded-full ring-2 ring-[#070709]/40">
-            <SemayBotMark size={26} />
+          <span className="flex h-7 w-7 items-center justify-center overflow-hidden rounded-full bg-white/95 p-0.5 shadow-sm ring-1 ring-black/10">
+            <Image
+              src="/semay-mark.png"
+              alt=""
+              width={24}
+              height={24}
+              unoptimized
+              className="h-full w-full object-contain"
+            />
           </span>
         )}
-        {open ? "Close" : "Chat with us"}
+        <span>{open ? "Close" : "Semay Bot"}</span>
+        {!open && <span className="h-2 w-2 rounded-full bg-[#10B981]" aria-hidden />}
       </button>
     </div>
   );
