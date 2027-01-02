@@ -30,6 +30,7 @@ import {
   UpdateAnnouncementDto,
   UpdateSystemConfigDto,
   UpdateUserStatusDto,
+  VerifyPlatformBackupDto,
 } from './dto/admin.dto';
 
 @UseGuards(JwtAuthGuard, AdminGuard)
@@ -49,7 +50,9 @@ export class AdminController {
   }
 
   @Get('ops-summary')
-  getOpsSummary() { return this.adminService.getOpsSummary(); }
+  getOpsSummary() {
+    return this.adminService.getOpsSummary();
+  }
 
   @Get('organizations')
   listOrganizations(@Query('search') search?: string) {
@@ -57,30 +60,75 @@ export class AdminController {
   }
 
   @Patch('organizations/:id/suspension')
-  setOrganizationSuspended(@Request() req: any, @Param('id') id: string, @Body() body: any) {
-    return this.adminService.setOrganizationSuspended(req.user.id, req.user.email, id, Boolean(body?.suspended), body?.reason);
+  setOrganizationSuspended(
+    @Request() req: any,
+    @Param('id') id: string,
+    @Body() body: any,
+  ) {
+    return this.adminService.setOrganizationSuspended(
+      req.user.id,
+      req.user.email,
+      id,
+      Boolean(body?.suspended),
+      body?.reason,
+    );
   }
 
   @Post('organizations/:id/plan-override')
-  overrideOrganizationPlan(@Request() req: any, @Param('id') id: string, @Body() body: any) {
-    return this.adminService.overrideOrganizationPlan(req.user.id, req.user.email, id, String(body?.planId || ''), Number(body?.days || 30), body?.reason);
+  overrideOrganizationPlan(
+    @Request() req: any,
+    @Param('id') id: string,
+    @Body() body: any,
+  ) {
+    return this.adminService.overrideOrganizationPlan(
+      req.user.id,
+      req.user.email,
+      id,
+      String(body?.planId || ''),
+      Number(body?.days || 30),
+      body?.reason,
+    );
   }
 
   @Post('organizations/:id/credit')
-  grantOrganizationCredit(@Request() req: any, @Param('id') id: string, @Body() body: any) {
-    return this.adminService.grantOrganizationCredit(req.user.id, req.user.email, id, Number(body?.amountEtb), body?.reason);
+  grantOrganizationCredit(
+    @Request() req: any,
+    @Param('id') id: string,
+    @Body() body: any,
+  ) {
+    return this.adminService.grantOrganizationCredit(
+      req.user.id,
+      req.user.email,
+      id,
+      Number(body?.amountEtb),
+      body?.reason,
+    );
   }
 
   @Get('abuse')
-  listAbuseQueue() { return this.adminService.listAbuseQueue(); }
+  listAbuseQueue() {
+    return this.adminService.listAbuseQueue();
+  }
 
   @Post('abuse/flags/:id/review')
-  reviewAbuseFlag(@Request() req: any, @Param('id') id: string, @Body() body: any) {
-    return this.adminService.reviewAbuseFlag(req.user.id, req.user.email, id, body?.action === 'TAKEDOWN' ? 'TAKEDOWN' : 'DISMISS', body?.note);
+  reviewAbuseFlag(
+    @Request() req: any,
+    @Param('id') id: string,
+    @Body() body: any,
+  ) {
+    return this.adminService.reviewAbuseFlag(
+      req.user.id,
+      req.user.email,
+      id,
+      body?.action === 'TAKEDOWN' ? 'TAKEDOWN' : 'DISMISS',
+      body?.note,
+    );
   }
 
   @Get('errors')
-  listErrorEvents(@Query('status') status?: string) { return this.adminService.listErrorEvents(status); }
+  listErrorEvents(@Query('status') status?: string) {
+    return this.adminService.listErrorEvents(status);
+  }
 
   @Post('errors/:id/resolve')
   resolveErrorEvent(@Request() req: any, @Param('id') id: string) {
@@ -88,7 +136,9 @@ export class AdminController {
   }
 
   @Get('email-deliveries')
-  listEmailDeliveries(@Query('status') status?: string) { return this.adminService.listEmailDeliveries(status); }
+  listEmailDeliveries(@Query('status') status?: string) {
+    return this.adminService.listEmailDeliveries(status);
+  }
 
   @Get('resources')
   getResources() {
@@ -343,7 +393,8 @@ export class AdminController {
       return {
         items: [],
         unavailable: true,
-        error: 'Backup storage (MinIO) is unreachable, so the backup list cannot be shown. This does not mean no backups exist.',
+        error:
+          'Backup storage (MinIO) is unreachable, so the backup list cannot be shown. This does not mean no backups exist.',
       };
     }
   }
@@ -360,6 +411,27 @@ export class AdminController {
       subtitle: `${res.key} (${res.sizeMb} MB)`,
     });
     return res;
+  }
+
+  @Post('backups/verify')
+  async verifyBackup(
+    @Request() req: any,
+    @Body() dto: VerifyPlatformBackupDto,
+  ) {
+    const result = await this.platformBackupService.verifyBackup(dto.key);
+    await this.activity.recordAudit({
+      actorUserId: req.user?.id,
+      actorEmail: req.user?.email,
+      category: 'admin',
+      action: result.valid
+        ? 'PLATFORM_BACKUP_VERIFIED'
+        : 'PLATFORM_BACKUP_VERIFY_FAILED',
+      title: result.valid
+        ? 'Platform DB backup integrity verified'
+        : 'Platform DB backup failed integrity verification',
+      subtitle: `${dto.key} (${result.sha256.slice(0, 12)}...)`,
+    });
+    return result;
   }
 
   @Post('backups/restore')

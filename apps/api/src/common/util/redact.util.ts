@@ -21,7 +21,10 @@ const PRIVATE_KEY_BLOCK =
 const SECRET_ASSIGNMENT =
   /\b(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|auth)\b(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;}"']+)/gi;
 
-export function redactSecrets(input: unknown): string {
+export function redactSecrets(
+  input: unknown,
+  extraSecrets?: readonly string[],
+): string {
   if (input === null || input === undefined) return '';
 
   let output = typeof input === 'string' ? input : inspect(input);
@@ -39,6 +42,31 @@ export function redactSecrets(input: unknown): string {
     (_m, key, sep, value) =>
       `${key}${sep}${value.startsWith('"') ? '"***"' : value.startsWith("'") ? "'***'" : '***'}`,
   );
+
+  if (Array.isArray(extraSecrets) && extraSecrets.length > 0) {
+    const candidates = new Set<string>();
+    for (const raw of extraSecrets) {
+      if (typeof raw !== 'string') continue;
+      const val = raw.trim();
+      if (val.length < 4) continue;
+      candidates.add(val);
+      try {
+        const encoded = encodeURIComponent(val);
+        if (encoded && encoded !== val && encoded.length >= 4) {
+          candidates.add(encoded);
+        }
+      } catch {
+        // Ignore malformed surrogate sequences
+      }
+    }
+
+    const sorted = Array.from(candidates).sort((a, b) => b.length - a.length);
+    for (const secret of sorted) {
+      if (output.includes(secret)) {
+        output = output.split(secret).join('***');
+      }
+    }
+  }
 
   return output;
 }

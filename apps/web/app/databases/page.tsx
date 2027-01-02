@@ -52,6 +52,7 @@ export default function DatabasesList() {
         if (err?.response?.status === 401) {
           localStorage.removeItem("user");
           window.location.href = "/login";
+          return;
         } else {
           setLoadError(
             `Databases could not be loaded — this list may be incomplete, not empty. (${getApiErrorMessage(err)})`,

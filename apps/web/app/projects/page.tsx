@@ -43,7 +43,12 @@ export default function ProjectsIndexPage() {
       ]);
       if (Array.isArray(projRes.data)) setProjects(projRes.data);
       if (Array.isArray(tagsRes.data?.tags)) setAllTags(tagsRes.data.tags);
-    } catch (err) {
+    } catch (err: any) {
+      if (err?.response?.status === 401) {
+        localStorage.removeItem("user");
+        window.location.href = "/login";
+        return;
+      }
       setLoadError(getApiErrorMessage(err, "Projects could not be loaded from the API — this list may be incomplete, not empty."));
     } finally {
       setLoading(false);

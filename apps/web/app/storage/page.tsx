@@ -80,6 +80,11 @@ export default function StorageList() {
         setBuckets(res.data);
       }
     } catch (err: any) {
+      if (err?.response?.status === 401) {
+        localStorage.removeItem("user");
+        window.location.href = "/login";
+        return;
+      }
       setLoadError(
         getApiErrorMessage(err, "Storage buckets could not be loaded."),
       );

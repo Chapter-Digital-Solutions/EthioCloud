@@ -433,22 +433,36 @@ export class DeploymentsService implements OnModuleInit, OnModuleDestroy {
 
     // Workspace suspension + abuse heuristics + hourly deploy rate limit.
     if (project.organizationId) {
-      const org = await (this.prisma.organization as any)?.findUnique?.({
-        where: { id: project.organizationId },
-        select: { suspendedAt: true, suspendReason: true },
-      })?.catch?.(() => null);
-      if ((org as any)?.suspendedAt) {
+      const org = await (this.prisma.organization as any)
+        ?.findUnique?.({
+          where: { id: project.organizationId },
+          select: { suspendedAt: true, suspendReason: true },
+        })
+        ?.catch?.(() => null);
+      if (org?.suspendedAt) {
         throw new ForbiddenException(
-          `This workspace is suspended${(org as any).suspendReason ? `: ${(org as any).suspendReason}` : ''}. Contact support to appeal.`,
+          `This workspace is suspended${org.suspendReason ? `: ${org.suspendReason}` : ''}. Contact support to appeal.`,
         );
       }
-      const hourlyLimit = Number(process.env.SEMAY_MAX_DEPLOYS_PER_ORG_HOUR || 60);
-      if (hourlyLimit > 0 && typeof (this.prisma.deployment as any)?.count === 'function') {
-        const recent = await this.prisma.deployment.count({
-          where: { createdAt: { gte: new Date(Date.now() - 3600000) }, project: { organizationId: project.organizationId } },
-        }).catch(() => 0);
+      const hourlyLimit = Number(
+        process.env.SEMAY_MAX_DEPLOYS_PER_ORG_HOUR || 60,
+      );
+      if (
+        hourlyLimit > 0 &&
+        typeof (this.prisma.deployment as any)?.count === 'function'
+      ) {
+        const recent = await this.prisma.deployment
+          .count({
+            where: {
+              createdAt: { gte: new Date(Date.now() - 3600000) },
+              project: { organizationId: project.organizationId },
+            },
+          })
+          .catch(() => 0);
         if (recent >= hourlyLimit) {
-          throw new ForbiddenException(`Deploy rate limit reached (${hourlyLimit}/hour for this workspace). Try again later.`);
+          throw new ForbiddenException(
+            `Deploy rate limit reached (${hourlyLimit}/hour for this workspace). Try again later.`,
+          );
         }
       }
     }
@@ -461,19 +475,24 @@ export class DeploymentsService implements OnModuleInit, OnModuleDestroy {
       buildCommand: (project as any).buildCommand,
     });
     for (const signal of abuseSignals) {
-      await (this.prisma as any).abuseFlag?.create?.({
-        data: {
-          organizationId: project.organizationId || null,
-          projectId: project.id,
-          userId: userId || project.ownerId || null,
-          kind: signal.kind, severity: signal.severity, detail: signal.detail,
-        },
-      }).catch(() => undefined);
+      await (this.prisma as any).abuseFlag
+        ?.create?.({
+          data: {
+            organizationId: project.organizationId || null,
+            projectId: project.id,
+            userId: userId || project.ownerId || null,
+            kind: signal.kind,
+            severity: signal.severity,
+            detail: signal.detail,
+          },
+        })
+        .catch(() => undefined);
       if (signal.block) {
-        throw new ForbiddenException('This deployment was blocked by abuse protection (crypto-mining pattern). Contact support if this is a mistake.');
+        throw new ForbiddenException(
+          'This deployment was blocked by abuse protection (crypto-mining pattern). Contact support if this is a mistake.',
+        );
       }
     }
-
 
     // Preview compute guard: previews are real containers. Without a cap,
     // pushing to N branches (or opening N PRs) runs N always-on containers
@@ -875,8 +894,7 @@ export class DeploymentsService implements OnModuleInit, OnModuleDestroy {
           .update({
             where: { id: dep.id },
             data: {
-              status:
-                dep.status === 'READY' ? 'STOPPED' : 'CANCELLED',
+              status: dep.status === 'READY' ? 'STOPPED' : 'CANCELLED',
               containerId: null,
               containerIds: [],
               url: null,
@@ -994,6 +1012,7 @@ export class DeploymentsService implements OnModuleInit, OnModuleDestroy {
   private resolveProjectWithDecryptedEnv(project: any, targetEnv: string) {
     const normalizedEnv = (targetEnv || 'PRODUCTION').toUpperCase();
     const mergedByKey = new Map<string, string>();
+    const secretValues = new Set<string>();
     const orderedVars = [...(project.envVars || [])].sort((a: any, b: any) => {
       const aAll = (a.environment || 'ALL').toUpperCase() === 'ALL' ? 0 : 1;
       const bAll = (b.environment || 'ALL').toUpperCase() === 'ALL' ? 0 : 1;
@@ -1002,7 +1021,15 @@ export class DeploymentsService implements OnModuleInit, OnModuleDestroy {
     for (const v of orderedVars) {
       const vEnv = (v.environment || 'ALL').toUpperCase();
       if (vEnv === 'ALL' || vEnv === normalizedEnv) {
-        mergedByKey.set(v.key, this.encryption.decrypt(v.value));
+        const plain = this.encryption.decrypt(v.value);
+        mergedByKey.set(v.key, plain);
+        if (
+          plain &&
+          (v.isSecret ||
+            /secret|password|token|private_key|api_key|access_key/i.test(v.key))
+        ) {
+          secretValues.add(plain);
+        }
       }
     }
     return {
@@ -1011,6 +1038,7 @@ export class DeploymentsService implements OnModuleInit, OnModuleDestroy {
         key,
         value,
       })),
+      secretValues: Array.from(secretValues),
     };
   }
 
@@ -1080,6 +1108,11 @@ export class DeploymentsService implements OnModuleInit, OnModuleDestroy {
         targetDeployment.project,
         targetEnv,
       );
+      const projectSecrets: string[] = Array.isArray(
+        decryptedProject.secretValues,
+      )
+        ? decryptedProject.secretValues
+        : [];
       // The image-swap path bypasses triggerDeployment's one-active-build
       // guard; a rollback racing a production build would fight over the
       // same route/containers.
@@ -1110,25 +1143,23 @@ export class DeploymentsService implements OnModuleInit, OnModuleDestroy {
         },
       });
 
+      const appendRollbackLog = (msg: string) => {
+        const clean = redactSecrets(msg, projectSecrets);
+        logs += `${clean}\n`;
+        this.gateway.emitLog(rbDeployment.id, clean);
+      };
+
       try {
         await this.databasesService?.ensureAttachedDatabasesReadyAndConnected(
           targetDeployment.projectId,
           decryptedProject.envVars,
-          (msg) => {
-            const clean = redactSecrets(msg);
-            logs += `${clean}\n`;
-            this.gateway.emitLog(rbDeployment.id, clean);
-          },
+          (msg) => appendRollbackLog(msg),
         );
 
         const result = await this.appRunner.rollbackToImage(
           decryptedProject,
           targetDeployment.imageName,
-          (msg) => {
-            const clean = redactSecrets(msg);
-            logs += `${clean}\n`;
-            this.gateway.emitLog(rbDeployment.id, clean);
-          },
+          (msg) => appendRollbackLog(msg),
         );
 
         const finalContainerIds =
@@ -1173,8 +1204,12 @@ export class DeploymentsService implements OnModuleInit, OnModuleDestroy {
         });
         return updated;
       } catch (err: any) {
-        logs += `[ERROR] Rollback failed: ${err.message}\n`;
-        const failureReason = this.extractFailureReason(logs, err.message);
+        const safeErr = redactSecrets(
+          err?.message || String(err),
+          projectSecrets,
+        );
+        logs += `[ERROR] Rollback failed: ${safeErr}\n`;
+        const failureReason = this.extractFailureReason(logs, safeErr);
         await this.prisma.deployment.update({
           where: { id: rbDeployment.id },
           data: { status: 'ERROR', buildLogs: logs, failureReason },
@@ -1600,6 +1635,13 @@ export class DeploymentsService implements OnModuleInit, OnModuleDestroy {
       targetEnv,
     );
 
+    const projectSecrets: string[] = [
+      ...(Array.isArray(decryptedProject.secretValues)
+        ? decryptedProject.secretValues
+        : []),
+      ...(gitToken ? [gitToken] : []),
+    ];
+
     const startTime = Date.now();
     let accumulatedLogs =
       `[INFO] BullMQ build worker picked up '${project.name}'.\n` +
@@ -1624,7 +1666,7 @@ export class DeploymentsService implements OnModuleInit, OnModuleDestroy {
     };
     const appendLog = (msg: string) => {
       const timestamp = new Date().toISOString().substring(11, 19);
-      const formatted = `[${timestamp}] ${scrub(msg)}`;
+      const formatted = `[${timestamp}] ${redactSecrets(scrub(msg), projectSecrets)}`;
       accumulatedLogs += formatted + '\n';
       if (accumulatedLogs.length > MAX_BUILD_LOG_CHARS) {
         accumulatedLogs =
@@ -1858,11 +1900,9 @@ export class DeploymentsService implements OnModuleInit, OnModuleDestroy {
         return;
       }
 
-      appendLog(`[ERROR] Deployment failed: ${err.message || err}`);
-      const failureReason = this.extractFailureReason(
-        accumulatedLogs,
-        err.message || String(err),
-      );
+      const safeErr = redactSecrets(err?.message || err, projectSecrets);
+      appendLog(`[ERROR] Deployment failed: ${safeErr}`);
+      const failureReason = this.extractFailureReason(accumulatedLogs, safeErr);
 
       const willRetry = attempt < maxAttempts;
       if (willRetry) {
@@ -1897,10 +1937,12 @@ export class DeploymentsService implements OnModuleInit, OnModuleDestroy {
         // Deploy-failed email to the project owner; delivery failure is
         // logged in email_deliveries and never masks the deploy error.
         void (async () => {
-          const owner = await (this.prisma.user as any)?.findUnique?.({
-            where: { id: (project as any).ownerId },
-            select: { email: true },
-          })?.catch?.(() => null);
+          const owner = await (this.prisma.user as any)
+            ?.findUnique?.({
+              where: { id: (project as any).ownerId },
+              select: { email: true },
+            })
+            ?.catch?.(() => null);
           if (owner?.email) {
             await this.email!.sendDeployFailedEmail(
               owner.email,
