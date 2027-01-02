@@ -180,8 +180,21 @@ export default function NewProject() {
   const [spendWarning, setSpendWarning] = useState("");
   const [createdDbId, setCreatedDbId] = useState("");
   const [templateName, setTemplateName] = useState("");
+  const [pendingTemplate, setPendingTemplate] = useState<{
+    tpl: (typeof STARTER_TEMPLATES)[number];
+    name: string;
+  } | null>(null);
   const [dbLoadError, setDbLoadError] = useState("");
   const [detectNote, setDetectNote] = useState("");
+
+  useEffect(() => {
+    if (!pendingTemplate) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPendingTemplate(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [pendingTemplate]);
 
   const loadRepos = async () => {
     const token = localStorage.getItem("user");
@@ -631,23 +644,23 @@ export default function NewProject() {
     }
   };
 
-  const handleDeployTemplate = async (tpl: (typeof STARTER_TEMPLATES)[number]) => {
+  const handleDeployTemplate = (tpl: (typeof STARTER_TEMPLATES)[number]) => {
     const chosen = templateName.trim() || `${tpl.slug}-${Math.random().toString(36).slice(2, 6)}`;
     if (!PROJECT_NAME_RE.test(chosen)) {
       setError(`Template project name "${chosen}" must be 2–63 lowercase letters, numbers, or hyphens (it becomes your subdomain).`);
       return;
     }
-    if (
-      !window.confirm(
-        `Deploy the ${tpl.title} starter as "${chosen}"? This creates a real project (0.5 vCPU / 512 MB) and queues its first deployment — it counts against your plan quota and Birr Spend Guard.`,
-      )
-    ) {
-      return;
-    }
+    setError("");
+    setPendingTemplate({ tpl, name: chosen });
+  };
+
+  const confirmDeployTemplate = async () => {
+    if (!pendingTemplate) return;
+    const { tpl, name: uniqueName } = pendingTemplate;
+    setPendingTemplate(null);
     setDeployingTemplate(tpl.id);
     setError("");
     setQuotaError(false);
-    const uniqueName = chosen;
     try {
       const res = await api.post("/projects", {
         name: uniqueName,
@@ -1447,6 +1460,75 @@ export default function NewProject() {
         </div>
         </div>
       </PageContainer>
+
+      {pendingTemplate && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="deploy-template-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPendingTemplate(null);
+          }}
+        >
+          <div className="relative w-full max-w-md overflow-hidden rounded-2xl border border-white/10 bg-[#0B0B0D] text-white shadow-[0_32px_90px_-24px_rgba(0,0,0,0.85)]">
+            <div className="space-y-5 p-6">
+              <div className="min-w-0">
+                <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-[#10B981]">
+                  New project · {pendingTemplate.tpl.badge}
+                </p>
+                <h3
+                  id="deploy-template-title"
+                  className="mt-1 font-display text-xl font-semibold tracking-tight text-white"
+                >
+                  Deploy {pendingTemplate.tpl.title}?
+                </h3>
+              </div>
+
+              {/* Terminal-style deploy preview */}
+              <div className="rounded-xl border border-white/10 bg-[#111115] p-4 font-mono text-xs leading-relaxed">
+                <p className="text-white/40">$ semay deploy</p>
+                <p className="mt-1 flex items-center gap-1.5 text-[#FCDD09]">
+                  <span className="text-white/35">&gt;</span>
+                  <span className="truncate">{pendingTemplate.name}</span>
+                  <span aria-hidden className="inline-block h-3.5 w-1.5 animate-pulse bg-[#10B981]/80" />
+                </p>
+                <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[11px] text-white/70">
+                  <span className="rounded bg-white/[0.06] px-1.5 py-0.5">0.5 vCPU</span>
+                  <span className="rounded bg-white/[0.06] px-1.5 py-0.5">512 MB RAM</span>
+                  <span className="rounded bg-white/[0.06] px-1.5 py-0.5">
+                    {pendingTemplate.tpl.runtimeVersion}
+                  </span>
+                </div>
+              </div>
+
+              <p className="text-xs leading-relaxed text-white/55">
+                This makes a real project and queues its first build. It counts against your plan quota and your{" "}
+                <span className="font-medium text-white/85">Birr Spend Guard</span> cap.
+              </p>
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setPendingTemplate(null)}
+                  className="h-10 px-4 rounded-lg border border-white/10 text-xs font-semibold text-white/75 hover:bg-white/[0.06] hover:text-white cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void confirmDeployTemplate()}
+                  disabled={!canMutate || deployingTemplate !== null}
+                  className="h-10 px-4 rounded-lg bg-[#10B981] text-[#04140D] hover:bg-[#34D399] inline-flex items-center gap-1.5 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  Deploy project
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </ConsoleShell>
   );
 }

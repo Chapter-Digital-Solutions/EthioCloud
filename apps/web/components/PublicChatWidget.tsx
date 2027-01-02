@@ -12,6 +12,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Send, X } from "lucide-react";
 import { SUPPORT_EMAIL, SUPPORT_MAILTO } from "../lib/site";
+import { SemayBotMark } from "./SemayBotMark";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "/api/v1";
 
@@ -41,43 +42,6 @@ const GREETING: ChatMessage = {
   text: "ሰላም! እኔ **ሰማይ ቦት (Semay Bot)** ነኝ — from Addis Ababa, for Ethiopian builders.\nAsk me in English or አማርኛ about Semay: pricing in Birr (ETB), deploying frontend and backend, databases, domains, or creating an account. No login needed.",
   links: [{ label: "Create free account", href: "/register" }],
 };
-
-/** Semay Bot mark: a friendly robot wearing an Ethiopian tricolor scarf. */
-function BotMark({ size = 20 }: { size?: number }) {
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      aria-hidden="true"
-      className="shrink-0"
-    >
-      {/* Antenna */}
-      <line
-        x1="12"
-        y1="2.6"
-        x2="12"
-        y2="4.8"
-        stroke="currentColor"
-        strokeWidth="1.4"
-        strokeLinecap="round"
-      />
-      <circle cx="12" cy="2.2" r="1.3" fill="#FCDD09" />
-      {/* Robot head */}
-      <rect x="4.2" y="4.6" width="15.6" height="10.2" rx="3.6" fill="currentColor" />
-      {/* Eyes and mouth */}
-      <circle cx="9.2" cy="9.3" r="1.55" fill="#34D399" />
-      <circle cx="14.8" cy="9.3" r="1.55" fill="#34D399" />
-      <rect x="9.6" y="12" width="4.8" height="1.3" rx="0.65" fill="#10B981" />
-      {/* Ethiopian scarf: green, yellow, red, with a short tail */}
-      <rect x="3.4" y="14.6" width="17.2" height="2.2" rx="1.1" fill="#078930" />
-      <rect x="3.4" y="16.6" width="17.2" height="2.2" rx="1.1" fill="#FCDD09" />
-      <rect x="3.4" y="18.6" width="17.2" height="2.2" rx="1.1" fill="#DA121A" />
-      <rect x="17.2" y="19.2" width="2.6" height="3.8" rx="1.2" fill="#DA121A" />
-      <rect x="17.2" y="20.4" width="2.6" height="1" fill="#FCDD09" />
-    </svg>
-  );
-}
 
 /** Tiny safe renderer: **bold** and line breaks only, no raw HTML. */
 function renderText(text: string) {
@@ -207,7 +171,7 @@ export function PublicChatWidget() {
               aria-hidden
               className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[#0B0B0D] ring-2 ring-[#FCDD09]/70"
             >
-              <BotMark size={30} />
+              <SemayBotMark size={30} />
             </span>
             <div className="min-w-0 flex-1">
               <p className="font-display text-base font-semibold leading-tight text-[var(--text-primary)]">
@@ -351,7 +315,7 @@ export function PublicChatWidget() {
           <X size={20} aria-hidden />
         ) : (
           <span className="flex h-7 w-7 items-center justify-center overflow-hidden rounded-full ring-2 ring-[#070709]/40">
-            <BotMark size={26} />
+            <SemayBotMark size={26} />
           </span>
         )}
         {open ? "Close" : "Chat with us"}
