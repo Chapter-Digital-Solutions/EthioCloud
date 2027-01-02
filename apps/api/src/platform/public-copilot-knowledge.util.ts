@@ -313,9 +313,9 @@ export const PUBLIC_BOT_TOPICS: PublicBotTopic[] = [
   {
     id: 'greeting',
     title: 'Greeting',
-    keywords: ['hello', 'hi', 'hey', 'selam', 'good morning', 'good afternoon'],
+    keywords: ['hello', 'hi', 'hey', 'selam', 'good morning', 'good afternoon', 'ሰላም', 'ሰላም ነህ', 'ሰላም ነሽ', 'ጤና ይስጥልኝ', 'እንዴት ነህ'],
     answer:
-      'Selam! I am the **Semay Bot**. I can explain Semay in simple words: pricing in Birr, how to deploy frontend and backend, databases, domains, billing, and how to create an account. Ask me anything about Semay, or tap a question below.',
+      'ሰላም! Selam! I am **ሰማይ ቦት (Semay Bot)** — the Ethiopian cloud helper built in Addis Ababa.\nI can explain Semay in simple words: pricing in Birr, how to deploy frontend and backend, databases, domains, billing, and how to create an account. Ask in English or አማርኛ — or tap a question below.',
     links: [register, pricing],
   },
 ];
@@ -350,14 +350,21 @@ export function isPublicBotOffTopic(message: string): boolean {
  * one-word hits like "help" need support from another keyword.
  */
 export function matchPublicBotTopic(message: string): PublicBotTopic | null {
-  const m = ` ${String(message || '').toLowerCase().replace(/[^a-z0-9\s'-]/g, ' ')} `;
+  const m = ` ${String(message || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\u1200-\u137f\s'-]/g, ' ')} `;
   let best: PublicBotTopic | null = null;
   let bestScore = 0;
   for (const topic of PUBLIC_BOT_TOPICS) {
     let score = 0;
     for (const kw of topic.keywords) {
       if (m.includes(kw)) {
-        score += kw.includes(' ') ? 3 : kw.length >= 4 ? 2 : 1;
+        // Amharic words are short in code units but still distinctive.
+        score += kw.includes(' ')
+          ? 3
+          : kw.length >= 4 || /[\u1200-\u137f]/.test(kw)
+            ? 2
+            : 1;
       }
     }
     if (score > bestScore) {

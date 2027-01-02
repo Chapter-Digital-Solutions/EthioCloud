@@ -10,7 +10,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { MessageCircle, Send, X } from "lucide-react";
+import { Send, X } from "lucide-react";
 import { SUPPORT_EMAIL, SUPPORT_MAILTO } from "../lib/site";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "/api/v1";
@@ -38,9 +38,46 @@ interface ChatMessage {
 
 const GREETING: ChatMessage = {
   role: "assistant",
-  text: "Selam! I am the **Semay Bot**. Ask me about Semay in simple words — pricing in Birr, deploying frontend and backend, databases, domains, or creating an account. No login needed.",
+  text: "ሰላም! እኔ **ሰማይ ቦት (Semay Bot)** ነኝ — from Addis Ababa, for Ethiopian builders.\nAsk me in English or አማርኛ about Semay: pricing in Birr (ETB), deploying frontend and backend, databases, domains, or creating an account. No login needed.",
   links: [{ label: "Create free account", href: "/register" }],
 };
+
+/** Semay Bot mark: a friendly robot wearing an Ethiopian tricolor scarf. */
+function BotMark({ size = 20 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+      className="shrink-0"
+    >
+      {/* Antenna */}
+      <line
+        x1="12"
+        y1="2.6"
+        x2="12"
+        y2="4.8"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+      />
+      <circle cx="12" cy="2.2" r="1.3" fill="#FCDD09" />
+      {/* Robot head */}
+      <rect x="4.2" y="4.6" width="15.6" height="10.2" rx="3.6" fill="currentColor" />
+      {/* Eyes and mouth */}
+      <circle cx="9.2" cy="9.3" r="1.55" fill="#34D399" />
+      <circle cx="14.8" cy="9.3" r="1.55" fill="#34D399" />
+      <rect x="9.6" y="12" width="4.8" height="1.3" rx="0.65" fill="#10B981" />
+      {/* Ethiopian scarf: green, yellow, red, with a short tail */}
+      <rect x="3.4" y="14.6" width="17.2" height="2.2" rx="1.1" fill="#078930" />
+      <rect x="3.4" y="16.6" width="17.2" height="2.2" rx="1.1" fill="#FCDD09" />
+      <rect x="3.4" y="18.6" width="17.2" height="2.2" rx="1.1" fill="#DA121A" />
+      <rect x="17.2" y="19.2" width="2.6" height="3.8" rx="1.2" fill="#DA121A" />
+      <rect x="17.2" y="20.4" width="2.6" height="1" fill="#FCDD09" />
+    </svg>
+  );
+}
 
 /** Tiny safe renderer: **bold** and line breaks only, no raw HTML. */
 function renderText(text: string) {
@@ -156,22 +193,28 @@ export function PublicChatWidget() {
       {open && (
         <section
           role="dialog"
-          aria-label="Chat with Semay Bot"
+          aria-label="Chat with ሰማይ ቦት (Semay Bot)"
           className="flex h-[min(560px,calc(100dvh-7rem))] w-[min(384px,calc(100vw-2rem))] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] shadow-[0_28px_70px_-24px_rgba(0,0,0,0.65)]"
         >
+          {/* Ethiopian tricolor accent: green, yellow, red. */}
+          <div aria-hidden className="flex h-1 w-full shrink-0">
+            <span className="h-full flex-1 bg-[#078930]" />
+            <span className="h-full flex-1 bg-[#FCDD09]" />
+            <span className="h-full flex-1 bg-[#DA121A]" />
+          </div>
           <header className="flex items-center gap-3 border-b border-[var(--border-hairline)] px-4 py-3">
             <span
               aria-hidden
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#10B981] text-[#070709]"
+              className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[#0B0B0D] ring-2 ring-[#FCDD09]/70"
             >
-              <MessageCircle size={20} aria-hidden />
+              <BotMark size={30} />
             </span>
             <div className="min-w-0 flex-1">
               <p className="font-display text-base font-semibold leading-tight text-[var(--text-primary)]">
-                Semay Bot
+                ሰማይ ቦት <span className="text-[var(--text-muted)]">· Semay Bot</span>
               </p>
               <p className="text-xs leading-tight text-[var(--text-muted)]">
-                Chat with us — answers about Semay, no login needed
+                የኢትዮጵያ ገንቢዎች ዋና መርጃ · Ethiopian cloud helper, no login needed
               </p>
             </div>
             <button
@@ -190,7 +233,9 @@ export function PublicChatWidget() {
           <div
             ref={scrollRef}
             aria-live="polite"
-            className="semay-scroll flex-1 space-y-3 overflow-y-auto px-4 py-4"
+            data-lenis-prevent
+            onWheel={(e) => e.stopPropagation()}
+            className="semay-scroll flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 py-4"
           >
             {messages.map((m, i) => (
               <div
@@ -233,13 +278,16 @@ export function PublicChatWidget() {
             ))}
             {sending && (
               <p className="text-xs text-[var(--text-muted)]" role="status">
-                Semay Bot is typing…
+                ሰማይ ቦት is typing…
               </p>
             )}
           </div>
 
           <div className="border-t border-[var(--border-hairline)] px-4 pb-3 pt-2">
-            <div className="semay-scroll mb-2 flex gap-2 overflow-x-auto pb-1">
+            <div
+              data-lenis-prevent
+              className="semay-scroll mb-2 flex gap-2 overflow-x-auto overscroll-contain pb-1"
+            >
               {CHIPS.map((chip) => (
                 <button
                   key={chip}
@@ -296,10 +344,16 @@ export function PublicChatWidget() {
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
-        aria-label={open ? "Close Semay Bot chat" : "Chat with us — open Semay Bot"}
-        className="semay-focusable flex min-h-12 items-center gap-2 rounded-full bg-[#10B981] py-3 pl-4 pr-5 font-display text-sm font-semibold text-[#070709] shadow-[0_16px_40px_-12px_rgba(16,185,129,0.55)] transition hover:bg-[#34D399]"
+        aria-label={open ? "Close Semay Bot chat" : "Chat with us — open ሰማይ ቦት (Semay Bot)"}
+        className="semay-focusable flex min-h-12 items-center gap-2 rounded-full bg-[#10B981] py-3 pl-4 pr-5 font-display text-sm font-semibold text-[#070709] shadow-[0_16px_40px_-12px_rgba(16,185,129,0.55)] ring-2 ring-[#FCDD09]/70 transition hover:bg-[#34D399]"
       >
-        {open ? <X size={20} aria-hidden /> : <MessageCircle size={20} aria-hidden />}
+        {open ? (
+          <X size={20} aria-hidden />
+        ) : (
+          <span className="flex h-7 w-7 items-center justify-center overflow-hidden rounded-full ring-2 ring-[#070709]/40">
+            <BotMark size={26} />
+          </span>
+        )}
         {open ? "Close" : "Chat with us"}
       </button>
     </div>
